@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-const entity = "demo/aster-observatory";
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const question = "Новый тег: Ночная смена";
 
 test("Inbox updates a second tab over SSE; stale choice refreshes; approval persists a source-backed memory event", async ({
@@ -27,7 +27,15 @@ test("Inbox updates a second tab over SSE; stale choice refreshes; approval pers
   await expect(stale.getByRole("heading", { name: question })).toBeVisible();
 
   const memory = await context.newPage();
-  await memory.goto("/#memory?entity=demo%2Faster-observatory");
+  const response = await memory.request.get(
+    "/api/memory/entities?q=directory%40example.invalid",
+  );
+  expect(response.ok()).toBeTruthy();
+  const {
+    ids: [entity],
+  } = await response.json();
+  expect(entity).toMatch(uuid);
+  await memory.goto(`/#memory?entity=${entity}`);
   await expect(
     memory
       .getByRole("article")
@@ -41,12 +49,7 @@ test("Inbox updates a second tab over SSE; stale choice refreshes; approval pers
   await expect(
     page.getByRole("button", { name: "Подтвердить объединение" }),
   ).toBeEnabled();
-  await expect(
-    page.getByRole("link", { name: "demo/tag/night-shift" }),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("link", { name: "demo/tag/operations" }),
-  ).toBeVisible();
+  await expect(page.getByRole("link", { name: uuid })).toHaveCount(2);
   await page
     .getByRole("button", { name: "Утвердить тег", exact: true })
     .click();

@@ -5,10 +5,10 @@ use cynosure_contract::{
     channel::RunId,
     flow::{Flow, Node, Trigger},
     plugin::NodeKey,
-    types::{EntityId, Value},
+    slot::{Slot, SlotChange},
+    types::Value,
 };
 use cynosure_flow_executor::{Start, Status};
-use cynosure_memory_store::TrustedChange;
 use reqwest::{Client, Response, StatusCode};
 use serde::de::DeserializeOwned;
 use serde_json::json;
@@ -252,8 +252,8 @@ async fn structure_decisions_and_memory_use_only_the_selected_database() {
     let alice = storage(&dir, "alice.sqlite");
     let bob = storage(&dir, "bob.sqlite");
     let store = alice.open_memory().unwrap();
-    let entity = EntityId("synthetic/entity".into());
-    let tag = EntityId("tag/review".into());
+    let entity = store.reserve_entity("http-test", "entity").unwrap();
+    let tag = store.reserve_entity("http-test", "tag").unwrap();
     let source = "source/synthetic#1";
     store.put_source(source, "Unique evidence phrase").unwrap();
     let host = open(&alice);
@@ -264,19 +264,40 @@ async fn structure_decisions_and_memory_use_only_the_selected_database() {
         .await;
     // Seed an ordinary entity and propose a tag via the trusted offline APIs.
     store
-        .apply_trusted(
+        .apply_trusted_slot(
             source,
-            TrustedChange::Set {
+            SlotChange::Set {
                 entity: entity.clone(),
-                component: "Contact".into(),
-                data: [(
-                    "email".into(),
-                    Value::Text("synthetic@example.invalid".into()),
-                )]
-                .into(),
+                name: "corporate".try_into().unwrap(),
+                slot: Slot {
+                    type_id: "Contact".into(),
+                    value: Value::Record(
+                        [(
+                            "email".into(),
+                            Value::Text("synthetic@example.invalid".into()),
+                        )]
+                        .into(),
+                    ),
+                },
             },
         )
         .unwrap();
+    let slot_event = store
+        .apply_trusted_slot(
+            source,
+            SlotChange::Set {
+                entity: entity.clone(),
+                name: "summary".try_into().unwrap(),
+                slot: Slot {
+                    type_id: "Text".into(),
+                    value: Value::Text("Scalar phrase".into()),
+                },
+            },
+        )
+        .unwrap();
+    let cynosure_contract::slot::SlotWriteReceipt::Written { event } = slot_event else {
+        panic!("expected a Set receipt")
+    };
     let proposals = store.proposal_writer().unwrap();
     proposals.propose_tag(source, &tag, "Review").unwrap();
     proposals.associate(source, &entity, &tag).unwrap();
@@ -329,23 +350,32 @@ async fn structure_decisions_and_memory_use_only_the_selected_database() {
         .unwrap();
     assert_eq!(tags.tags[0].label, "Review");
     let page: api::EntityPage = server
-        .get("/api/memory/entities?q=evidence&tag=tag%2Freview")
+        .get(&format!("/api/memory/entities?q=Scalar&tag={}", tag.0))
         .await
         .error_for_status()
         .unwrap()
         .json()
         .await
         .unwrap();
-    assert_eq!(page.ids, [entity.0]);
+    assert_eq!(page.ids, std::slice::from_ref(&entity.0));
     let detail: api::EntityDetail = server
-        .get("/api/memory/entity?id=synthetic%2Fentity&limit=1")
+        .get(&format!("/api/memory/entity?id={}&limit=1", entity.0))
         .await
         .error_for_status()
         .unwrap()
         .json()
         .await
         .unwrap();
-    assert_eq!(detail.components["Contact"].source, source);
+    assert_eq!(detail.slots["corporate"].source, source);
+    assert_eq!(detail.id, entity.0);
+    assert!(uuid::Uuid::parse_str(&detail.id).is_ok());
+    assert_eq!(
+        detail.slots["summary"].value,
+        json!({"kind":"text", "data":"Scalar phrase"})
+    );
+    assert_eq!(detail.slots["summary"].event, event.to_string());
+    assert_eq!(detail.slots["summary"].type_id, "Text");
+    assert_eq!(detail.slots["summary"].source, source);
     assert_eq!(detail.history[0].at, "2026-12-08T09:00:00Z");
     assert!(detail.next_history_after.is_some());
     let text: api::Source = server

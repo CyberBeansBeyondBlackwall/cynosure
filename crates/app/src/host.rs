@@ -13,11 +13,14 @@ use cynosure_contract::{
     clock::Clock,
     flow::Flow,
     plugin::{NodeKey, NodeRegistration, PluginRegistration},
+    slot::{Slot, SlotName, SlotSelector, SlotTypeId},
     think::{Think, ThinkRequest},
-    types::{Bindings, DurationValue, Ports, Type, Value},
+    types::{Bindings, DurationValue, EntityId, Ports, Type, Value},
 };
-use cynosure_flow_executor::{ApprovalIngress, Executor, Semantics, Start, Status};
-use cynosure_memory_store::{MemoryReader, MemoryStore, register_structure_components};
+use cynosure_flow_executor::{
+    ApprovalIngress, Executor, Semantics, SlotLookupError, Start, Status,
+};
+use cynosure_memory_store::{MemoryReader, MemoryStore, SlotLookup, register_structure_components};
 use cynosure_plugin_channels::{Channels, PluginEndpoint, SqliteJournal, Validator};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
@@ -132,12 +135,12 @@ impl Semantics for HostSemantics {
         _: &Flow,
         registrations: &BTreeMap<String, PluginRegistration>,
     ) -> std::result::Result<(), String> {
-        for node in registrations.values().flat_map(|p| &p.nodes) {
-            for req in &node.component_requirements {
-                self.catalog
-                    .validate_requirement(&node.inputs, req)
-                    .map_err(|e| e.to_string())?;
-            }
+        if registrations
+            .values()
+            .flat_map(|p| &p.nodes)
+            .any(|node| !node.component_requirements.is_empty())
+        {
+            return Err("legacy component requirements are not supported by this host".into());
         }
         Ok(())
     }
@@ -151,23 +154,38 @@ impl Semantics for HostSemantics {
     fn validate_components(
         &self,
         node: &NodeRegistration,
-        inputs: &Bindings,
+        _: &Bindings,
     ) -> std::result::Result<(), String> {
-        for req in &node.component_requirements {
-            let Some(Value::EntityRef(id)) = inputs.get(&req.input) else {
-                return Err("missing entity input".into());
-            };
-            let entity = self
-                .reader
-                .entity(id)
-                .map_err(|e| e.to_string())?
-                .ok_or("unknown entity")?;
-            self.catalog
-                .check_requirement(req, &entity.components.into_keys().collect())
-                .map_err(|e| e.to_string())?;
+        if !node.component_requirements.is_empty() {
+            return Err("legacy component requirements are not supported by this host".into());
         }
         Ok(())
     }
+
+    fn slot_schema(&self, id: &SlotTypeId) -> std::result::Result<Type, SlotLookupError> {
+        self.catalog
+            .slot_schema(id)
+            .map_err(|e| SlotLookupError::Invalid(e.to_string()))
+    }
+
+    fn resolve_slot(
+        &self,
+        entity: &EntityId,
+        selector: &SlotSelector,
+    ) -> std::result::Result<Option<(SlotName, Slot)>, SlotLookupError> {
+        match self
+            .reader
+            .lookup_slot(entity, selector)
+            .map_err(|e| SlotLookupError::Invalid(e.to_string()))?
+        {
+            SlotLookup::Missing => Ok(None),
+            SlotLookup::Unique { name, entry } => Ok(Some((name, entry.slot))),
+            SlotLookup::Ambiguous(names) => Err(SlotLookupError::Ambiguous(names)),
+        }
+    }
+
+    // Slot-backed commands deliberately use Semantics' rejecting freeze default:
+    // none of the installed dispatchers consumes frozen slot requirements.
 
     fn timer_deadline(
         &self,
@@ -284,7 +302,7 @@ impl UserHost {
             Arc::new(HostSemantics { catalog, reader }),
             channels.registrations().cloned(),
         )?;
-        let executor = executor.with_memory_writer(Arc::new(memory.flow_writer()?));
+        let executor = executor.with_slot_writer(Arc::new(memory.slot_writer()?));
         Ok(Arc::new(Self {
             memory,
             executor,
@@ -352,9 +370,7 @@ impl UserHost {
 
     pub(crate) async fn dispatch_triage(&self) -> Result<()> {
         if let Some(triage) = &self.triage {
-            triage
-                .dispatch(&self.memory.reader(), &self.journal)
-                .await?;
+            triage.dispatch(&self.memory, &self.journal).await?;
         }
         Ok(())
     }
@@ -422,5 +438,105 @@ impl UserHost {
             cursor = command.sequence();
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cynosure_contract::{
+        flow::{Node, Trigger},
+        slot::{SlotChange, SlotReadSpec},
+    };
+
+    #[tokio::test]
+    async fn real_host_reads_exact_slot_and_does_not_choose_an_ambiguous_one() {
+        std::fs::create_dir_all("tmp").unwrap();
+        let dir = tempfile::tempdir_in("tmp").unwrap();
+        let storage = UserStorage::new(
+            dir.path().join("reader.sqlite"),
+            Arc::new(DemoClock::System),
+        )
+        .unwrap();
+        let host = UserHost::open(&storage, Arc::new(NoModel), |_| Ok(())).unwrap();
+        let entity = host.memory.reserve_entity("host-test", "person").unwrap();
+        host.memory
+            .put_source("fixture", "Synthetic addresses")
+            .unwrap();
+        let contact =
+            |email: &str| Value::Record([("email".into(), Value::Text(email.into()))].into());
+        for (name, address) in [
+            ("corporate", "office@example.invalid"),
+            ("personal", "home@example.invalid"),
+        ] {
+            host.memory
+                .apply_trusted_slot(
+                    "fixture",
+                    SlotChange::Set {
+                        entity: entity.clone(),
+                        name: name.try_into().unwrap(),
+                        slot: Slot {
+                            type_id: "Contact".into(),
+                            value: contact(address),
+                        },
+                    },
+                )
+                .unwrap();
+        }
+        for (label, name) in [
+            ("named", Some("corporate")),
+            ("ambiguous", None),
+            ("missing", Some("other")),
+        ] {
+            let run = RunId(label.into());
+            host.start(
+                run.clone(),
+                Flow {
+                    trigger: Trigger::Manual,
+                    entry: "read".into(),
+                    nodes: [(
+                        "read".into(),
+                        Node::SlotRead {
+                            spec: SlotReadSpec {
+                                selector: SlotSelector {
+                                    name: name.map(|n| n.try_into().unwrap()),
+                                    type_id: "Contact".into(),
+                                },
+                                value_schema: Type::Record([("email".into(), Type::Text)].into()),
+                            },
+                        },
+                    )]
+                    .into(),
+                    control_edges: Default::default(),
+                    data_edges: vec![],
+                },
+                Start::Manual([("entity".into(), Value::EntityRef(entity.clone()))].into()),
+            )
+            .await
+            .unwrap();
+            let result = host.executor.poll(&run, 1).await;
+            if label == "ambiguous" {
+                let Err(cynosure_flow_executor::Error::Slot(SlotLookupError::Ambiguous(names))) =
+                    result
+                else {
+                    panic!("unnamed read should report ambiguity")
+                };
+                assert_eq!(
+                    names.iter().map(SlotName::as_str).collect::<Vec<_>>(),
+                    ["corporate", "personal"]
+                );
+                continue;
+            }
+            match (label, result.unwrap().status) {
+                ("named", Status::Completed { outputs }) => assert_eq!(
+                    outputs["value"],
+                    Value::Optional(Some(Box::new(contact("office@example.invalid"))))
+                ),
+                ("missing", Status::Completed { outputs }) => {
+                    assert_eq!(outputs["value"], Value::Optional(None))
+                }
+                (_, status) => panic!("unexpected status: {status:?}"),
+            }
+        }
     }
 }

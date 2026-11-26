@@ -6,15 +6,14 @@ use cynosure_contract::{
     approval::CapabilityApproval,
     channel::{NodeOutcome, RunId},
     flow::{ControlEdge, ControlRoute, DataEdge, Flow, Node, PortRef, Trigger},
-    memory::MemoryWriteSpec,
     plugin::{NodeKey, NodeRegistration, PluginRegistration},
-    types::{Bindings, EntityId, Type, Value},
+    slot::{Slot, SlotChange, SlotWriteSpec},
+    types::{Bindings, Type, Value},
 };
 use cynosure_flow_executor::Start;
-use cynosure_memory_store::{ChoiceKind, TrustedChange};
+use cynosure_memory_store::ChoiceKind;
 use tokio::net::TcpListener;
 
-const ENTITY: &str = "demo/aster-observatory";
 const OLD: &str = "directory@example.invalid";
 const NEW: &str = "night-shift@example.invalid";
 const DIRECTORY: &str = "demo/directory#1";
@@ -47,18 +46,21 @@ async fn main() -> Result<()> {
         "Синтетический справочник: обсерватория «Астра», общий адрес команды.",
     )?;
     store.put_source(HANDOFF, "Синтетическая запись передачи смены.\nОбсерватория «Астра»: новый адрес для ночной смены — night-shift@example.invalid.")?;
-    let entity = EntityId(ENTITY.into());
-    store.apply_trusted(
+    let entity = store.reserve_entity("synthetic-web", "observatory")?;
+    store.apply_trusted_slot(
         DIRECTORY,
-        TrustedChange::Set {
+        SlotChange::Set {
             entity: entity.clone(),
-            component: "Contact".into(),
-            data: contact(OLD),
+            name: "corporate".try_into()?,
+            slot: Slot {
+                type_id: "Contact".into(),
+                value: Value::Record(contact(OLD)),
+            },
         },
     )?;
     let proposals = store.proposal_writer()?;
     let curator = store.curator()?;
-    let approved = EntityId("demo/tag/operations".into());
+    let approved = store.reserve_entity("synthetic-web", "operations-tag")?;
     proposals.propose_tag(DIRECTORY, &approved, "Дежурство")?;
     let question = store.reader().open_questions(0, 1)?.remove(0);
     let choice = question
@@ -68,7 +70,7 @@ async fn main() -> Result<()> {
         .unwrap();
     curator.decide(DIRECTORY, choice)?;
     proposals.associate(DIRECTORY, &entity, &approved)?;
-    let proposed = EntityId("demo/tag/night-shift".into());
+    let proposed = store.reserve_entity("synthetic-web", "night-shift-tag")?;
     proposals.propose_tag(HANDOFF, &proposed, "Ночная смена")?;
     proposals.associate(HANDOFF, &entity, &proposed)?;
 
@@ -76,11 +78,11 @@ async fn main() -> Result<()> {
         plugin: "synthetic-fixture".into(),
         name: "prepare".into(),
     };
-    let spec = MemoryWriteSpec::Set {
-        component: "Contact".into(),
-        fields: [("email".into(), Type::Text)].into(),
+    let spec = SlotWriteSpec::Set {
+        name: "corporate".try_into()?,
+        type_id: "Contact".into(),
     };
-    let mut outputs = spec.inputs();
+    let mut outputs = cynosure_base_types::ComponentCatalog::starter().slot_write_inputs(&spec)?;
     outputs.insert("message".into(), Type::Text);
     let mut endpoint = None;
     let host = UserHost::open(&storage, Arc::new(NoModel), |channels| {
@@ -109,7 +111,7 @@ async fn main() -> Result<()> {
         ),
         ("entity".into(), Value::EntityRef(entity)),
         ("source".into(), Value::Text(HANDOFF.into())),
-        ("fields".into(), Value::Record(contact(NEW))),
+        ("value".into(), Value::Record(contact(NEW))),
     ]
     .into();
     let endpoint = endpoint.unwrap();
@@ -138,7 +140,7 @@ async fn main() -> Result<()> {
                         add_approval: true,
                     },
                 ),
-                ("write".into(), Node::MemoryWrite { spec }),
+                ("write".into(), Node::SlotWrite { spec }),
             ]
             .into(),
             control_edges: [
@@ -164,7 +166,7 @@ async fn main() -> Result<()> {
                 ("notice", "message"),
                 ("write", "entity"),
                 ("write", "source"),
-                ("write", "fields"),
+                ("write", "value"),
             ]
             .into_iter()
             .map(|(node, port)| DataEdge {

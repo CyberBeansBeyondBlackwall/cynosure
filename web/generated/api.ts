@@ -16,8 +16,8 @@ export type Verdict = "approved" | "denied";
 export type SynonymPreview = { event: string, key: string, target: string, };
 export type Notification = { sequence: string, run: string, invocation: string, message: string, };
 export type EntityPage = { ids: Array<string>, next_after: string | null, };
-export type EntityDetail = { id: string, components: { [key in string]?: Component }, history: Array<HistoryEvent>, next_history_after: string | null, };
-export type Component = { data: { [key in string]?: JsonValue }, event: string, source: string, at: string, };
+export type EntityDetail = { id: string, slots: { [key in string]?: SlotEntry }, history: Array<HistoryEvent>, next_history_after: string | null, };
+export type SlotEntry = { type_id: string, value: JsonValue, event: string, source: string, at: string, };
 export type HistoryEvent = { id: string, source: string, at: string,
 /**
  * Memory-store operation (tagged by operation), with original values.

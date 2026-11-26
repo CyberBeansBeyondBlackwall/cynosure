@@ -3,15 +3,18 @@ pub mod evaluation;
 mod flow;
 pub use flow::flow;
 
+use std::sync::Arc;
+
 use cynosure_base_types::ComponentCatalog;
 use cynosure_contract::{
     approval::CapabilityApproval,
     channel::{Direction, InvocationRef, NodeOutcome, Payload, StreamKey},
     journal::Journal,
     plugin::{NodeKey, NodeRegistration, PluginRegistration},
+    slot::{Slot, SlotChange, SlotSelector},
     types::{Bindings, ComponentDescription, EntityId, Ports, Type, Value},
 };
-use cynosure_memory_store::{AttributeFilter, MemoryReader};
+use cynosure_memory_store::{MemoryStore, SlotFieldFilter};
 use cynosure_plugin_channels::{Channels, PluginEndpoint, SqliteJournal};
 
 use crate::{Result, mail};
@@ -20,6 +23,8 @@ pub(crate) const PLANNER: &str = "mail-plan";
 pub(crate) const STUB: &str = "mail-stub";
 pub(crate) const READER: &str = "email-triage/v1";
 pub(crate) const COMPONENT: &str = "ReceivedMail";
+const RECEIVED_SLOT: &str = "received";
+const MAIL_NAMESPACE: &str = "received-mail";
 const ACTIONS: [&str; 4] = ["reply", "forward", "delegate", "review"];
 const RECOMMENDATIONS: [&str; 6] = [
     "reply", "forward", "delegate", "review", "summary", "ignore",
@@ -105,7 +110,7 @@ impl Triage {
                         [
                             ("sender".into(), Type::Optional(Box::new(Type::Text))),
                             ("entity".into(), Type::EntityRef),
-                            ("fields".into(), Type::Record(received_fields())),
+                            ("value".into(), Type::Record(received_fields())),
                             ("source".into(), Type::Text),
                         ]
                         .into(),
@@ -158,7 +163,7 @@ impl Triage {
 
     pub(crate) async fn dispatch(
         &self,
-        memory: &MemoryReader,
+        memory: &Arc<MemoryStore>,
         journal: &SqliteJournal,
     ) -> Result<()> {
         let mut cursor = self.planner.cursor().await?;
@@ -280,20 +285,23 @@ fn address(value: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))
 }
-fn prepare(memory: &MemoryReader, inputs: &Bindings) -> Result<Bindings> {
+fn prepare(memory: &Arc<MemoryStore>, inputs: &Bindings) -> Result<Bindings> {
+    let reader = memory.reader();
     let event = as_record(&inputs["event"]);
     let sender = if let Value::Optional(Some(candidate)) =
         &as_record(&inputs["candidate"])["entity_id"]
         && let Value::Text(id) = candidate.as_ref()
-        && let Some(entity) = memory.entity(&EntityId(id.clone()))?
+        && let Some(entity) = reader.slot_entity(&EntityId(id.clone()))?
         && address(as_text(&event["from_email"]))
-        && memory
-            .find(
+        && reader
+            .find_slots_with_fields(
                 &[],
-                &[AttributeFilter {
-                    component: "Contact".into(),
-                    field: "email".into(),
-                    value: event["from_email"].clone(),
+                &[SlotFieldFilter {
+                    selector: SlotSelector {
+                        name: Some(crate::demo_import::CONTACT_SLOT.try_into()?),
+                        type_id: "Contact".into(),
+                    },
+                    fields: [("email".into(), event["from_email"].clone())].into(),
                 }],
                 None,
                 2,
@@ -315,15 +323,28 @@ fn prepare(memory: &MemoryReader, inputs: &Bindings) -> Result<Bindings> {
         _ => Value::Optional(None),
     };
     let id = as_text(&event["id"]);
+    let entity = memory.reserve_entity(MAIL_NAMESPACE, id)?;
+    // A reservation is not writable by a flow until trusted code materializes it.
+    // The planner can replay after a crash before its reply; don't append again.
+    if reader.slot_entity(&entity)?.is_none() {
+        memory.apply_trusted_slot(
+            as_text(&event["source"]),
+            SlotChange::Set {
+                entity: entity.clone(),
+                name: "mail_id".try_into()?,
+                slot: Slot {
+                    type_id: "Text".into(),
+                    value: text(id),
+                },
+            },
+        )?;
+    }
     Ok([
         ("sender".into(), sender_id),
-        (
-            "entity".into(),
-            Value::EntityRef(EntityId(format!("mail:received:{id}"))),
-        ),
+        ("entity".into(), Value::EntityRef(entity)),
         ("source".into(), event["source"].clone()),
         (
-            "fields".into(),
+            "value".into(),
             Value::Record(
                 [
                     ("mail_id".into(), text(id)),

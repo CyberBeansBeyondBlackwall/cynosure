@@ -4,6 +4,7 @@ import { type Model, value } from "./model";
 import {
   bindings,
   button,
+  field,
   linkEntity,
   moment,
   muted,
@@ -14,7 +15,9 @@ import {
 } from "./ui";
 
 function tagMarks(detail: EntityDetail, tags: Tag[]) {
-  const mark = object(detail.components["memory.TagMarks"]?.data.tags);
+  const marks = object(detail.slots["memory.TagMarks"]?.value);
+  const mark =
+    marks?.kind === "record" ? object(object(marks.data)?.tags) : null;
   if (mark?.kind !== "list" || !Array.isArray(mark.data)) return [];
   return mark.data.flatMap((item) => {
     const ref = object(item);
@@ -46,9 +49,7 @@ function history(item: HistoryEvent, m: Model, send: Send) {
   return h("li.card", { key: item.id }, [
     h(
       "h3",
-      typeof change?.component === "string"
-        ? `${label}: ${change.component}`
-        : label,
+      typeof change?.name === "string" ? `${label}: ${change.name}` : label,
     ),
     h("p.muted", [moment(item.at), ` · Событие ${item.id}`]),
     ...(item.run !== null
@@ -69,7 +70,7 @@ function entityView(m: Model, send: Send, id: string) {
   if (!detail)
     return response(m.detail, () => send({ type: "detail", after: null }));
   const chips = tagMarks(detail, value(m.tags) ?? []);
-  const components = Object.entries(detail.components);
+  const slots = Object.entries(detail.slots);
   return h("div", [
     h("h2", detail.id),
     ...(id === detail.id ? [] : [muted(`Открыто по псевдониму: ${id}`)]),
@@ -79,13 +80,13 @@ function entityView(m: Model, send: Send, id: string) {
     ]),
     h("section", [
       h("h2", "Текущие компоненты"),
-      ...(!components.length ? [muted("Нет компонентов.")] : []),
-      ...components.flatMap(([name, c]) =>
+      ...(!slots.length ? [muted("Нет компонентов.")] : []),
+      ...slots.flatMap(([name, c]) =>
         c
           ? [
               h("article.card", { key: name }, [
-                h("h3", name),
-                bindings(c.data),
+                h("h3", `${name}: ${c.type_id}`),
+                h("div", [field(c.value)]),
                 h("p.muted", [moment(c.at), ` · Событие ${c.event}`]),
                 source(m, send, c.source, `component:${name}`),
               ]),

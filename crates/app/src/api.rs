@@ -102,14 +102,15 @@ pub struct EntityPage {
 #[derive(Debug, Serialize, Deserialize, TS)]
 pub struct EntityDetail {
     pub id: String,
-    pub components: BTreeMap<String, Component>,
+    pub slots: BTreeMap<String, SlotEntry>,
     pub history: Vec<HistoryEvent>,
     pub next_history_after: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, TS)]
-pub struct Component {
-    pub data: BTreeMap<String, Json>,
+pub struct SlotEntry {
+    pub type_id: String,
+    pub value: Json,
     pub event: String,
     pub source: String,
     pub at: String,
@@ -177,7 +178,7 @@ pub fn typescript() -> String {
         Notification,
         EntityPage,
         EntityDetail,
-        Component,
+        SlotEntry,
         HistoryEvent,
         Source,
         Tag,

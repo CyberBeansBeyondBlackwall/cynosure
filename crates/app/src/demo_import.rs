@@ -8,8 +8,11 @@ use std::{
 };
 
 use cynosure_base_types::ComponentCatalog;
-use cynosure_contract::types::{Bindings, ComponentDescription, EntityId, Type, Value};
-use cynosure_memory_store::TrustedChange;
+use cynosure_contract::{
+    slot::{Slot, SlotChange},
+    types::{Bindings, ComponentDescription, Type, Value},
+};
+use cynosure_memory_store::MemoryStore;
 use sha2::{Digest, Sha256};
 use time::{
     Date, OffsetDateTime, PrimitiveDateTime, UtcOffset, format_description::well_known::Rfc3339,
@@ -20,6 +23,8 @@ use zip::ZipArchive;
 use crate::{DemoClock, Result, UserStorage, mail};
 
 pub const PROFILE_SOURCE: &str = "demo:leader_profile.md";
+const NAMESPACE: &str = "demo-import";
+pub(crate) const CONTACT_SLOT: &str = "corporate";
 const STARTED: &str = "demo:import:v1:started";
 const COMPLETE: &str = "demo:import:v1:complete";
 const RECOVERY: &str = "incomplete demo import; use a fresh DB or restore the pre-import backup (do not remove markers)";
@@ -76,9 +81,44 @@ pub struct Outcome {
 #[derive(Default)]
 struct Plan {
     sources: BTreeMap<String, String>,
-    changes: Vec<(String, TrustedChange)>,
+    changes: Vec<PlannedSlot>,
     inbound: Vec<Value>,
     counts: Counts,
+}
+
+#[derive(serde::Serialize)]
+struct PlannedSlot {
+    source: String,
+    key: String,
+    name: &'static str,
+    type_id: &'static str,
+    fields: Bindings,
+    owner_key: Option<String>,
+}
+
+impl PlannedSlot {
+    fn write(self, memory: &MemoryStore) -> Result<()> {
+        let entity = memory.reserve_entity(NAMESPACE, &self.key)?;
+        let mut fields = self.fields;
+        if let Some(key) = self.owner_key {
+            fields.insert(
+                "owner".into(),
+                Value::EntityRef(memory.reserve_entity(NAMESPACE, &key)?),
+            );
+        }
+        memory.apply_trusted_slot(
+            &self.source,
+            SlotChange::Set {
+                entity,
+                name: self.name.try_into()?,
+                slot: Slot {
+                    type_id: self.type_id.into(),
+                    value: Value::Record(fields),
+                },
+            },
+        )?;
+        Ok(())
+    }
 }
 
 /// Parse and validate before touching the database. Never emit input values in errors.
@@ -155,7 +195,7 @@ impl Plan {
             plan.set(
                 &source,
                 &id,
-                "Person",
+                ("person", "Person"),
                 [
                     ("name", text(row.fields[1].as_str())),
                     ("position", text(row.fields[2].as_str())),
@@ -170,7 +210,7 @@ impl Plan {
                 plan.set(
                     &source_id("calendar.ics", uid),
                     &id,
-                    "Contact",
+                    (CONTACT_SLOT, "Contact"),
                     [("email", text(email))],
                 );
                 plan.counts.contacts += 1;
@@ -198,16 +238,17 @@ impl Plan {
             plan.set(
                 &source,
                 &id,
-                "Assignment",
-                [
-                    ("owner", Value::EntityRef(owner.clone())),
-                    ("due", timestamp(due)?),
-                ],
+                ("assignment", "Assignment"),
+                [("due", timestamp(due)?)],
             );
+            plan.changes
+                .last_mut()
+                .expect("assignment was planned")
+                .owner_key = Some(owner.clone());
             plan.set(
                 &source,
                 &id,
-                "Task",
+                ("task", "Task"),
                 [
                     ("title", text(row.fields[1].as_str())),
                     ("status", text(row.fields[4].as_str())),
@@ -220,7 +261,7 @@ impl Plan {
             plan.set(
                 &source,
                 &identity("meeting", &meeting.uid),
-                "Meeting",
+                ("meeting", "Meeting"),
                 [
                     ("summary", Value::Text(meeting.summary)),
                     ("start", timestamp(meeting.start)?),
@@ -269,21 +310,21 @@ impl Plan {
     fn set(
         &mut self,
         source: &str,
-        id: &EntityId,
-        component: &str,
+        key: &str,
+        (name, type_id): (&'static str, &'static str),
         fields: impl IntoIterator<Item = (&'static str, Value)>,
     ) {
-        self.changes.push((
-            source.into(),
-            TrustedChange::Set {
-                entity: id.clone(),
-                component: component.into(),
-                data: fields
-                    .into_iter()
-                    .map(|(key, value)| (key.into(), value))
-                    .collect(),
-            },
-        ));
+        self.changes.push(PlannedSlot {
+            source: source.into(),
+            key: key.into(),
+            name,
+            type_id,
+            fields: fields
+                .into_iter()
+                .map(|(key, value)| (key.into(), value))
+                .collect(),
+            owner_key: None,
+        });
     }
 
     async fn commit(self, storage: &UserStorage) -> Result<Outcome> {
@@ -319,10 +360,8 @@ impl Plan {
         for (id, original) in self.sources {
             memory.put_source(&id, &original).map_err(|_| RECOVERY)?;
         }
-        for (source, change) in self.changes {
-            memory
-                .apply_trusted(&source, change)
-                .map_err(|_| RECOVERY)?;
+        for change in self.changes {
+            change.write(&memory).map_err(|_| RECOVERY)?;
         }
         for value in self.inbound {
             endpoint
@@ -348,8 +387,8 @@ fn timestamp(at: OffsetDateTime) -> Result<Value> {
 fn source_id(file: &str, key: &str) -> String {
     format!("demo:{file}:{key}")
 }
-fn identity(kind: &str, key: &str) -> EntityId {
-    EntityId(format!("demo:{kind}:{key}"))
+fn identity(kind: &str, key: &str) -> String {
+    format!("{kind}:{key}")
 }
 
 pub(crate) fn member(zip: &mut ZipArchive<impl Read + Seek>, name: &'static str) -> Result<String> {

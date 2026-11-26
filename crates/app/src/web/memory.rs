@@ -5,9 +5,7 @@ use axum::{
 use cynosure_contract::types::EntityId;
 use serde::Deserialize;
 
-use super::{
-    SelectedUser, WebError, WebResult, blocking, event_after, json_bindings, page, page_limit,
-};
+use super::{SelectedUser, WebError, WebResult, blocking, event_after, page, page_limit};
 use crate::api;
 
 #[derive(Deserialize)]
@@ -65,21 +63,22 @@ pub(super) async fn entity(
         let reader = user.host.memory.reader();
         let id = EntityId(q.id);
         let entity = reader
-            .entity(&id)
+            .slot_entity(&id)
             .map_err(WebError::internal)?
             .ok_or_else(WebError::missing)?;
         let rows = reader
-            .history(&id, after, limit + 1)
+            .slot_history(&id, after, limit + 1)
             .map_err(WebError::internal)?;
         let (rows, next_history_after) = page(rows, limit, |row| row.id.to_string());
-        let components = entity
-            .components
+        let slots = entity
+            .slots
             .into_iter()
             .map(|(name, c)| {
                 Ok((
-                    name,
-                    api::Component {
-                        data: json_bindings(c.data)?,
+                    name.into(),
+                    api::SlotEntry {
+                        type_id: c.slot.type_id.0,
+                        value: serde_json::to_value(c.slot.value).map_err(WebError::internal)?,
                         event: c.event.to_string(),
                         source: c.source,
                         at: c.at,
@@ -105,7 +104,7 @@ pub(super) async fn entity(
             .collect::<WebResult<_>>()?;
         Ok(Json(api::EntityDetail {
             id: entity.id.0,
-            components,
+            slots,
             history,
             next_history_after,
         }))

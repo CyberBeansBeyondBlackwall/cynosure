@@ -1,10 +1,10 @@
 import { h, type VNode } from "snabbdom";
-import type { Component } from "../generated/api";
+import type { SlotEntry } from "../generated/api";
 import type { Message, Model } from "./model";
 import { entityHref, value } from "./model";
 
 export type Send = (message: Message) => void;
-type Json = Component["data"][string];
+type Json = SlotEntry["value"] | undefined;
 export const button = (
   text: string,
   click: () => void,
@@ -47,7 +47,7 @@ export const object = (
 > | null =>
   data && typeof data === "object" && !Array.isArray(data) ? data : null;
 
-function field(data: Json): VNode | string {
+export function field(data: Json): VNode | string {
   if (Array.isArray(data))
     return h(
       "ul.values",
@@ -70,7 +70,7 @@ function field(data: Json): VNode | string {
       : String(data);
 }
 
-export function bindings(data: Component["data"]): VNode {
+export function bindings(data: Record<string, Json>): VNode {
   return h(
     "dl.fields",
     Object.entries(data).map(([name, v]) =>

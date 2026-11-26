@@ -4,15 +4,15 @@ use cynosure_contract::{
         ControlRoute::{self, False, Next, True},
         DataEdge, Flow, Node, PortRef, Trigger,
     },
-    memory::MemoryWriteSpec,
     plugin::NodeKey,
+    slot::SlotWriteSpec,
     think::ThinkSpec,
     types::{Ports, Type},
 };
 
 use super::{
-    ACTIONS, COMPONENT, PLANNER, STUB, action_ports, candidate_schema, proposal_schema,
-    received_fields,
+    ACTIONS, COMPONENT, PLANNER, RECEIVED_SLOT, STUB, action_ports, candidate_schema,
+    proposal_schema,
 };
 use crate::mail;
 
@@ -49,10 +49,10 @@ pub fn flow() -> Flow {
             ("prepare".into(), plugin(PLANNER, "prepare")),
             (
                 "remember".into(),
-                Node::MemoryWrite {
-                    spec: MemoryWriteSpec::Set {
-                        component: COMPONENT.into(),
-                        fields: received_fields(),
+                Node::SlotWrite {
+                    spec: SlotWriteSpec::Set {
+                        name: RECEIVED_SLOT.try_into().expect("fixed slot name"),
+                        type_id: COMPONENT.into(),
                     },
                 },
             ),
@@ -90,7 +90,7 @@ pub fn flow() -> Flow {
     }
     data(&mut flow, "sender", "result", "prepare", "candidate");
     data(&mut flow, "prepare", "sender", "choose", "sender");
-    for key in ["entity", "source", "fields"] {
+    for key in ["entity", "source", "value"] {
         data(&mut flow, "prepare", key, "remember", key);
     }
     data(&mut flow, "choose", "result", "route", "proposal");

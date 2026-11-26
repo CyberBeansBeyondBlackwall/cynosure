@@ -42,10 +42,18 @@ fn archive(path: &Path, labels: &str, subject: &str, owner: &str) {
     zip.finish().unwrap();
 }
 
-async fn snapshot(storage: &UserStorage) -> (Vec<usize>, usize) {
+async fn snapshot(storage: &UserStorage) -> (Vec<(String, usize)>, usize) {
     let memory = storage.open_memory().unwrap().reader();
-    let lengths = ["demo:person:p1", "demo:task:t1", "demo:meeting:event-1"]
-        .map(|id| memory.history(&EntityId(id.into()), 0, 100).unwrap().len());
+    let lengths = memory
+        .find_slots(&[], None, 100)
+        .unwrap()
+        .into_iter()
+        .map(|id| {
+            assert!(uuid::Uuid::parse_str(&id.0).is_ok());
+            let len = memory.slot_history(&id, 0, 100).unwrap().len();
+            (id.0, len)
+        })
+        .collect();
     let mut channels = storage.open_channels().unwrap();
     mail::register(&mut channels).unwrap();
     let inbound = mail::reader(&channels, "test")
@@ -54,7 +62,7 @@ async fn snapshot(storage: &UserStorage) -> (Vec<usize>, usize) {
         .await
         .unwrap()
         .len();
-    (lengths.into(), inbound)
+    (lengths, inbound)
 }
 
 #[tokio::test]
@@ -80,7 +88,11 @@ async fn imports_originals_and_allowlisted_mail_without_appending_on_retry() {
         }
     );
     assert!(!outcome.already_imported);
-    assert_eq!(snapshot(&storage).await, (vec![2, 2, 1], 1));
+    let before = snapshot(&storage).await;
+    let mut lengths: Vec<_> = before.0.iter().map(|(_, len)| *len).collect();
+    lengths.sort_unstable();
+    assert_eq!(lengths, [1, 2, 2]);
+    assert_eq!(before.1, 1);
 
     let memory = storage.open_memory().unwrap().reader();
     for (id, original) in [
@@ -91,13 +103,44 @@ async fn imports_originals_and_allowlisted_mail_without_appending_on_retry() {
     ] {
         assert_eq!(memory.source(id).unwrap().unwrap(), original);
     }
-    let task = EntityId("demo:task:t1".into());
-    assert_eq!(memory.links(&task, 10).unwrap().len(), 1);
-    let meeting = memory
-        .history(&EntityId("demo:meeting:event-1".into()), 0, 10)
+    let find = |name: &str, type_id: &str| {
+        let ids = memory
+            .find_slots(
+                &[cynosure_memory_store::SlotFilter {
+                    selector: cynosure_contract::slot::SlotSelector {
+                        name: Some(name.try_into().unwrap()),
+                        type_id: type_id.into(),
+                    },
+                    value: None,
+                }],
+                None,
+                10,
+            )
+            .unwrap();
+        assert_eq!(ids.len(), 1);
+        ids[0].clone()
+    };
+    let task = find("assignment", "Assignment");
+    let person = find("person", "Person");
+    let links = memory.slot_links(&task, 10).unwrap();
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].target, person);
+    let events = memory.slot_history(&task, 0, 10).unwrap();
+    let assignment = events
+        .iter()
+        .flat_map(|e| &e.changes)
+        .find(|c| c.name.as_str() == "assignment")
         .unwrap();
-    let TrustedChange::Set { data, .. } = &meeting[0].kind else {
-        panic!("expected meeting set");
+    let Value::Record(raw) = &assignment.after.as_ref().unwrap().slot.value else {
+        panic!("assignment must be a record")
+    };
+    assert_eq!(raw["owner"], Value::EntityRef(person));
+    let meeting = memory
+        .slot_entity(&find("meeting", "Meeting"))
+        .unwrap()
+        .unwrap();
+    let Value::Record(data) = &meeting.slots["meeting"].slot.value else {
+        panic!("meeting must be a record")
     };
     assert_eq!(data["summary"], text("Demo, status"));
     assert_eq!(
@@ -152,7 +195,7 @@ async fn imports_originals_and_allowlisted_mail_without_appending_on_retry() {
     assert!(import(&path, &db).await.unwrap().already_imported);
     archive(&path, "changed-sentinel", "Changed", "Test Person");
     assert!(import(&path, &db).await.is_err());
-    assert_eq!(snapshot(&storage).await, (vec![2, 2, 1], 1));
+    assert_eq!(snapshot(&storage).await, before);
     drop(memory);
     for entry in fs::read_dir(temp.path()).unwrap().flatten() {
         if entry
@@ -194,9 +237,11 @@ async fn rejects_malformed_input_without_db_and_fails_closed_after_partial_write
     let storage = UserStorage::new(&db, Arc::new(DemoClock::System)).unwrap();
     let memory = storage.open_memory().unwrap();
     memory.put_source(STARTED, "previous-start").unwrap();
-    let (source, change) = &plan.changes[0];
-    memory.put_source(source, &plan.sources[source]).unwrap();
-    memory.apply_trusted(source, change.clone()).unwrap();
+    let change = plan.changes.into_iter().next().unwrap();
+    memory
+        .put_source(&change.source, &plan.sources[&change.source])
+        .unwrap();
+    change.write(&memory).unwrap();
     let endpoint = mail::register(&mut storage.open_channels().unwrap()).unwrap();
     endpoint
         .publish_event(mail::RECEIVED.into(), None, plan.inbound[0].clone())

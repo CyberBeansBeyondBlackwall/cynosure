@@ -1,17 +1,19 @@
 use std::{io::Write, net::Ipv4Addr};
 
 use cynosure_contract::{
-    ContractFuture,
-    approval::ApprovalVerdict,
-    think::ThinkRequest,
-    types::{EntityId, Value},
+    ContractFuture, approval::ApprovalVerdict, slot::SlotSelector, think::ThinkRequest,
+    types::Value,
 };
 use cynosure_flow_executor::ApprovalOutcome;
+use cynosure_memory_store::{SlotFieldFilter, SlotFilter};
 use serde_json::json;
 use zip::{ZipWriter, write::SimpleFileOptions};
 
 use super::*;
-use crate::{MockUser, api, router, triage::COMPONENT};
+use crate::{
+    MockUser, api, router,
+    triage::{COMPONENT, RECEIVED_SLOT},
+};
 
 const INBOX: &str = concat!(
     "id,category,expected_action,reason,received,from_name,from_email,sender_role,to,subject,body\n",
@@ -68,15 +70,32 @@ impl Think for Scripted {
             ] {
                 assert!(!allowed.contains(forbidden));
                 assert!(!source.contains(forbidden));
-                assert!(self.0.search(forbidden, 10).unwrap().is_empty());
+                assert!(self.0.search_slots(forbidden, 10).unwrap().is_empty());
             }
+            let people = self
+                .0
+                .find_slots(
+                    &[SlotFilter {
+                        selector: SlotSelector {
+                            name: Some("person".try_into().unwrap()),
+                            type_id: "Person".into(),
+                        },
+                        value: None,
+                    }],
+                    None,
+                    10,
+                )
+                .unwrap();
+            assert_eq!(people.len(), 1);
+            let person = &people[0];
+            assert!(uuid::Uuid::parse_str(&person.0).is_ok());
             if request.spec.task.starts_with("Resolve") {
                 // Attempt to pass the same model-selected entity even on the
                 // unknown address: the trusted prepare node must discard it.
                 return Ok(Value::Record(
                     [(
                         "entity_id".into(),
-                        Value::Optional(Some(Box::new(Value::Text("demo:person:p1".into())))),
+                        Value::Optional(Some(Box::new(Value::Text(person.0.clone())))),
                     )]
                     .into(),
                 ));
@@ -87,13 +106,40 @@ impl Think for Scripted {
                 if subject == "summary" {
                     Value::Optional(None)
                 } else {
-                    Value::Optional(Some(Box::new(Value::Text("demo:person:p1".into()))))
+                    Value::Optional(Some(Box::new(Value::Text(person.0.clone()))))
                 }
             );
-            let id = EntityId(format!("mail:received:{}", as_text(&event["id"])));
+            let ids = self
+                .0
+                .find_slots_with_fields(
+                    &[],
+                    &[SlotFieldFilter {
+                        selector: SlotSelector {
+                            name: Some(RECEIVED_SLOT.try_into().unwrap()),
+                            type_id: COMPONENT.into(),
+                        },
+                        fields: [("mail_id".into(), event["id"].clone())].into(),
+                    }],
+                    None,
+                    10,
+                )
+                .unwrap();
+            assert_eq!(ids.len(), 1);
+            let id = &ids[0];
+            assert!(uuid::Uuid::parse_str(&id.0).is_ok());
+            let snapshot = self.0.slot_entity(id).unwrap().unwrap();
+            let received = &snapshot.slots[RECEIVED_SLOT];
+            assert_eq!(received.source, as_text(&event["source"]));
+            assert_eq!(snapshot.slots["mail_id"].slot.value, event["id"]);
+            let entry = self.0.slot_event(received.event).unwrap().unwrap();
+            assert_eq!(entry.invocation.unwrap().run, request.invocation.run);
             assert_eq!(
-                self.0.entity(&id).unwrap().unwrap().components[COMPONENT].source,
-                as_text(&event["source"])
+                as_record(&received.slot.value)["sender"],
+                if subject == "summary" {
+                    Value::Optional(None)
+                } else {
+                    Value::Optional(Some(Box::new(Value::EntityRef(person.clone()))))
+                }
             );
             if subject == "fail" {
                 return Err("synthetic model failure".into());
