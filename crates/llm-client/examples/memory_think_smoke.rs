@@ -3,7 +3,7 @@ mod support;
 use std::{error::Error, sync::Arc};
 
 use cynosure_contract::{think::Think, types::Value};
-use cynosure_llm_client::{MemoryThink, OpenAiThink};
+use cynosure_llm_client::{ConfiguredThink, MemoryThink};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
@@ -19,7 +19,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     store
         .curator()?
         .decide("user-decision", &support::approve_choice(&store, &tag))?;
-    let model = Arc::new(OpenAiThink::from_env()?);
+    let model = Arc::new(ConfiguredThink::from_env()?);
     let think = MemoryThink::open(model, store.reader(), 5)?;
     let mut request = support::request();
     request

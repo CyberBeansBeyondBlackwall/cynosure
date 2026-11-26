@@ -5,7 +5,7 @@ use cynosure_contract::{
     think::{Think, ThinkRequest, ThinkSpec},
     types::{Type, Value},
 };
-use cynosure_llm_client::OpenAiThink;
+use cynosure_llm_client::ConfiguredThink;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
@@ -23,7 +23,7 @@ async fn main() -> ExitCode {
 }
 
 async fn smoke() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let client = OpenAiThink::from_env()?;
+    let client = ConfiguredThink::from_env()?;
     let result = client
         .think(ThinkRequest {
             invocation: InvocationRef {

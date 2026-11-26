@@ -47,6 +47,24 @@ pub trait ModelStep: Send + Sync {
         history: &'a [ToolTurn],
         mode: ToolMode,
     ) -> StepFuture<'a>;
+
+    #[doc(hidden)]
+    fn step_with_context<'a>(
+        &'a self,
+        request: &'a ThinkRequest,
+        history: &'a [ToolTurn],
+        mode: ToolMode,
+        _context: &'a mut ModelContext,
+    ) -> StepFuture<'a> {
+        self.step(request, history, mode)
+    }
+}
+
+/// Opaque provider replay state, scoped to one MemoryThink invocation.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct ModelContext {
+    pub(crate) responses: Vec<Vec<Json>>,
 }
 
 pub(crate) fn validate_calls(calls: &[ToolCall]) -> Result<(), ThinkError> {

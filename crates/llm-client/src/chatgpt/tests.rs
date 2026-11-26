@@ -1,0 +1,320 @@
+use std::{
+    fs,
+    os::unix::fs::{PermissionsExt, symlink},
+    sync::Arc,
+    time::Duration,
+};
+
+use cynosure_base_types::ComponentCatalog;
+use cynosure_contract::{
+    channel::{InvocationId, InvocationRef, RunId},
+    think::ThinkSpec,
+    types::Type,
+};
+use cynosure_memory_store::MemoryStore;
+use serde_json::json;
+
+use super::*;
+use crate::{ConfiguredThink, MemoryThink};
+
+const ANSWER: &str = include_str!("../../tests/fixtures/chatgpt/answer.sse");
+const TOOLS: &str = include_str!("../../tests/fixtures/chatgpt/tools.sse");
+const EXPIRED: &str = include_str!("../../tests/fixtures/chatgpt/expired.json");
+const REFRESH: &str = include_str!("../../tests/fixtures/chatgpt/refresh.json");
+
+fn request() -> ThinkRequest {
+    ThinkRequest {
+        invocation: InvocationRef {
+            run: RunId("not-on-wire".into()),
+            invocation: InvocationId("also-local".into()),
+        },
+        spec: ThinkSpec {
+            task: "Return true if the source says the cube is blue.".into(),
+            inputs: Default::default(),
+            response: Type::Bool,
+        },
+        inputs: Default::default(),
+    }
+}
+
+fn seeded_store() -> (tempfile::TempDir, Store) {
+    // The auth store deliberately refuses to write within a checkout. This is
+    // a private, disposable directory containing only artificial credentials.
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::test_store(&temp.path().join("auth"));
+    let tokens: Tokens = serde_json::from_value(json!({
+        "access_token": "fixture-access", "refresh_token": "fixture-refresh", "account_id": "fixture-account"
+    })).unwrap();
+    store.lock().unwrap().save(&tokens).unwrap();
+    (temp, store)
+}
+
+fn harness(store: Store) -> (ChatGptThink, tiny_http::Server) {
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", server.server_addr());
+    (
+        ChatGptThink {
+            http: transport::client().unwrap(),
+            model: "synthetic-model".into(),
+            store,
+            refresh: Mutex::new(()),
+            responses_url: format!("{base}/responses"),
+            token_url: format!("{base}/oauth/token"),
+        },
+        server,
+    )
+}
+
+fn incoming(
+    server: &tiny_http::Server,
+    path: &str,
+    access: Option<&str>,
+) -> (tiny_http::Request, Json) {
+    let mut request = server
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .expect("expected request");
+    assert_eq!(request.method(), &tiny_http::Method::Post);
+    assert_eq!(request.url(), path);
+    let header = |name: &'static str| {
+        request
+            .headers()
+            .iter()
+            .find(|h| h.field.equiv(name))
+            .map(|h| h.value.as_str())
+    };
+    let bearer = access.map(|value| format!("Bearer {value}"));
+    assert_eq!(header("Authorization"), bearer.as_deref());
+    assert_eq!(
+        header("ChatGPT-Account-ID"),
+        access.map(|_| "fixture-account")
+    );
+    let data = serde_json::from_reader(request.as_reader()).unwrap();
+    (request, data)
+}
+
+fn reply(request: tiny_http::Request, status: u16, media_type: &str, body: &str) {
+    request
+        .respond(
+            tiny_http::Response::from_string(body)
+                .with_status_code(status)
+                .with_header(tiny_http::Header::from_bytes("Content-Type", media_type).unwrap()),
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn structured_answer_replays_fixture_and_checks_wire_schema() {
+    let (_temp, store) = seeded_store();
+    let (client, server) = harness(store);
+    let worker = std::thread::spawn(move || {
+        let (req, body) = incoming(&server, "/responses", Some("fixture-access"));
+        assert_eq!(
+            body["text"]["format"]["schema"]["properties"]["result"],
+            json!({"type":"boolean"})
+        );
+        assert_eq!(body["text"]["format"]["strict"], true);
+        assert_eq!(body["store"], false);
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["tools"], json!([]));
+        assert!(!body.to_string().contains("not-on-wire"));
+        reply(req, 200, "text/event-stream", ANSWER);
+    });
+    assert_eq!(client.think(request()).await.unwrap(), Value::Bool(true));
+    worker.join().unwrap();
+}
+
+#[tokio::test]
+async fn executes_multiple_typed_calls_and_replays_outputs_with_original_call_ids() {
+    let (_temp, credentials) = seeded_store();
+    let (client, server) = harness(credentials);
+    let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tmp");
+    fs::create_dir_all(&scratch).unwrap();
+    let temp = tempfile::tempdir_in(scratch).unwrap();
+    let db = temp.path().join("synthetic.sqlite");
+    let store =
+        Arc::new(MemoryStore::open(&db, ComponentCatalog::starter(), Default::default()).unwrap());
+    store.put_source("paper", "The cube is blue.").unwrap();
+    let agent = MemoryThink::open(
+        Arc::new(ConfiguredThink::ChatGpt(client)),
+        store.reader(),
+        2,
+    )
+    .unwrap();
+    let worker = std::thread::spawn(move || {
+        let (req, body) = incoming(&server, "/responses", Some("fixture-access"));
+        assert!(body["tools"].as_array().unwrap().iter().any(|tool| {
+            tool["type"] == "function"
+                && tool["name"] == "read_source"
+                && tool.get("function").is_none()
+        }));
+        reply(req, 200, "text/event-stream", TOOLS);
+        let (req, body) = incoming(&server, "/responses", Some("fixture-access"));
+        assert_eq!(body["tools"], json!([]));
+        let items = body["input"].as_array().unwrap();
+        assert_eq!(items.len(), 6);
+        assert_eq!(items[1]["encrypted_content"], "synthetic-opaque-data");
+        assert_eq!(items[2]["call_id"], "call_alpha");
+        assert_eq!(items[3]["call_id"], "call_beta");
+        for (index, id, value) in [
+            (4, "call_alpha", json!("The cube is blue.")),
+            (5, "call_beta", Json::Null),
+        ] {
+            assert_eq!(items[index]["type"], "function_call_output");
+            assert_eq!(items[index]["call_id"], id);
+            let output: Json =
+                serde_json::from_str(items[index]["output"].as_str().unwrap()).unwrap();
+            assert_eq!(output, json!({"ok":true,"result":value}));
+        }
+        reply(req, 200, "text/event-stream", ANSWER);
+    });
+    assert_eq!(agent.think(request()).await.unwrap(), Value::Bool(true));
+    worker.join().unwrap();
+    let conn = rusqlite::Connection::open(db).unwrap();
+    let n: u32 = conn
+        .query_row("SELECT COUNT(*) FROM llm_tool_audit", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(n, 2);
+}
+
+#[tokio::test]
+async fn unauthorized_once_refreshes_persists_and_replays_once() {
+    let (temp, store) = seeded_store();
+    let (client, server) = harness(store);
+    let worker = std::thread::spawn(move || {
+        let (req, original) = incoming(&server, "/responses", Some("fixture-access"));
+        reply(req, 401, "application/json", EXPIRED);
+        let (req, grant) = incoming(&server, "/oauth/token", None);
+        assert_eq!(grant["grant_type"], "refresh_token");
+        assert_eq!(grant["refresh_token"], "fixture-refresh");
+        reply(req, 200, "application/json", REFRESH);
+        let (req, repeated) = incoming(&server, "/responses", Some("fixture-access-next"));
+        assert_eq!(original, repeated);
+        reply(req, 200, "text/event-stream", ANSWER);
+    });
+    assert_eq!(client.think(request()).await.unwrap(), Value::Bool(true));
+    worker.join().unwrap();
+    let file = temp.path().join("auth/chatgpt-auth.json");
+    let saved: Json = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+    assert_eq!(saved["access_token"], "fixture-access-next");
+    assert_eq!(saved["refresh_token"], "fixture-refresh-next");
+}
+
+#[tokio::test]
+async fn denied_refresh_surfaces_only_status_without_overwriting_credentials() {
+    let (_temp, store) = seeded_store();
+    let (client, server) = harness(store);
+    let worker = std::thread::spawn(move || {
+        let (req, _) = incoming(&server, "/responses", Some("fixture-access"));
+        reply(req, 401, "application/json", EXPIRED);
+        let (req, _) = incoming(&server, "/oauth/token", None);
+        reply(req, 403, "application/json", EXPIRED);
+        assert!(
+            server
+                .recv_timeout(Duration::from_millis(100))
+                .unwrap()
+                .is_none()
+        );
+    });
+    let err = client.think(request()).await.unwrap_err();
+    assert_eq!(err.downcast_ref(), Some(&ThinkError::AuthStatus(403)));
+    assert_eq!(err.to_string(), "ChatGPT token exchange returned HTTP 403");
+    assert_eq!(client.store.load().unwrap().access_token, "fixture-access");
+    worker.join().unwrap();
+}
+
+#[tokio::test]
+async fn credential_requests_do_not_follow_redirects() {
+    let (_temp, store) = seeded_store();
+    let (client, server) = harness(store);
+    let worker = std::thread::spawn(move || {
+        let (req, _) = incoming(&server, "/responses", Some("fixture-access"));
+        let location = format!("http://{}/other", server.server_addr());
+        req.respond(
+            tiny_http::Response::empty(307)
+                .with_header(tiny_http::Header::from_bytes("Location", location).unwrap()),
+        )
+        .unwrap();
+        assert!(
+            server
+                .recv_timeout(Duration::from_millis(100))
+                .unwrap()
+                .is_none()
+        );
+    });
+    let err = client.think(request()).await.unwrap_err();
+    assert_eq!(err.downcast_ref(), Some(&ThinkError::HttpStatus(307)));
+    worker.join().unwrap();
+}
+
+#[test]
+fn credentials_require_private_regular_files_and_a_lock_outside_checkout() {
+    let (temp, store) = seeded_store();
+    let dir = temp.path().join("auth");
+    let path = dir.join("chatgpt-auth.json");
+    assert_eq!(
+        fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let tokens = store.load().unwrap();
+    let lock = store.lock().unwrap();
+    assert!(matches!(store.lock(), Err(ThinkError::AuthBusy)));
+    drop(lock);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(matches!(store.load(), Err(ThinkError::AuthStore)));
+    let target = temp.path().join("target");
+    fs::rename(&path, &target).unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+    symlink(&target, &path).unwrap();
+    assert!(matches!(store.load(), Err(ThinkError::AuthStore)));
+    assert!(matches!(
+        store.lock().unwrap().save(&tokens),
+        Err(ThinkError::AuthStore)
+    ));
+    fs::write(temp.path().join(".git"), "gitdir: ignored").unwrap();
+    assert!(matches!(store.lock(), Err(ThinkError::AuthStore)));
+    assert!(matches!(
+        Store::test_store(&temp.path().join("nonexistent/nested/auth")).lock(),
+        Err(ThinkError::AuthStore)
+    ));
+    assert!(!temp.path().join("nonexistent").exists());
+}
+
+#[test]
+fn refuses_incomplete_and_malformed_streams() {
+    let no_completion = ANSWER.split("event: response.completed").next().unwrap();
+    assert_eq!(
+        responses::completed(no_completion.as_bytes()),
+        Err(ThinkError::Incomplete)
+    );
+    assert_eq!(
+        responses::completed(b"data: {\"type\":\"response.failed\"}\n\n"),
+        Err(ThinkError::ProviderError)
+    );
+    assert_eq!(
+        responses::completed(b"data: {\"type\":\"response.incomplete\"}\n\n"),
+        Err(ThinkError::Incomplete)
+    );
+    let items = responses::completed(TOOLS.as_bytes()).unwrap();
+    assert!(matches!(
+        responses::decode(&Type::Bool, &items, ToolMode::FinalOnly),
+        Err(ThinkError::StepLimit)
+    ));
+    let mut duplicate = items.clone();
+    duplicate[2]["call_id"] = duplicate[1]["call_id"].clone();
+    assert!(matches!(
+        responses::decode(&Type::Bool, &duplicate, ToolMode::Allow),
+        Err(ThinkError::InvalidToolCall)
+    ));
+    let refusal = [
+        json!({"type":"message", "role":"assistant", "content":[{"type":"refusal", "refusal":"opaque"}]}),
+    ];
+    assert!(matches!(
+        responses::decode(&Type::Bool, &refusal, ToolMode::FinalOnly),
+        Err(ThinkError::Refused)
+    ));
+}

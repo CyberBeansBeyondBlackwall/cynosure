@@ -1,0 +1,144 @@
+mod auth;
+mod responses;
+mod store;
+
+pub use auth::chatgpt_login;
+
+use cynosure_contract::{
+    ContractFuture,
+    think::{Think, ThinkRequest},
+    types::Value,
+};
+use serde_json::Value as Json;
+use tokio::sync::Mutex;
+
+use self::{auth::Tokens, store::Store};
+use crate::{ModelContext, ModelStep, Step, StepFuture, ThinkError, ToolMode, ToolTurn, transport};
+
+const RESPONSES_URL: &str = "https://chatgpt.com/backend-api/codex/responses";
+
+/// ChatGPT subscription-backed Responses adapter for local development.
+/// Credentials are loaded per call from the same app data store as login.
+/// Subscription credentials never go to a caller-selected endpoint.
+pub struct ChatGptThink {
+    http: reqwest::Client,
+    model: String,
+    store: Store,
+    refresh: Mutex<()>,
+    responses_url: String,
+    token_url: String,
+}
+
+impl ChatGptThink {
+    /// Reads `CYNOSURE_LLM_MODEL`; no network or token lookup at construction.
+    pub fn from_env() -> Result<Self, ThinkError> {
+        const MODEL: &str = "CYNOSURE_LLM_MODEL";
+        Self::new(&std::env::var(MODEL).map_err(|_| ThinkError::Configuration(MODEL))?)
+    }
+
+    pub fn new(model: &str) -> Result<Self, ThinkError> {
+        if model.trim().is_empty() {
+            return Err(ThinkError::Configuration("CYNOSURE_LLM_MODEL"));
+        }
+        Ok(Self {
+            http: transport::client()?,
+            model: model.to_owned(),
+            store: Store::app()?,
+            refresh: Mutex::new(()),
+            responses_url: RESPONSES_URL.into(),
+            token_url: auth::TOKEN_URL.into(),
+        })
+    }
+
+    async fn post(&self, body: &Json, tokens: &Tokens) -> Result<Vec<u8>, ThinkError> {
+        let (sse, data) = transport::read(
+            self.http
+                .post(&self.responses_url)
+                .headers(tokens.headers()?)
+                .json(body),
+        )
+        .await?;
+        if !sse {
+            return Err(ThinkError::InvalidResponse);
+        }
+        Ok(data)
+    }
+
+    async fn send(&self, body: &Json) -> Result<Vec<u8>, ThinkError> {
+        let tokens = self.store.load()?;
+        match self.post(body, &tokens).await {
+            Err(ThinkError::HttpStatus(401)) => {}
+            other => return other,
+        }
+        let next = {
+            let _guard = self.refresh.lock().await;
+            let locked = self.store.lock()?;
+            let latest = self.store.load()?;
+            if latest.access_token == tokens.access_token {
+                let next = auth::refresh(&self.http, &self.token_url, latest).await?;
+                locked.save(&next)?;
+                next
+            } else {
+                // Another request or login already rotated the credentials.
+                latest
+            }
+        };
+        // Only a 401 triggers one replay. No other HTTP responses, network
+        // failures, or SSE errors are retried.
+        self.post(body, &next).await
+    }
+
+    async fn turn(
+        &self,
+        request: &ThinkRequest,
+        history: &[ToolTurn],
+        mode: ToolMode,
+        replay: &mut Vec<Vec<Json>>,
+    ) -> Result<Step, ThinkError> {
+        let body = responses::request(&self.model, request, history, mode, replay)?;
+        let items = responses::completed(&self.send(&body).await?)?;
+        let step = responses::decode(&request.spec.response, &items, mode)?;
+        if matches!(&step, Step::Calls(_)) {
+            replay.push(items);
+        }
+        Ok(step)
+    }
+}
+
+impl Think for ChatGptThink {
+    fn think(&self, request: ThinkRequest) -> ContractFuture<'_, Value> {
+        Box::pin(async move {
+            match self
+                .turn(&request, &[], ToolMode::FinalOnly, &mut Vec::new())
+                .await?
+            {
+                Step::Final(value) => Ok(value),
+                Step::Calls(_) => Err(ThinkError::StepLimit.into()),
+            }
+        })
+    }
+}
+
+impl ModelStep for ChatGptThink {
+    fn step<'a>(
+        &'a self,
+        request: &'a ThinkRequest,
+        history: &'a [ToolTurn],
+        mode: ToolMode,
+    ) -> StepFuture<'a> {
+        Box::pin(async move { self.turn(request, history, mode, &mut Vec::new()).await })
+    }
+
+    fn step_with_context<'a>(
+        &'a self,
+        request: &'a ThinkRequest,
+        history: &'a [ToolTurn],
+        mode: ToolMode,
+        context: &'a mut ModelContext,
+    ) -> StepFuture<'a> {
+        Box::pin(self.turn(request, history, mode, &mut context.responses))
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests;

@@ -1,0 +1,8 @@
+data: {"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","id":"rs_synthetic","summary":[],"encrypted_content":"synthetic-opaque-data"}}
+
+data: {"type":"response.output_item.done","output_index":1,"item":{"type":"function_call","id":"fc_synthetic_1","call_id":"call_alpha","name":"read_source","arguments":"{\"id\":\"paper\"}","status":"completed"}}
+
+data: {"type":"response.output_item.done","output_index":2,"item":{"type":"function_call","id":"fc_synthetic_2","call_id":"call_beta","name":"read_source","arguments":"{\"id\":\"missing\"}","status":"completed"}}
+
+data: {"type":"response.completed","response":{"id":"resp_tools_synthetic","status":"completed"}}
+

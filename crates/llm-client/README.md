@@ -24,6 +24,70 @@ redirects, use environment proxies, or fall back to an unstructured request.
 The call times out after 90 seconds and accepts at most 2 MiB of response body.
 Errors omit credentials, URLs, prompts, and provider response text.
 
+## Select a provider
+
+Use `ConfiguredThink::from_env()` in trusted host code. It implements both
+`Think` (without tools) and `ModelStep` (for `MemoryThink::open`). Set
+`CYNOSURE_LLM_MODEL` and choose `CYNOSURE_LLM_PROVIDER`:
+
+| Value | Endpoint and credentials |
+| --- | --- |
+| `openai` (default if unset) | `CYNOSURE_LLM_BASE_URL` and optional `CYNOSURE_LLM_API_KEY`; for OpenAI-compatible hosts such as local models or OpenRouter |
+| `chatgpt` | Fixed ChatGPT subscription Responses endpoint and Cynosure's own OAuth credentials; ignores the API URL and key variables |
+
+Use `chatgpt` for local development only, not a shared deployment or cost
+measurements. Nothing in a flow can select a provider, send credentials to
+another endpoint, or initiate login.
+
+### Sign in and manually verify a subscription
+
+On macOS or Linux, from the workspace root, run:
+
+```sh
+cargo run -p cynosure-llm-client --locked --bin cynosure-chatgpt-login
+```
+
+Open the printed authorization URL in a local browser, sign in with the
+subscription, and return to the terminal. Login uses OAuth authorization
+code + PKCE with a state-checked redirect. The registered redirect requires
+TCP port 1455 on `127.0.0.1`; if it is busy, close the conflicting listener
+before retrying. Do not share the authorization URL or redirect URL.
+
+Use the same OS account and app data directory for sign-in and model calls.
+The command prints success only after saving `chatgpt-auth.json` under
+`~/Library/Application Support/cynosure/` on macOS, or
+`$XDG_DATA_HOME/cynosure/` (`~/.local/share/cynosure/` by default) on Linux.
+The directory and files must be private (created as `0700` and `0600`);
+credentials are stored on disk, not in a keychain. Do not put the app data
+directory in a Git checkout. Cynosure does not read Codex or nefor sessions.
+On a model HTTP 401, it refreshes from the token endpoint, saves any rotated
+credentials, and retries the original POST at most once. If the token
+endpoint rejects the grant, run the login command again.
+
+Set `CYNOSURE_LLM_MODEL` to a model available to the subscription that
+supports Responses structured output (and function calling for the memory
+check), then run:
+
+```sh
+export CYNOSURE_LLM_PROVIDER=chatgpt
+cargo run -p cynosure-llm-client --locked --example think_smoke -- --live
+cargo run -p cynosure-llm-client --locked --example memory_think_smoke -- --live
+```
+
+Both send only synthetic data. The first should report a successful
+structured answer about the blue folder. The second checks that the model
+used memory tools and produced the expected answer. For an app-level CLI,
+call `chatgpt_login(|url| eprintln!("Open this URL in your browser: {url}"))`
+from a local subcommand on Tokio, not from an HTTP route.
+
+ChatGPT uses `text.format` for the strict answer schema and accepts output
+only from completed SSE responses. In `MemoryThink`, Responses function
+calls go through the same typed validation, budget and audit as Chat
+Completions. The adapter sends `store: false` and replays the prior response
+items (including opaque encrypted reasoning, if returned) and matching
+`function_call_output` items in memory for that invocation only. Neither
+prompts nor wire payloads are logged by the adapter.
+
 ## Verification
 
 `cargo test -p cynosure-llm-client --locked` uses synthetic replies served on
@@ -52,7 +116,7 @@ the URL or the repository. The example sends only a synthetic note and expects
 Use `MemoryThink::open(model, store.reader(), max_steps)` as the shared
 `Think` implementation when the flow needs memory. Construct it once per user
 in trusted host code on a Tokio runtime, with a model such as
-`Arc::new(OpenAiThink::from_env()?)`. The reader selects the database for both
+`Arc::new(ConfiguredThink::from_env()?)`. The reader selects the database for both
 memory reads and the audit; there is no separate database or tag callback to
 wire. The model receives neither the database path nor a memory writer. Tool
 results, including full source text when requested, are sent to the configured
@@ -62,7 +126,7 @@ answers are not permission to write.
 `ModelStep::step(&ThinkRequest, &[ToolTurn], ToolMode) -> StepFuture<'_>`
 returns either typed `Step::Calls(Vec<ToolCall>)` or a schema-checked
 `Step::Final(Value)`. This API does not run tools; `MemoryThink` does, and
-also validates the final value from injected models. For this API the provider
+also validates the final value from injected models. For this API the OpenAI-compatible endpoint
 must support **non-streaming** Chat Completions with both function tools and
 `response_format: json_schema`. A `tool_calls` reply must contain calls, not
 answer text; a `stop` reply must contain the final JSON. The original standalone
@@ -132,5 +196,11 @@ permission notice are preserved verbatim in [LICENSE-nefor-MIT](LICENSE-nefor-MI
   request and chunk handling, including content, refusals, finish markers,
   and standard Bearer authorization. The upstream `wire.rs` is for tracing raw
   messages; it was not copied.
+
+- `plugins/chatgpt-provider/src/auth/{pkce,oauth,refresh,store}.rs`: PKCE,
+  loopback callback, token grants, account routing and atomic token replacement.
+- `plugins/chatgpt-provider/src/responses/{headers,request,stream}.rs`:
+  Responses headers, request items, and SSE item and terminal event handling.
+  The nefor dispatcher and its runtime were not copied.
 
 There are no nefor crate dependencies.

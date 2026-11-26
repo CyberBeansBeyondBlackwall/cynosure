@@ -2,11 +2,17 @@
 
 mod agent;
 mod audit;
+mod chatgpt;
 mod model;
+mod provider;
 mod tools;
 
 pub use agent::MemoryThink;
-pub use model::{ModelStep, Step, StepFuture, ToolCall, ToolMode, ToolResult, ToolTurn};
+pub use chatgpt::{ChatGptThink, chatgpt_login};
+pub use model::{
+    ModelContext, ModelStep, Step, StepFuture, ToolCall, ToolMode, ToolResult, ToolTurn,
+};
+pub use provider::ConfiguredThink;
 pub use tools::{Attribute, MemoryTool};
 
 mod schema;
@@ -29,6 +35,24 @@ pub enum ThinkError {
     Configuration(&'static str),
     #[error("failed to initialize model HTTP client")]
     ClientBuild,
+    #[error("ChatGPT sign-in required; run cynosure-chatgpt-login")]
+    AuthRequired,
+    #[error(
+        "ChatGPT credentials could not be safely stored or read (requires a private Unix application data directory outside Git checkouts)"
+    )]
+    AuthStore,
+    #[error("ChatGPT credentials are being updated by another login or refresh")]
+    AuthBusy,
+    #[error("invalid ChatGPT credentials or token reply")]
+    AuthData,
+    #[error("ChatGPT token exchange returned HTTP {0}")]
+    AuthStatus(u16),
+    #[error("ChatGPT authorization failed")]
+    AuthLogin,
+    #[error("cannot bind ChatGPT redirect listener at 127.0.0.1:1455")]
+    AuthCallbackBind,
+    #[error("ChatGPT authorization callback timed out")]
+    AuthCallbackTimeout,
     #[error("model call timed out")]
     Timeout,
     #[error("model HTTP request or response read failed")]

@@ -45,6 +45,7 @@ impl MemoryThink {
         }
         schema::response(&request.spec.response)?;
         let mut history = Vec::new();
+        let mut context = crate::ModelContext::default();
         let mut attempt = None;
         for step in 1..=self.max_steps {
             let mode = if step == self.max_steps {
@@ -52,7 +53,11 @@ impl MemoryThink {
             } else {
                 ToolMode::Allow
             };
-            match self.model.step(&request, &history, mode).await? {
+            match self
+                .model
+                .step_with_context(&request, &history, mode, &mut context)
+                .await?
+            {
                 Step::Final(value) => {
                     return schema::matches_type(&request.spec.response, &value, 0)
                         .then_some(value)
