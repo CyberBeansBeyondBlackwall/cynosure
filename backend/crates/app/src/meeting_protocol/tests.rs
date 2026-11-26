@@ -1,0 +1,266 @@
+use super::*;
+use crate::{DemoClock, NoModel};
+
+#[tokio::test(flavor = "multi_thread")]
+async fn trigger_creates_run() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let storage = UserStorage::new(dir.path().join("meeting.db"), Arc::new(DemoClock::System))?;
+    let host = open(&storage, Arc::new(NoModel))?;
+    let transcript = Transcript::parse("synthetic.txt", "00:00:03\nSynthetic sample\n")?;
+    let (run, _) = meeting_ended(&host, &transcript).await?;
+    host.meeting_protocol
+        .as_ref()
+        .unwrap()
+        .start_next(&host)
+        .await?;
+    assert!(matches!(
+        host.status(&run).await?,
+        cynosure_flow_executor::Status::Ready { .. }
+    ));
+    Ok(())
+}
+
+use crate::api::AskDecision;
+use cynosure_contract::{ContractFuture, approval::ApprovalVerdict, think::ThinkRequest};
+use cynosure_flow_executor::Status;
+
+struct Fake {
+    bad_ref: bool,
+}
+impl Think for Fake {
+    fn think(&self, req: ThinkRequest) -> ContractFuture<'_, Value> {
+        Box::pin(async move {
+            let revision = req.inputs.contains_key("previous");
+            let transcript = as_text(&req.inputs["transcript"])?;
+            assert!(transcript.contains("after the specs arrive"));
+            assert!(!transcript.contains("meeting:"));
+            if revision {
+                assert_eq!(as_text(&req.inputs["comment"])?, "Shorten the task");
+            }
+            let optional = |s: Option<&str>| Value::Optional(s.map(|s| Box::new(text(s))));
+            Ok(model::record([
+                ("decisions", Value::List(vec![])),
+                ("questions", Value::List(vec![])),
+                (
+                    "tasks",
+                    Value::List(vec![model::record([
+                        (
+                            "statement",
+                            text(if revision {
+                                "Prepare brief"
+                            } else {
+                                "Prepare illustrated brief"
+                            }),
+                        ),
+                        ("owner", optional(None)),
+                        ("date", optional(None)),
+                        ("timing", optional(Some("3–4 business days"))),
+                        ("condition", optional(Some("after the specs arrive"))),
+                        (
+                            "refs",
+                            Value::List(vec![text(if self.bad_ref { "99" } else { "2" })]),
+                        ),
+                    ])]),
+                ),
+            ]))
+        })
+    }
+}
+
+async fn reach(
+    host: &UserHost,
+    run: &RunId,
+    predicate: impl Fn(&Status) -> bool,
+) -> Result<Status> {
+    let installed = host.meeting_protocol.as_ref().unwrap();
+    for _ in 0..80 {
+        let status = host.status(run).await?;
+        if predicate(&status) {
+            return Ok(status);
+        }
+        assert!(!matches!(status, Status::Failed { .. }), "{status:?}");
+        host.poll_run(run).await?;
+        installed.dispatch(host).await?;
+    }
+    Err("expected state not reached".into())
+}
+
+async fn setup(dir: &tempfile::TempDir, bad_ref: bool) -> Result<(Arc<UserHost>, RunId)> {
+    let storage = UserStorage::new(dir.path().join("meeting.db"), Arc::new(DemoClock::System))?;
+    let host = open(&storage, Arc::new(Fake { bad_ref }))?;
+    let transcript = Transcript::parse(
+        "synthetic/july.txt",
+        "00:00:03\nSynthetic lead-in\n00:00:10\nPrepare the brief in 3–4 business days after the specs arrive.\n",
+    )?;
+    let (run, _) = meeting_ended(&host, &transcript).await?;
+    host.meeting_protocol
+        .as_ref()
+        .unwrap()
+        .start_next(&host)
+        .await?;
+    Ok((host, run))
+}
+
+fn asks(s: &Status) -> bool {
+    matches!(s, Status::AwaitingReply {request} if request.node == web_ask::registration().key)
+}
+
+async fn assert_no_mail(host: &UserHost) -> Result<()> {
+    let commands = host
+        .meeting_protocol
+        .as_ref()
+        .unwrap()
+        .commands
+        .read_after(0, 128)
+        .await?;
+    assert!(
+        !commands
+            .iter()
+            .any(|c| matches!(c.node(), "simulate_mail" | "record_tasks"))
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn july_like_conditional_deadline_revision_and_two_approvals() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (host, run) = setup(&dir, false).await?;
+    reach(&host, &run, asks).await?;
+    let first = web_ask::pending(&host).await?.remove(0);
+    assert!(
+        first
+            .draft
+            .text
+            .contains("3–4 business days; условие: after the specs arrive")
+    );
+    assert!(first.draft.text.contains("ответственный: не определён"));
+    assert!(first.draft.text.contains("july.txt#2 (00:00:10)"));
+    assert_no_mail(&host).await?;
+    let token = first.token.parse()?;
+    assert!(
+        web_ask::decide(
+            host.clone(),
+            token,
+            AskDecision::Comment {
+                text: "Shorten the task".into()
+            }
+        )
+        .await?
+    );
+    host.poll_run(&run).await?;
+    reach(&host, &run, asks).await?;
+    let second = web_ask::pending(&host).await?.remove(0);
+    assert_ne!(first.token, second.token);
+    assert!(second.draft.text.contains("Prepare brief"));
+    assert!(!web_ask::decide(host.clone(), token, AskDecision::Approve).await?);
+    let protocol = pending_protocol(&host, &run).await?.unwrap();
+    assert_eq!(protocol.tasks[0].date, None);
+    assert_eq!(protocol.tasks[0].owner, None);
+    assert_eq!(
+        protocol.tasks[0].condition.as_deref(),
+        Some("after the specs arrive")
+    );
+    assert!(web_ask::decide(host.clone(), second.token.parse()?, AskDecision::Approve).await?);
+    let Status::AwaitingApproval(request) =
+        reach(&host, &run, |s| matches!(s, Status::AwaitingApproval(_))).await?
+    else {
+        unreachable!()
+    };
+    assert_no_mail(&host).await?;
+    assert_eq!(request.node, mail_node());
+    assert_eq!(request.inputs["message"], text(second.draft.text));
+    host.approvals
+        .decide(&request, ApprovalVerdict::Approved)
+        .await?;
+    let complete = reach(&host, &run, |s| matches!(s, Status::Completed { .. })).await?;
+    assert_eq!(
+        complete,
+        Status::Completed {
+            outputs: outcome("tasks_recorded")
+        }
+    );
+    let db = rusqlite::Connection::open(dir.path().join("meeting.db"))?;
+    let rows: Vec<(String, String)> = db
+        .prepare("SELECT source, change FROM memory_event ORDER BY seq")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    assert_eq!(rows.len(), 3);
+    assert!(
+        rows.iter()
+            .all(|(source, _)| source.ends_with("july.txt#2"))
+    );
+    assert!(rows[1].1.contains("Prepare brief"));
+    assert!(rows[2].1.contains("after the specs arrive") && rows[2].1.contains("july.txt#2"));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rejection_and_independent_denial_have_no_effects() -> Result<()> {
+    for decision in [AskDecision::Reject, AskDecision::Approve] {
+        let dir = tempfile::tempdir()?;
+        let (host, run) = setup(&dir, false).await?;
+        reach(&host, &run, asks).await?;
+        let card = web_ask::pending(&host).await?.remove(0);
+        let reject = matches!(decision, AskDecision::Reject);
+        web_ask::decide(host.clone(), card.token.parse()?, decision).await?;
+        if reject {
+            assert_eq!(
+                reach(&host, &run, |s| matches!(s, Status::Completed { .. })).await?,
+                Status::Completed {
+                    outputs: outcome("rejected")
+                }
+            );
+        } else {
+            let Status::AwaitingApproval(request) =
+                reach(&host, &run, |s| matches!(s, Status::AwaitingApproval(_))).await?
+            else {
+                unreachable!()
+            };
+            host.approvals
+                .decide(&request, ApprovalVerdict::Denied)
+                .await?;
+            assert_eq!(host.status(&run).await?, Status::Denied);
+        }
+        assert_no_mail(&host).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn citation_must_resolve_to_this_transcript() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (host, run) = setup(&dir, true).await?;
+    reach(&host, &run, |s| matches!(s, Status::Failed { .. })).await?;
+    assert!(web_ask::pending(&host).await?.is_empty());
+    assert_no_mail(&host).await?;
+    Ok(())
+}
+
+#[test]
+fn archive_does_not_decode_or_import_summaries() -> Result<()> {
+    use std::{fs::File, io::Write};
+    use zip::write::SimpleFileOptions;
+    let dir = tempfile::tempdir()?;
+    let archive = dir.path().join("synthetic.zip");
+    let file = File::create(&archive)?;
+    let mut zip = zip::ZipWriter::new(file);
+    for i in 1..=5 {
+        zip.start_file(format!("folder/{i}.txt"), SimpleFileOptions::default())?;
+        zip.write_all(b"00:00:00\nSynthetic segment one\n\n00:00:01\nSynthetic segment two\n")?;
+        zip.start_file(
+            format!("folder/{i}-Summary.txt"),
+            SimpleFileOptions::default(),
+        )?;
+        zip.write_all(&[0xff, 0xff])?;
+    }
+    zip.finish()?;
+    let transcripts = load_archive(&archive)?;
+    assert_eq!(
+        transcripts
+            .iter()
+            .map(Transcript::segment_count)
+            .collect::<Vec<_>>(),
+        vec![2; 5]
+    );
+    Ok(())
+}

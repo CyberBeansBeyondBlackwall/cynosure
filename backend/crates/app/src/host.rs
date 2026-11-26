@@ -106,6 +106,7 @@ impl UserStorage {
         let mut catalog = ComponentCatalog::starter();
         crate::demo_import::register_components(&mut catalog)?;
         triage::register_component(&mut catalog)?;
+        crate::meeting_protocol::register_component(&mut catalog)?;
         let allowed = catalog.descriptions().map(|d| d.name.clone()).collect();
         register_structure_components(&mut catalog)?;
         let store =
@@ -219,7 +220,8 @@ impl Semantics for HostSemantics {
         if node.key == notification_node() {
             return Ok(inputs.clone());
         }
-        triage::freeze(&node.key, inputs)
+        crate::meeting_protocol::freeze(&node.key, inputs)
+            .or_else(|| triage::freeze(&node.key, inputs))
             .ok_or_else(|| "no approval freeze policy or invalid literal delivery inputs".into())
     }
 }
@@ -238,6 +240,7 @@ pub struct UserHost {
     pub(crate) web: PluginEndpoint,
     pub(crate) journal: Arc<SqliteJournal>,
     triage: Option<Triage>,
+    pub(crate) meeting_protocol: Option<crate::meeting_protocol::Installed>,
     scheduler: Option<scheduler::Installed>,
     calendar: Option<calendar_reschedule::Installed>,
     digest: Option<morning_digest::Installed>,
@@ -261,14 +264,22 @@ impl UserHost {
         build_think: impl FnOnce(MemoryReader) -> Result<Arc<dyn Think>>,
         register: impl FnOnce(&mut Channels) -> Result<()>,
     ) -> Result<Arc<Self>> {
-        Self::assemble(storage, build_think, register, false)
+        Self::assemble(storage, build_think, register, false, None)
     }
 
     pub fn open_triage(
         storage: &UserStorage,
         build_think: impl FnOnce(MemoryReader) -> Result<Arc<dyn Think>>,
     ) -> Result<Arc<Self>> {
-        Self::assemble(storage, build_think, |_| Ok(()), true)
+        Self::assemble(storage, build_think, |_| Ok(()), true, None)
+    }
+
+    pub(crate) fn open_meeting_protocol(
+        storage: &UserStorage,
+        think: Arc<dyn Think>,
+        install: fn(&mut Channels) -> Result<crate::meeting_protocol::Installed>,
+    ) -> Result<Arc<Self>> {
+        Self::assemble(storage, |_| Ok(think), |_| Ok(()), false, Some(install))
     }
 
     fn assemble(
@@ -276,6 +287,7 @@ impl UserHost {
         build_think: impl FnOnce(MemoryReader) -> Result<Arc<dyn Think>>,
         register: impl FnOnce(&mut Channels) -> Result<()>,
         enable_triage: bool,
+        install_meeting: Option<fn(&mut Channels) -> Result<crate::meeting_protocol::Installed>>,
     ) -> Result<Arc<Self>> {
         let (memory, catalog) = storage.open_memory_with_catalog()?;
         let reader = memory.reader();
@@ -311,6 +323,9 @@ impl UserHost {
             "web/dispatch",
         )?;
         register(&mut channels)?;
+        let meeting_protocol = install_meeting
+            .map(|install| install(&mut channels))
+            .transpose()?;
         let triage = enable_triage
             .then(|| Triage::register(&mut channels))
             .transpose()?;
@@ -344,6 +359,7 @@ impl UserHost {
             web,
             journal,
             triage,
+            meeting_protocol,
             scheduler,
             calendar,
             digest,
@@ -443,14 +459,21 @@ impl UserHost {
             if self.triage.is_some() && self.next_mail().await.is_err() {
                 eprintln!("could not start the next inbound mail run");
             }
+            if let Some(meeting) = &self.meeting_protocol
+                && meeting.start_next(self).await.is_err()
+            {
+                eprintln!("meeting protocol trigger failed");
+            }
             match self.executor.runs().await {
                 Ok(runs) => {
                     for run in runs {
                         // Semantics hooks can do blocking memory reads. Keep them
                         // off the HTTP runtime worker lanes.
                         if let Err(err) = self.poll_run(&run).await {
-                            if self.triage.is_some() && run.0.starts_with(triage::READER) {
-                                eprintln!("mail triage run poll failed: {}", run.0);
+                            if run.0.starts_with(triage::READER)
+                                || run.0.starts_with("meeting-protocol/")
+                            {
+                                eprintln!("local run poll failed: {}", run.0);
                             } else {
                                 eprintln!("poll {}: {err}", run.0);
                             }
@@ -471,6 +494,11 @@ impl UserHost {
                 && let Err(err) = digest.dispatch(self).await
             {
                 eprintln!("morning digest: {err}");
+            }
+            if let Some(meeting) = &self.meeting_protocol
+                && meeting.dispatch(self).await.is_err()
+            {
+                eprintln!("meeting protocol dispatch failed");
             }
             if let Err(err) = self.dispatch_web().await {
                 eprintln!("web dispatch: {err}");

@@ -123,6 +123,14 @@ fn present_approval(request: ApprovalRequest) -> WebResult<api::Approval> {
                 None,
                 text("message"),
             )
+        } else if request.node == crate::meeting_protocol::mail_node() {
+            (
+                "Симулировать рассылку протокола",
+                "Это отдельное подтверждение. Реальное письмо не отправляется.",
+                Some(crate::meeting_protocol::DESTINATION.into()),
+                Some("Протокол встречи".into()),
+                text("message"),
+            )
         } else if request.node.plugin == triage::STUB {
             let title = match request.node.name.as_str() {
                 "reply" => "Ответить на письмо",
