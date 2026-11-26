@@ -1,0 +1,321 @@
+use cynosure_contract::{
+    flow::{ControlEdge, ControlRoute, DataEdge, Flow, Node, PortRef, Trigger},
+    think::{ThinkRequest, ThinkSpec},
+    types::{Ports, Type, Value},
+};
+
+use super::{
+    Action, Candidate, Change, EVENT, Followup, Result, approved, encoded, record, snapshot,
+    string, text, web_ask,
+};
+
+fn ports(fields: &[(&str, Type)]) -> Ports {
+    fields
+        .iter()
+        .map(|(k, v)| ((*k).into(), v.clone()))
+        .collect()
+}
+
+fn think(task: &str, fields: &[(&str, Type)], response: Type) -> Node {
+    Node::Think {
+        spec: ThinkSpec {
+            task: format!("assignment_followup:{task}"),
+            inputs: ports(fields),
+            response,
+        },
+    }
+}
+
+fn optional(ty: Type) -> Type {
+    Type::Optional(Box::new(ty))
+}
+fn review_type() -> Type {
+    Type::Record(ports(&[
+        ("candidate", Type::Text),
+        ("remaining", Type::Text),
+        ("draft", optional(web_ask::draft_type())),
+    ]))
+}
+fn ask() -> Node {
+    Node::Plugin {
+        node: web_ask::registration().key,
+        add_approval: false,
+        overrides: vec![],
+    }
+}
+
+pub(super) fn followup() -> Flow {
+    use ControlRoute::{False, Next, True};
+    let review = review_type;
+    let decision = web_ask::decision_type;
+    let draft = web_ask::draft_type;
+    let nodes = [
+        (
+            "scan",
+            think(
+                "scan",
+                &[(
+                    "event",
+                    Type::Record(ports(&[
+                        ("schedule_id", Type::Text),
+                        ("scheduled_at", Type::Time),
+                    ])),
+                )],
+                Type::Text,
+            ),
+        ),
+        (
+            "review",
+            think("review", &[("queue", Type::Text)], review()),
+        ),
+        (
+            "has_review",
+            think("has_review", &[("review", review())], Type::Bool),
+        ),
+        ("review_branch", Node::Branch),
+        ("draft", think("draft", &[("review", review())], draft())),
+        ("ask", ask()),
+        (
+            "first_decision",
+            think(
+                "first_decision",
+                &[("review", review()), ("decision", decision())],
+                optional(draft()),
+            ),
+        ),
+        (
+            "has_confirmation",
+            think(
+                "has_confirmation",
+                &[("confirmation", optional(draft()))],
+                Type::Bool,
+            ),
+        ),
+        ("confirmation_branch", Node::Branch),
+        (
+            "confirmation",
+            think(
+                "confirmation",
+                &[("confirmation", optional(draft()))],
+                draft(),
+            ),
+        ),
+        ("confirm", ask()),
+        (
+            "apply_change",
+            think(
+                "apply_change",
+                &[
+                    ("review", review()),
+                    ("decision", decision()),
+                    ("confirmation_decision", decision()),
+                ],
+                Type::Text,
+            ),
+        ),
+        (
+            "remaining",
+            think("remaining", &[("review", review())], Type::Text),
+        ),
+        ("done", think("done", &[], Type::Text)),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.into(), v))
+    .collect();
+    let control_edges = [
+        ("scan", "review", Next),
+        ("review", "has_review", Next),
+        ("has_review", "review_branch", Next),
+        ("review_branch", "draft", True),
+        ("review_branch", "done", False),
+        ("draft", "ask", Next),
+        ("ask", "first_decision", Next),
+        ("first_decision", "has_confirmation", Next),
+        ("has_confirmation", "confirmation_branch", Next),
+        ("confirmation_branch", "confirmation", True),
+        ("confirmation_branch", "remaining", False),
+        ("confirmation", "confirm", Next),
+        ("confirm", "apply_change", Next),
+        ("apply_change", "remaining", Next),
+        ("remaining", "review", Next),
+    ]
+    .into_iter()
+    .map(|(from, to, route)| {
+        (
+            format!("{from}:{to}"),
+            ControlEdge {
+                from: from.into(),
+                to: to.into(),
+                route,
+            },
+        )
+    })
+    .collect();
+    let data_edges = [
+        ("scan", "result", "review", "queue", Some("scan:review")),
+        (
+            "remaining",
+            "result",
+            "review",
+            "queue",
+            Some("remaining:review"),
+        ),
+        ("review", "result", "has_review", "review", None),
+        ("has_review", "result", "review_branch", "condition", None),
+        ("review", "result", "draft", "review", None),
+        ("draft", "result", "ask", "draft", None),
+        ("review", "result", "first_decision", "review", None),
+        ("ask", "decision", "first_decision", "decision", None),
+        (
+            "first_decision",
+            "result",
+            "has_confirmation",
+            "confirmation",
+            None,
+        ),
+        (
+            "has_confirmation",
+            "result",
+            "confirmation_branch",
+            "condition",
+            None,
+        ),
+        (
+            "first_decision",
+            "result",
+            "confirmation",
+            "confirmation",
+            None,
+        ),
+        ("confirmation", "result", "confirm", "draft", None),
+        (
+            "confirm",
+            "decision",
+            "apply_change",
+            "confirmation_decision",
+            None,
+        ),
+        ("ask", "decision", "apply_change", "decision", None),
+        ("review", "result", "apply_change", "review", None),
+        ("review", "result", "remaining", "review", None),
+    ]
+    .into_iter()
+    .map(|(from, out, to, input, on)| DataEdge {
+        from: PortRef {
+            node: from.into(),
+            port: out.into(),
+        },
+        to: PortRef {
+            node: to.into(),
+            port: input.into(),
+        },
+        on: on.map(Into::into),
+    })
+    .collect();
+    Flow {
+        trigger: Trigger::PluginEvent {
+            plugin: "scheduler".into(),
+            event: EVENT.into(),
+        },
+        entry: "scan".into(),
+        nodes,
+        control_edges,
+        data_edges,
+    }
+}
+
+fn present(v: &Value) -> Result<&Value> {
+    match v {
+        Value::Optional(Some(v)) => Ok(v),
+        _ => Err("missing reviewed draft".into()),
+    }
+}
+
+pub(super) async fn evaluate(host: &Followup, request: ThinkRequest) -> Result<Value> {
+    let task = request
+        .spec
+        .task
+        .strip_prefix("assignment_followup:")
+        .ok_or("unknown follow-up step")?;
+    let input = &request.inputs;
+    let review = || record(&input["review"]);
+    let candidate =
+        || -> Result<Candidate> { Ok(serde_json::from_str(string(&review()?["candidate"])?)?) };
+    let make_card = |draft| Value::Optional(Some(Box::new(web_ask::draft_value(draft))));
+    match task {
+        "scan" => {
+            let Value::Time(at) = &record(&input["event"])?["scheduled_at"] else {
+                return Err("missing scheduled time".into());
+            };
+            let mut queue = snapshot::scan(&host.memory.reader(), &host.scope, at)?;
+            queue.reverse();
+            encoded(queue)
+        }
+        "review" => {
+            let mut queue: Vec<Candidate> = serde_json::from_str(string(&input["queue"])?)?;
+            while let Some(c) = queue.pop() {
+                if let Some(draft) = host.review(&c, request.invocation.clone()).await? {
+                    return Ok(Value::Record(
+                        [
+                            ("candidate".into(), encoded(&c)?),
+                            ("remaining".into(), encoded(queue)?),
+                            ("draft".into(), make_card(draft)),
+                        ]
+                        .into(),
+                    ));
+                }
+            }
+            Ok(Value::Record(
+                [
+                    ("candidate".into(), text("")),
+                    ("remaining".into(), text("[]")),
+                    ("draft".into(), Value::Optional(None)),
+                ]
+                .into(),
+            ))
+        }
+        "has_review" => Ok(Value::Bool(present(&review()?["draft"]).is_ok())),
+        "draft" => Ok(present(&review()?["draft"])?.clone()),
+        "first_decision" => {
+            let c = candidate()?;
+            let decision = &input["decision"];
+            if approved(decision) {
+                let draft = record(present(&review()?["draft"])?)?;
+                host.commit(
+                    request.invocation,
+                    &c,
+                    Action::Reminder(string(&draft["text"])?.into()),
+                )
+                .await?;
+                return Ok(Value::Optional(None));
+            }
+            let Some(change) = Change::from_comment(decision, &c.due) else {
+                return Ok(Value::Optional(None));
+            };
+            let description = match change {
+                Change::Due(new) => format!("Изменить срок с {} на {}", c.due, new),
+                Change::Close => "Закрыть поручение".into(),
+            };
+            Ok(make_card(crate::api::MessageDraft {
+                recipient: "Руководитель (подтверждение изменения)".into(),
+                text: format!(
+                    "{description}: «{}». Одобрение запишет это изменение в историю. Письмо не отправляется.",
+                    c.title
+                ),
+            }))
+        }
+        "has_confirmation" => Ok(Value::Bool(present(&input["confirmation"]).is_ok())),
+        "confirmation" => Ok(present(&input["confirmation"])?.clone()),
+        "apply_change" if approved(&input["confirmation_decision"]) => {
+            let c = candidate()?;
+            let change = Change::from_comment(&input["decision"], &c.due)
+                .ok_or("no explicit change request")?;
+            host.commit(request.invocation, &c, Action::Change(change))
+                .await
+        }
+        "apply_change" => Ok(text("not approved")),
+        "remaining" => Ok(review()?["remaining"].clone()),
+        "done" => Ok(text("review complete")),
+        _ => Err("unknown follow-up step".into()),
+    }
+}
