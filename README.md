@@ -1,8 +1,8 @@
 # Cynosure
 
 Cynosure is a manager's assistant designed to run explicit workflows with typed
-plugin inputs and outputs. This workspace implements core components but does not yet include a runnable
-assistant.
+plugin inputs and outputs. The local web app exposes Inbox decisions and a
+searchable, source-backed Memory view.
 
 Install a Rust toolchain with rustfmt and Clippy, and install `just`. Run `just`
 to build, test, and lint the workspace. Run `cargo doc --workspace --no-deps` to
@@ -20,7 +20,8 @@ browse the contract documentation.
 See `crates/contract/tests/fixtures` for synthetic JSON examples. Do not commit
 private notes, real datasets, provider responses containing user data, or secrets.
 
-Run the local application with `just serve`; see [the app README](crates/app/README.md)
+Install Bun and run `just build-web` to build the browser assets into `web/dist`.
+Then run `just serve` and open the URL it prints. See [the app README](crates/app/README.md)
 for launch options, browser API and importer integration.
 
 ## Import the demo archive
@@ -84,3 +85,21 @@ At the printed loopback URL, use `/api/memory/entities` to browse, then
 `/api/memory/source?id=…`; the profile is available with ID
 `demo:leader_profile.md`. Use the Memory screen if frontend assets are built.
 Raw inbound mail is not the web approval inbox and has no browser endpoint.
+
+## Synthetic browser walkthrough
+
+Run `just serve-web-synthetic` and open its printed loopback URL. This fixture
+uses the real router, executor and memory store with a fresh synthetic SQLite
+database; it needs no login, model provider or imported archive.
+
+1. In **Входящие**, use **Утвердить тег** and **Одобрить**. The latter resumes
+   the synthetic contact-update workflow.
+2. In **Память**, search for `передачи смены`, select **Ночная смена**, and
+   click **Найти**. Open `demo/aster-observatory`.
+3. Check the current address `night-shift@example.invalid` and the history
+   entry from `synthetic-contact-review`. Open its source `demo/handoff#2`
+   to verify the original synthetic shift handoff text.
+
+For automated Chromium acceptance, run `just setup-web-browser` once and
+then `just test-web-browser URL` against a fresh synthetic server. Restart the
+fixture if you already made decisions from the walkthrough.

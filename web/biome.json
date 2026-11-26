@@ -1,0 +1,5 @@
+{
+  "files": { "includes": ["**", "!generated", "!dist", "!bun.lock"] },
+  "formatter": { "indentStyle": "space" },
+  "linter": { "enabled": true }
+}

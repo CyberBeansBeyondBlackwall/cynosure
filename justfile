@@ -36,3 +36,21 @@ check-api-types:
 # Stage a private demo archive locally; does not start the server.
 import-demo archive db:
     cargo run --locked -p cynosure-app -- import-demo {{quote(archive)}} --db {{quote(db)}}
+
+setup-web:
+    cd web && bun install --frozen-lockfile
+
+build-web: setup-web
+    cd web && bun run build
+
+check-web: setup-web
+    cd web && bun run check && bun run test
+
+serve-web-synthetic port="0": build-web
+    cargo run --locked -p cynosure-app --example synthetic_web -- {{quote(port)}}
+
+setup-web-browser: setup-web
+    cd web && bun x --no-install playwright install chromium
+
+test-web-browser url: setup-web
+    cd web && CYNOSURE_SYNTHETIC_WEB_URL={{quote(url)}} bun x --no-install playwright test
