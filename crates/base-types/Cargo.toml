@@ -6,3 +6,4 @@ publish.workspace = true
 
 [dependencies]
 cynosure-contract.workspace = true
+time = { version = "0.3", default-features = false, features = ["parsing"] }
