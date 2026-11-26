@@ -9,6 +9,7 @@ import type {
 } from "../generated/api";
 import { calendarReschedule } from "./calendar-reschedule";
 import { type Model, value } from "./model";
+import { morningDigest } from "./morning-digest";
 import {
   alert,
   button,
@@ -288,7 +289,16 @@ export function inboxView(m: Model, send: Send) {
       : []),
     ...(inbox
       ? [
-          h("section", [
+          ...(inbox.morning_digest
+            ? [
+                morningDigest(
+                  inbox.morning_digest,
+                  inbox,
+                  inbox.digest_questions.map((q) => question(q, m, send)),
+                ),
+              ]
+            : []),
+          h("section#pending-decisions", [
             h("h2", "Запросы на подтверждение"),
             ...inbox.asks.map((item) => ask(item, send, busy)),
             ...inbox.approvals.map((a) => approval(a, send, busy)),

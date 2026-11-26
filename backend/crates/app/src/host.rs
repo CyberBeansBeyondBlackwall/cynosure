@@ -25,7 +25,7 @@ use cynosure_plugin_channels::{Channels, PluginEndpoint, SqliteJournal, Validato
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use crate::{
-    Result, calendar_reschedule, mail, scheduler,
+    Result, calendar_reschedule, mail, morning_digest, scheduler,
     triage::{self, Triage},
 };
 
@@ -240,6 +240,7 @@ pub struct UserHost {
     triage: Option<Triage>,
     scheduler: Option<scheduler::Installed>,
     calendar: Option<calendar_reschedule::Installed>,
+    digest: Option<morning_digest::Installed>,
     clock: Arc<dyn Clock>,
 }
 
@@ -280,6 +281,10 @@ impl UserHost {
         let reader = memory.reader();
         let think = build_think(reader.clone())?;
         let mut channels = storage.open_channels()?;
+        let digest_zone = storage
+            .scheduler
+            .as_ref()
+            .and_then(|config| config.bound_time_zone(morning_digest::EVENT));
         let web = channels.register(
             PluginRegistration {
                 plugin: "web".into(),
@@ -299,6 +304,7 @@ impl UserHost {
                         .calendar_reschedule
                         .then(calendar_reschedule::ask_registration),
                 )
+                .chain(digest_zone.map(|_| morning_digest::widget_registration()))
                 .collect(),
                 events: BTreeMap::new(),
             },
@@ -307,6 +313,9 @@ impl UserHost {
         register(&mut channels)?;
         let triage = enable_triage
             .then(|| Triage::register(&mut channels))
+            .transpose()?;
+        let digest = digest_zone
+            .map(|zone| morning_digest::Installed::register(zone, &mut channels))
             .transpose()?;
         let scheduler = storage
             .scheduler
@@ -337,6 +346,7 @@ impl UserHost {
             triage,
             scheduler,
             calendar,
+            digest,
             clock: storage.clock.clone(),
         }))
     }
@@ -457,6 +467,11 @@ impl UserHost {
             {
                 eprintln!("local calendar dispatch failed");
             }
+            if let Some(digest) = &self.digest
+                && let Err(err) = digest.dispatch(self).await
+            {
+                eprintln!("morning digest: {err}");
+            }
             if let Err(err) = self.dispatch_web().await {
                 eprintln!("web dispatch: {err}");
             }
@@ -468,7 +483,7 @@ impl UserHost {
         for command in self.web.read_after(cursor, 128).await? {
             // Interactive commands have an independent consumer: a decision
             // replies to the exact command even after this reader advances.
-            if command.node() == "notify" {
+            if matches!(command.node(), "notify" | morning_digest::WIDGET) {
                 // The committed command is itself the browser notification.
                 // No external side effect to repeat if a reply is replayed.
                 self.web

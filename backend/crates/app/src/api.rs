@@ -8,6 +8,8 @@ use ts_rs::TS;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 pub struct Inbox {
+    pub digest_questions: Vec<Question>,
+    pub morning_digest: Option<crate::morning_digest::DigestDay>,
     pub approvals: Vec<Approval>,
     pub asks: Vec<Ask>,
     pub questions: Vec<Question>,
@@ -208,6 +210,9 @@ pub fn typescript() -> String {
     .unwrap();
     emit!(
         Inbox,
+        crate::morning_digest::DigestDay,
+        crate::morning_digest::DigestMeeting,
+        crate::morning_digest::DigestOverdue,
         Approval,
         MessageDraft,
         Ask,

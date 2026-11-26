@@ -56,22 +56,24 @@ async fn snapshot(host: &UserHost, after: i64, limit: u32) -> WebResult<api::Inb
     })
     .await?;
     let (questions, next_question_after) = page(questions, limit, |q| q.event.to_string());
-    let questions = questions
-        .into_iter()
-        .map(|q| api::Question {
-            id: q.id.0,
-            event: q.event.to_string(),
-            evidence: q.evidence,
-            question: match q.kind {
-                QuestionKind::PhantomTag { label } => api::QuestionKind::PhantomTag { label },
-                QuestionKind::UncertainMatch { from, into } => api::QuestionKind::UncertainMatch {
-                    from: from.0,
-                    into: into.0,
-                },
-            },
-            choices: q.choices.iter().map(choice_dto).collect(),
+    let questions = questions.into_iter().map(question_dto).collect();
+    let morning_digest = crate::morning_digest::latest(host)
+        .await
+        .map_err(WebError::internal)?;
+    let digest_questions = if morning_digest.is_some() {
+        let reader = host.memory.reader();
+        blocking(move || {
+            Ok(reader
+                .open_questions(0, 3)
+                .map_err(WebError::internal)?
+                .into_iter()
+                .map(question_dto)
+                .collect())
         })
-        .collect();
+        .await?
+    } else {
+        vec![]
+    };
     let mut approvals = Vec::new();
     for run in host.executor.runs().await.map_err(WebError::internal)? {
         match host.executor.status(&run).await {
@@ -82,11 +84,29 @@ async fn snapshot(host: &UserHost, after: i64, limit: u32) -> WebResult<api::Inb
     }
     approvals.sort_unstable_by(|a, b| a.run.cmp(&b.run));
     Ok(api::Inbox {
+        morning_digest,
+        digest_questions,
         approvals,
         asks: web_ask::pending(host).await.map_err(WebError::internal)?,
         questions,
         next_question_after,
     })
+}
+
+fn question_dto(q: cynosure_memory_store::OpenQuestion) -> api::Question {
+    api::Question {
+        id: q.id.0,
+        event: q.event.to_string(),
+        evidence: q.evidence,
+        question: match q.kind {
+            QuestionKind::PhantomTag { label } => api::QuestionKind::PhantomTag { label },
+            QuestionKind::UncertainMatch { from, into } => api::QuestionKind::UncertainMatch {
+                from: from.0,
+                into: into.0,
+            },
+        },
+        choices: q.choices.iter().map(choice_dto).collect(),
+    }
 }
 
 fn present_approval(request: ApprovalRequest) -> WebResult<api::Approval> {

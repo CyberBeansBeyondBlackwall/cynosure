@@ -27,6 +27,11 @@ pub struct Config {
 }
 
 impl Config {
+    pub(crate) fn bound_time_zone(&self, event: &str) -> Option<Tz> {
+        self.events.get(event)?.as_ref()?;
+        Some(self.time_zone)
+    }
+
     /// Register named events in a configured IANA time zone. An event with a
     /// bound flow launches that flow on each occurrence; `None` just publishes.
     /// These declarations do not create any schedules.

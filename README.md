@@ -110,3 +110,22 @@ database; it needs no login, model provider or imported archive.
 For automated Chromium acceptance, run `just setup-web-browser` once and
 then `just test-web-browser URL` against a fresh synthetic server. Restart the
 fixture if you already made decisions from the walkthrough.
+
+## Opt-in scenario demos
+
+Use disposable local databases under ignored `tmp/`. These examples are
+separate entry points; the normal server does not enable the scenarios or
+create schedules, and the offline examples do not send mail.
+
+- **Calendar reschedule:** the [offline example](backend/crates/app/examples/calendar_reschedule.rs)
+  previews a proposed move and applies it locally only after the matching
+  browser decision. The imported calendar file is not changed.
+- **Assignment follow-up:** the [offline example](backend/crates/app/src/assignment_followup/README.md)
+  explicitly schedules an overdue review. A comment proposing a deadline
+  change or closure requires a second confirmation before writing history.
+- **Morning digest:** run `just serve-morning-digest --offline DB ZONE CRON CONFIGURE_AT REPLAY_AT 0`
+  with an explicit cadence and replay times. See the [digest notes](backend/crates/app/src/morning_digest/README.md).
+
+When calendar reschedule and the digest are enabled in the same host, the
+Inbox shows the digest alongside pending requests. A digest notification
+completes automatically; a calendar request still waits for a browser decision.

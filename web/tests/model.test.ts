@@ -5,6 +5,8 @@ import { initial, update, value } from "../src/model";
 const empty: Inbox = {
   approvals: [],
   asks: [],
+  morning_digest: null,
+  digest_questions: [],
   questions: [],
   next_question_after: null,
 };
