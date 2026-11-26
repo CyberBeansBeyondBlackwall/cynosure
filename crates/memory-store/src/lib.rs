@@ -2,6 +2,7 @@
 
 mod projection;
 mod read;
+mod structure;
 mod write;
 
 use std::{collections::BTreeSet, path::Path, sync::Mutex, time::Duration};
@@ -11,6 +12,10 @@ use cynosure_contract::types::ComponentName;
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 
 pub use read::{AttributeFilter, Component, Entity, Link, MemoryReader, SearchHit};
+pub use structure::{
+    ChoiceKind, CurationChoice, Curator, OpenQuestion, ProposalWriter, QuestionKind,
+    register_structure_components,
+};
 pub use write::{Event, EventKind, FlowWriter, TrustedChange};
 
 #[derive(Debug, thiserror::Error)]
@@ -40,6 +45,7 @@ pub struct MemoryStore {
     db: Mutex<Connection>,
     catalog: ComponentCatalog,
     flow_components: BTreeSet<ComponentName>,
+    structure_enabled: bool,
 }
 
 fn connect(path: &Path, create: bool) -> Result<Connection> {
@@ -68,6 +74,7 @@ impl MemoryStore {
         for name in &flow_components {
             catalog.description(name)?;
         }
+        let structure_enabled = structure::check_setup(&catalog, &flow_components)?;
         let config =
             serde_json::to_string(&(catalog.descriptions().collect::<Vec<_>>(), &flow_components))?;
         let mut db = connect(path.as_ref(), true)?;
@@ -92,6 +99,7 @@ impl MemoryStore {
             db: Mutex::new(db),
             catalog,
             flow_components,
+            structure_enabled,
         })
     }
 

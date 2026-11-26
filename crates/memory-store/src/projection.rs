@@ -1,7 +1,7 @@
 use cynosure_contract::types::{Bindings, EntityId, Value};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::{Error, EventId, EventKind, Result};
+use crate::{Error, EventId, EventKind, Result, structure};
 
 pub(crate) fn canonical(db: &Connection, entity: &EntityId) -> Result<Option<EntityId>> {
     Ok(db
@@ -37,10 +37,11 @@ pub(crate) fn apply(db: &Connection, seq: EventId, event: &EventKind) -> Result<
                 params![root.0, component],
             )?;
         }
-        EventKind::Merge { from, into } => {
+        EventKind::Merge { from, into } | EventKind::MergeTag { from, into } => {
             let from = require_entity(db, from)?;
             let into = require_entity(db, into)?;
             if from != into {
+                structure::merge_marks(db, &from, &into)?;
                 // The destination's component wins as a whole; the original
                 // source component and provenance remain in the ledger.
                 db.execute("DELETE FROM memory_component AS c WHERE entity = ?1 AND EXISTS (SELECT 1 FROM memory_component WHERE entity = ?2 AND kind = c.kind)", params![from.0, into.0])?;
@@ -54,12 +55,24 @@ pub(crate) fn apply(db: &Connection, seq: EventId, event: &EventKind) -> Result<
                 )?;
             }
         }
+        EventKind::AddTag { entity, tag } => {
+            let root = require_entity(db, entity)?;
+            let mut tags = structure::marks(db, &root)?.map_or_else(Vec::new, |(_, tags)| tags);
+            tags.push(tag.clone());
+            set(
+                db,
+                seq,
+                &root,
+                structure::MARKS,
+                &structure::mark_data(tags),
+            )?;
+        }
         EventKind::UndoMerge { .. } => return Err(Error::Invalid("undo must use scoped replay")),
     }
     Ok(())
 }
 
-fn set(
+pub(crate) fn set(
     db: &Connection,
     seq: EventId,
     entity: &EntityId,

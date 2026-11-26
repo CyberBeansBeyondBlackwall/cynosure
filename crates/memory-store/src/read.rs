@@ -59,7 +59,7 @@ pub enum SearchHit {
 /// Blocking, read-only capability tied to one user. Each method observes a
 /// SQLite snapshot. Async adapters should execute reads on a blocking lane.
 #[derive(Clone)]
-pub struct MemoryReader(Arc<MemoryStore>);
+pub struct MemoryReader(pub(crate) Arc<MemoryStore>);
 
 impl MemoryStore {
     pub fn reader(self: &Arc<Self>) -> MemoryReader {

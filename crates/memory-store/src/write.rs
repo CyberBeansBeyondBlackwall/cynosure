@@ -31,6 +31,14 @@ pub enum EventKind {
         from: EntityId,
         into: EntityId,
     },
+    MergeTag {
+        from: EntityId,
+        into: EntityId,
+    },
+    AddTag {
+        entity: EntityId,
+        tag: EntityId,
+    },
     UndoMerge {
         merge: EventId,
     },
@@ -119,7 +127,10 @@ impl MemoryStore {
     }
 
     pub fn apply_trusted(&self, source: &str, change: TrustedChange) -> Result<EventId> {
-        self.write_tx(|db| self.append(db, source, &change, None))
+        self.write_tx(|db| {
+            self.check_generic(db, &change)?;
+            self.append(db, source, &change, None)
+        })
     }
 
     fn apply_flow(&self, invocation: &InvocationRef, request: MemoryWrite) -> Result<EventId> {
@@ -146,6 +157,7 @@ impl MemoryStore {
                 }
                 return Err(Error::Invalid("invocation already used with a different memory write"));
             }
+            self.check_generic(db, &event)?;
             self.append(db, &request.source, &event, Some(invocation))
         })
     }
@@ -158,7 +170,7 @@ impl MemoryStore {
         Ok(())
     }
 
-    fn append(
+    pub(crate) fn append(
         &self,
         db: &Connection,
         source: &str,
@@ -196,7 +208,7 @@ impl MemoryStore {
                 projection::require_entity(db, entity)?;
                 affected.push(entity.0.clone());
             }
-            EventKind::Merge { from, into } => {
+            EventKind::Merge { from, into } | EventKind::MergeTag { from, into } => {
                 let from_root = projection::require_entity(db, from)?;
                 let into_root = projection::require_entity(db, into)?;
                 if from_root == into_root {
@@ -210,13 +222,26 @@ impl MemoryStore {
                 endpoints = Some((from, into));
                 affected.extend([from.0.clone(), into.0.clone()]);
             }
+            EventKind::AddTag { entity, .. } => affected.push(entity.0.clone()),
             EventKind::UndoMerge { merge } => {
                 let (from, into) = db.query_row(
                     "SELECT from_id, into_id FROM memory_merge WHERE seq = ?1 AND NOT EXISTS (SELECT 1 FROM memory_event WHERE undo_of = ?1)",
                     [merge], |r| Ok((r.get(0)?, r.get(1)?))).optional()?
                     .ok_or(Error::Invalid("merge is unknown or already undone"))?;
                 undo_of = Some(*merge);
-                affected.extend([from, into]);
+                if self.structure_enabled {
+                    // Invalidate choices on every member of the pre-undo
+                    // identity, including aliases that split away. Undo
+                    // rows are excluded from the scoped replay itself.
+                    let mut stmt = db.prepare("SELECT id FROM memory_entity WHERE canonical IN (SELECT canonical FROM memory_entity WHERE id IN (?1, ?2))")?;
+                    affected = stmt
+                        .query_map(params![&from, &into], |r| r.get(0))?
+                        .collect::<rusqlite::Result<_>>()?;
+                    affected.retain(|id| id != &from);
+                    affected.insert(0, from);
+                } else {
+                    affected.extend([from, into]);
+                }
             }
         }
         let seq = db.query_row("INSERT INTO memory_event(source, change, undo_of, run, activation) VALUES (?1, ?2, ?3, ?4, ?5) RETURNING seq",
