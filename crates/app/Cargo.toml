@@ -25,6 +25,6 @@ csv = { version = "1.4.0", default-features = false }
 zip = { version = "8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 sha2 = { version = "0.10", default-features = false }
 
+tempfile = "3"
 [dev-dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream"] }
-tempfile = "3"

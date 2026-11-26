@@ -49,3 +49,38 @@ fn invalid_provider_is_not_treated_as_offline() {
             .contains("CYNOSURE_LLM_PROVIDER")
     );
 }
+
+#[test]
+fn evaluator_requires_explicit_chatgpt_opt_in_before_opening_archive() {
+    let help = app()
+        .args(["eval-email-triage", "--help"])
+        .output()
+        .unwrap();
+    assert!(help.status.success());
+    assert!(
+        String::from_utf8(help.stdout)
+            .unwrap()
+            .contains("--live-chatgpt ARCHIVE")
+    );
+    for (provider, args, expected) in [
+        (
+            "chatgpt",
+            vec!["eval-email-triage", "missing.zip"],
+            "Usage:",
+        ),
+        (
+            "openai",
+            vec!["eval-email-triage", "--live-chatgpt", "missing.zip"],
+            "requires CYNOSURE_LLM_PROVIDER=chatgpt",
+        ),
+    ] {
+        let output = app()
+            .env("CYNOSURE_LLM_PROVIDER", provider)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8(output.stderr).unwrap().contains(expected));
+    }
+}

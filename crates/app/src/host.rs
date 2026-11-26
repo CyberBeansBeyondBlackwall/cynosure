@@ -21,7 +21,10 @@ use cynosure_memory_store::{MemoryReader, MemoryStore, register_structure_compon
 use cynosure_plugin_channels::{Channels, PluginEndpoint, SqliteJournal, Validator};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-use crate::Result;
+use crate::{
+    Result, mail,
+    triage::{self, Triage},
+};
 
 /// The local clock configuration. Fixed time also applies to committed memory events.
 #[derive(Clone, Copy, Default)]
@@ -80,6 +83,7 @@ impl UserStorage {
     fn open_memory_with_catalog(&self) -> Result<(Arc<MemoryStore>, ComponentCatalog)> {
         let mut catalog = ComponentCatalog::starter();
         crate::demo_import::register_components(&mut catalog)?;
+        triage::register_component(&mut catalog)?;
         let allowed = catalog.descriptions().map(|d| d.name.clone()).collect();
         register_structure_components(&mut catalog)?;
         let store =
@@ -194,10 +198,10 @@ impl Semantics for HostSemantics {
         // This registered capability consumes a literal message and nothing else.
         // Future effects need an explicit host freeze policy, not pass-through.
         if node.key == notification_node() {
-            Ok(inputs.clone())
-        } else {
-            Err("no host approval freeze policy for this capability".into())
+            return Ok(inputs.clone());
         }
+        triage::freeze(&node.key, inputs)
+            .ok_or_else(|| "no approval freeze policy or invalid literal delivery inputs".into())
     }
 }
 
@@ -213,6 +217,8 @@ pub struct UserHost {
     pub(crate) executor: Executor,
     pub(crate) approvals: ApprovalIngress,
     pub(crate) web: PluginEndpoint,
+    pub(crate) journal: Arc<SqliteJournal>,
+    triage: Option<Triage>,
     clock: Arc<dyn Clock>,
 }
 
@@ -233,6 +239,22 @@ impl UserHost {
         build_think: impl FnOnce(MemoryReader) -> Result<Arc<dyn Think>>,
         register: impl FnOnce(&mut Channels) -> Result<()>,
     ) -> Result<Arc<Self>> {
+        Self::assemble(storage, build_think, register, false)
+    }
+
+    pub fn open_triage(
+        storage: &UserStorage,
+        build_think: impl FnOnce(MemoryReader) -> Result<Arc<dyn Think>>,
+    ) -> Result<Arc<Self>> {
+        Self::assemble(storage, build_think, |_| Ok(()), true)
+    }
+
+    fn assemble(
+        storage: &UserStorage,
+        build_think: impl FnOnce(MemoryReader) -> Result<Arc<dyn Think>>,
+        register: impl FnOnce(&mut Channels) -> Result<()>,
+        enable_triage: bool,
+    ) -> Result<Arc<Self>> {
         let (memory, catalog) = storage.open_memory_with_catalog()?;
         let reader = memory.reader();
         let think = build_think(reader.clone())?;
@@ -252,9 +274,12 @@ impl UserHost {
             "web/dispatch",
         )?;
         register(&mut channels)?;
+        let triage = enable_triage
+            .then(|| Triage::register(&mut channels))
+            .transpose()?;
         let journal = Arc::new(SqliteJournal::open(&storage.path)?);
         let (executor, approvals) = Executor::wire(
-            journal,
+            journal.clone(),
             think,
             Arc::new(HostSemantics { catalog, reader }),
             channels.registrations().cloned(),
@@ -265,6 +290,8 @@ impl UserHost {
             executor,
             approvals,
             web,
+            journal,
+            triage,
             clock: storage.clock.clone(),
         }))
     }
@@ -277,6 +304,70 @@ impl UserHost {
         Ok(self.executor.status(run).await?)
     }
 
+    /// Read the next event's ID and start from the same durable trigger cursor.
+    /// Only one driver per database; the executor advances the cursor in the
+    /// same transaction that creates the run. The run ID includes the sequence
+    /// so replay or resume cannot create duplicates.
+    pub(crate) async fn next_mail(&self) -> Result<Option<(RunId, String)>> {
+        use cynosure_contract::{
+            channel::{Direction, Payload, StreamKey},
+            journal::{CursorKey, Journal},
+        };
+        let stream = StreamKey {
+            plugin: mail::PLUGIN.into(),
+            direction: Direction::Inbound,
+        };
+        let cursor = self
+            .journal
+            .cursor(CursorKey {
+                reader: triage::READER.into(),
+                stream: stream.clone(),
+            })
+            .await?;
+        let Some(envelope) = self.journal.read_after(stream, cursor, 1).await?.pop() else {
+            return Ok(None);
+        };
+        let Payload::Event {
+            event,
+            run: None,
+            value: Value::Record(fields),
+        } = envelope.payload
+        else {
+            return Err("not an inbound mail event".into());
+        };
+        let Some(Value::Text(id)) = fields.get("id").filter(|_| event == mail::RECEIVED) else {
+            return Err("missing inbound mail ID".into());
+        };
+        let run = RunId(format!("{}:{}", triage::READER, envelope.sequence));
+        self.start(
+            run.clone(),
+            triage::flow(),
+            Start::PluginEvent {
+                reader: triage::READER.into(),
+            },
+        )
+        .await?;
+        Ok(Some((run, id.clone())))
+    }
+
+    pub(crate) async fn dispatch_triage(&self) -> Result<()> {
+        if let Some(triage) = &self.triage {
+            triage
+                .dispatch(&self.memory.reader(), &self.journal)
+                .await?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn poll_run(
+        &self,
+        run: &RunId,
+    ) -> cynosure_flow_executor::Result<cynosure_flow_executor::Step> {
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(self.executor.poll(run, self.clock.now_ms()))
+        })
+    }
+
     /// Drive checkpoints (including recovered runs) and the ordinary web
     /// endpoint. Run once per served user, owned by the serving process.
     pub async fn drive(&self) {
@@ -284,20 +375,27 @@ impl UserHost {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tick.tick().await;
+            if self.triage.is_some() && self.next_mail().await.is_err() {
+                eprintln!("could not start the next inbound mail run");
+            }
             match self.executor.runs().await {
                 Ok(runs) => {
                     for run in runs {
                         // Semantics hooks can do blocking memory reads. Keep them
                         // off the HTTP runtime worker lanes.
-                        if let Err(err) = tokio::task::block_in_place(|| {
-                            tokio::runtime::Handle::current()
-                                .block_on(self.executor.poll(&run, self.clock.now_ms()))
-                        }) {
-                            eprintln!("poll {}: {err}", run.0);
+                        if let Err(err) = self.poll_run(&run).await {
+                            if self.triage.is_some() && run.0.starts_with(triage::READER) {
+                                eprintln!("mail triage run poll failed: {}", run.0);
+                            } else {
+                                eprintln!("poll {}: {err}", run.0);
+                            }
                         }
                     }
                 }
                 Err(err) => eprintln!("list runs: {err}"),
+            }
+            if self.dispatch_triage().await.is_err() {
+                eprintln!("local triage dispatch failed");
             }
             if let Err(err) = self.dispatch_web().await {
                 eprintln!("web dispatch: {err}");

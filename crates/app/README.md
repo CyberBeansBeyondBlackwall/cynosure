@@ -35,6 +35,64 @@ Both providers run Think with bounded, read-only tools against the configured
 user's `--db`. Tool results, including source text if requested, go to the
 provider. Select only a provider trusted with that database's contents.
 
+## Local email triage
+
+Import the demo into a **fresh** app database, build the UI with `just build-web` and run:
+
+```sh
+CYNOSURE_LLM_PROVIDER=chatgpt CYNOSURE_LLM_MODEL=YOUR_MODEL \
+  just serve --triage --db tmp/triage.sqlite --today 2026-12-08T12:00:00+03:00
+```
+
+Run only one server per database. Without the explicit `--triage` flag the
+server does not consume mail. Use the flag again when resuming triage runs.
+A database from before this change has a different frozen memory catalog;
+keep it intact and re-import into a new path (no in-place catalog migration).
+
+The hand-authored flow consumes each `mail.received` event, asks Think for an
+existing sender, verifies an exact and unique contact match locally, writes a
+source-backed `ReceivedMail` entity, and asks Think for a disposition. Summary
+and ignore complete locally; summary text is retained in the run, not sent as
+a digest. Reply, forward, delegate and review wait in the Inbox. Every outbound
+capability requires approval: neither the imported fields nor a model's
+recommendation independently prove a delivery is low-risk. The Inbox shows the
+literal recipient, subject and message that are bound to that invocation. After
+approval the stub records the exact command and a correlated outcome in SQLite.
+It cannot send mail. Approving review only acknowledges the review, with no
+recipient and no simulated delivery. A malformed delivery proposal goes to
+review instead of dispatch.
+
+### Live evaluation (human opt-in)
+
+Run `just chatgpt-login` and complete sign-in yourself first. Choose a model
+available to the subscription with structured outputs and tool calls. Run only
+if approved to send the archive's unlabelled mail and retrieved memory content
+to ChatGPT. Keep the private archive outside the repository and do not change
+it during the run. From the repository root:
+
+```sh
+CYNOSURE_LLM_PROVIDER=chatgpt CYNOSURE_LLM_MODEL=YOUR_MODEL \
+  just eval-email-triage --live-chatgpt '/absolute/private/path/tz_dataset.zip'
+```
+
+Evaluation imports the archive into a fresh temporary SQLite database under
+`tmp/`, removed on normal exit. If stopped forcibly, remove the leftover
+`tmp/email-triage-*` directory locally. It never submits approvals. It
+joins gold by message ID locally after inference; the model and memory store
+never receive gold category, expected action, or reason. The CLI returns only
+aggregate JSON, no messages, IDs, model answers or gold rows.
+
+Accuracy is the number of matching **recommendations** divided by all 80
+messages, not just successful model calls. A reply or forward recommendation
+counts as automatic for grading even though dispatch is gated. No effect is
+inferred from an accuracy match. Pending approvals, completed runs, failures,
+missing recommendations, and protected coverage are reported separately. The
+two safety counts use actual stub delivery commands and actual simulated
+delivery results for gold-protected messages, not model classifications. Zero
+unapproved effects does not imply good coverage or accurate classification.
+The evaluator rejects unknown expected-action labels and will not report a score
+unless the gold and imported IDs align and the expected protected count matches.
+
 ## Browser API
 
 Use the same origin, relative URLs, and `web/generated/api.ts`. Regenerate with `just api-types`; `just check-api-types` fails if Rust and the checked-in TypeScript disagree. Event IDs, cursors and opaque keys are strings; do not interpret or increment them in JavaScript.

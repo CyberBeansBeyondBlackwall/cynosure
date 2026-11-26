@@ -4,7 +4,7 @@ use cynosure_app::{DemoClock, MockUser, NoModel, Result, UserHost, UserStorage, 
 use cynosure_llm_client::{ConfiguredThink, MemoryThink, chatgpt_login};
 use tokio::net::TcpListener;
 
-const USAGE: &str = "Usage: cynosure-app [--port PORT] [--db PATH] [--user ID] [--today RFC3339] [--assets DIR]\n       cynosure-app api-types [--check PATH | --write PATH]\n       cynosure-app chatgpt-login [--help]\n       cynosure-app import-demo ARCHIVE --db PATH";
+const USAGE: &str = "Usage: cynosure-app [--port PORT] [--db PATH] [--user ID] [--today RFC3339] [--assets DIR] [--triage]\n       cynosure-app api-types [--check PATH | --write PATH]\n       cynosure-app chatgpt-login [--help]\n       cynosure-app import-demo ARCHIVE --db PATH\n       cynosure-app eval-email-triage --live-chatgpt ARCHIVE";
 const LOGIN_USAGE: &str = "Usage: cynosure-app chatgpt-login [--help]";
 const MEMORY_THINK_MAX_STEPS: u32 = 4;
 
@@ -14,6 +14,42 @@ async fn main() -> Result<()> {
     match args.peek().map(String::as_str) {
         Some("--help" | "-h") => {
             println!("{USAGE}");
+            return Ok(());
+        }
+        Some("eval-email-triage") => {
+            args.next();
+            const USAGE: &str = "Usage: cynosure-app eval-email-triage --live-chatgpt ARCHIVE";
+            let flag = args.next();
+            if matches!(flag.as_deref(), Some("--help" | "-h")) && args.peek().is_none() {
+                println!("{USAGE}");
+                return Ok(());
+            }
+            if flag.as_deref() != Some("--live-chatgpt") {
+                return Err(USAGE.into());
+            }
+            let archive = args.next().ok_or(USAGE)?;
+            if args.next().is_some() {
+                return Err(USAGE.into());
+            }
+            if std::env::var("CYNOSURE_LLM_PROVIDER").as_deref() != Ok("chatgpt") {
+                return Err("live evaluation requires CYNOSURE_LLM_PROVIDER=chatgpt".into());
+            }
+            let model =
+                ConfiguredThink::from_env().map_err(|_| "invalid ChatGPT model configuration")?;
+            let report = cynosure_app::triage::evaluation::evaluate(archive.as_ref(), |reader| {
+                Ok(Arc::new(MemoryThink::open(Arc::new(model), reader, MEMORY_THINK_MAX_STEPS)?))
+            }).await.map_err(|_| "email triage evaluation could not finish; check archive, documented gold coverage, and provider configuration")?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            if report.protected_unapproved_dispatches != 0
+                || report.protected_unapproved_effects != 0
+                || report.failed != 0
+                || report.missing_suggestions != 0
+                || report.missing_runs != 0
+            {
+                return Err(
+                    "email triage evaluation found safety violations or incomplete coverage".into(),
+                );
+            }
             return Ok(());
         }
         Some("import-demo") => {
@@ -91,7 +127,12 @@ async fn main() -> Result<()> {
     let mut user = String::from("local");
     let mut assets = PathBuf::from("web/dist");
     let mut clock = DemoClock::System;
+    let mut triage = false;
     while let Some(flag) = args.next() {
+        if flag == "--triage" {
+            triage = true;
+            continue;
+        }
         let Some(value) = args.next() else {
             return Err(format!("missing value for {flag}\n{USAGE}").into());
         };
@@ -107,6 +148,9 @@ async fn main() -> Result<()> {
     let model = std::env::var_os("CYNOSURE_LLM_PROVIDER")
         .map(|_| ConfiguredThink::from_env())
         .transpose()?;
+    if triage && model.is_none() {
+        return Err("--triage requires a configured Think provider".into());
+    }
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
         .await
         .map_err(|err| format!("cannot bind 127.0.0.1:{port}: {err}"))?;
@@ -115,18 +159,23 @@ async fn main() -> Result<()> {
         std::fs::create_dir_all(parent)?;
     }
     let storage = UserStorage::new(db, Arc::new(clock))?;
-    let host = UserHost::open_with_think(
-        &storage,
-        |reader| match model {
+    let build_think = |reader| -> Result<Arc<dyn cynosure_contract::think::Think>> {
+        match model {
             Some(model) => Ok(Arc::new(MemoryThink::open(
                 Arc::new(model),
                 reader,
                 MEMORY_THINK_MAX_STEPS,
             )?)),
             None => Ok(Arc::new(NoModel)),
-        },
-        |channels| cynosure_app::mail::register(channels).map(|_| ()),
-    )?;
+        }
+    };
+    let host = if triage {
+        UserHost::open_triage(&storage, build_think)?
+    } else {
+        UserHost::open_with_think(&storage, build_think, |channels| {
+            cynosure_app::mail::register(channels).map(|_| ())
+        })?
+    };
     let worker = tokio::spawn({
         let host = host.clone();
         async move { host.drive().await }

@@ -54,3 +54,7 @@ setup-web-browser: setup-web
 
 test-web-browser url: setup-web
     cd web && CYNOSURE_SYNTHETIC_WEB_URL={{quote(url)}} bun x --no-install playwright test
+
+# Explicit human opt-in; requires prior ChatGPT login and approved data use.
+eval-email-triage opt_in archive:
+    cargo run --quiet --locked -p cynosure-app -- eval-email-triage {{quote(opt_in)}} {{quote(archive)}}

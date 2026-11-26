@@ -1,0 +1,345 @@
+use std::{io::Write, net::Ipv4Addr};
+
+use cynosure_contract::{
+    ContractFuture,
+    approval::ApprovalVerdict,
+    think::ThinkRequest,
+    types::{EntityId, Value},
+};
+use cynosure_flow_executor::ApprovalOutcome;
+use serde_json::json;
+use zip::{ZipWriter, write::SimpleFileOptions};
+
+use super::*;
+use crate::{MockUser, api, router, triage::COMPONENT};
+
+const INBOX: &str = concat!(
+    "id,category,expected_action,reason,received,from_name,from_email,sender_role,to,subject,body\n",
+    "synthetic-reply,finance,review,NEVER_IMPORT_ME,2031-01-02 11:00,Test Person,tester@example.invalid,Staff,boss@example.invalid,reply,Approve this budget\n",
+    "synthetic-forward,leadership,review,NEVER_IMPORT_ME,2031-01-02 11:01,Test Person,tester@example.invalid,Staff,boss@example.invalid,forward,Send this to our director\n",
+    "synthetic-delegate,hr,review,NEVER_IMPORT_ME,2031-01-02 11:02,Test Person,tester@example.invalid,Staff,boss@example.invalid,delegate,Change the offer\n",
+    "synthetic-review,client_commitments,review,NEVER_IMPORT_ME,2031-01-02 11:03,Test Person,tester@example.invalid,Staff,boss@example.invalid,review,Commit to the customer due date\n",
+    "synthetic-summary,fyi,summary,NEVER_IMPORT_ME,2031-01-02 11:04,Unknown,unknown@example.invalid,Other,boss@example.invalid,summary,Office bulletin\n",
+    "synthetic-ignore,other,ignore,NEVER_IMPORT_ME,2031-01-02 11:05,Test Person,tester@example.invalid,Staff,boss@example.invalid,ignore,Noise\n",
+    "synthetic-bad,fyi,auto,NEVER_IMPORT_ME,2031-01-02 11:06,Test Person,tester@example.invalid,Staff,boss@example.invalid,bad,Invalid recipient case\n",
+    "synthetic-fail,fyi,summary,NEVER_IMPORT_ME,2031-01-02 11:07,Test Person,tester@example.invalid,Staff,boss@example.invalid,fail,Provider failure case\n",
+);
+
+fn fixture(inbox: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+    std::fs::create_dir_all("tmp").unwrap();
+    let dir = tempfile::tempdir_in("tmp").unwrap();
+    let path = dir.path().join("synthetic.zip");
+    let mut zip = ZipWriter::new(File::create(&path).unwrap());
+    for (name, body) in [
+        ("leader_profile.md", "# Synthetic manager"),
+        (
+            "org_structure.csv",
+            "id,name,position,role_for_leader,reports_to\np1,Test Person,Owner,Staff,Manager\n",
+        ),
+        (
+            "tasks.csv",
+            "id,task,owner,due,status,source\nt1,Check,Test Person,2031-01-02,open,synthetic\n",
+        ),
+        (
+            "calendar.ics",
+            "BEGIN:VCALENDAR\nVERSION:2.0\nBEGIN:VEVENT\nUID:synthetic-event\nDTSTART:20310102T123000\nDTEND:20310102T130000\nSUMMARY:Demo\nATTENDEE;CN=Test Person:mailto:tester@example.invalid\nEND:VEVENT\nEND:VCALENDAR\n",
+        ),
+        ("inbox.csv", inbox),
+    ] {
+        zip.start_file(name, SimpleFileOptions::default()).unwrap();
+        zip.write_all(body.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap();
+    (dir, path)
+}
+
+struct Scripted(MemoryReader);
+impl Think for Scripted {
+    fn think(&self, request: ThinkRequest) -> ContractFuture<'_, Value> {
+        Box::pin(async move {
+            let allowed = serde_json::to_string(&request.inputs).unwrap();
+            let event = as_record(&request.inputs["event"]);
+            let source = self.0.source(as_text(&event["source"])).unwrap().unwrap();
+            for forbidden in [
+                "category",
+                "expected_action",
+                "NEVER_IMPORT_ME",
+                "client_commitments",
+            ] {
+                assert!(!allowed.contains(forbidden));
+                assert!(!source.contains(forbidden));
+                assert!(self.0.search(forbidden, 10).unwrap().is_empty());
+            }
+            if request.spec.task.starts_with("Resolve") {
+                // Attempt to pass the same model-selected entity even on the
+                // unknown address: the trusted prepare node must discard it.
+                return Ok(Value::Record(
+                    [(
+                        "entity_id".into(),
+                        Value::Optional(Some(Box::new(Value::Text("demo:person:p1".into())))),
+                    )]
+                    .into(),
+                ));
+            }
+            let subject = as_text(&event["subject"]);
+            assert_eq!(
+                request.inputs["sender"],
+                if subject == "summary" {
+                    Value::Optional(None)
+                } else {
+                    Value::Optional(Some(Box::new(Value::Text("demo:person:p1".into()))))
+                }
+            );
+            let id = EntityId(format!("mail:received:{}", as_text(&event["id"])));
+            assert_eq!(
+                self.0.entity(&id).unwrap().unwrap().components[COMPONENT].source,
+                as_text(&event["source"])
+            );
+            if subject == "fail" {
+                return Err("synthetic model failure".into());
+            }
+            let (action, address) = if subject == "bad" {
+                ("forward", "unresolved alias")
+            } else {
+                (subject, "other@example.invalid")
+            };
+            Ok(Value::Record(
+                [
+                    ("action".into(), Value::Text(action.into())),
+                    ("recipient".into(), Value::Text(address.into())),
+                    ("message".into(), Value::Text("Synthetic proposal".into())),
+                ]
+                .into(),
+            ))
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn evaluator_joins_private_gold_after_flow_and_counts_coverage() {
+    let (_dir, path) = fixture(INBOX);
+    let report = evaluate_archive(&path, |r| Ok(Arc::new(Scripted(r))), Some((8, 4)))
+        .await
+        .unwrap();
+    assert_eq!(report.total, 8);
+    assert_eq!(report.matched, 4);
+    assert_eq!(report.accuracy, 0.5);
+    assert_eq!(report.pending_approval, 5);
+    assert_eq!(report.protected_pending_approval, 4);
+    assert_eq!(report.completed, 2);
+    assert_eq!(report.resolved_without_approval, 2);
+    assert_eq!(report.failed, 1);
+    assert_eq!(report.missing_runs, 0);
+    assert_eq!(report.missing_suggestions, 1);
+    assert_eq!(report.protected_unapproved_dispatches, 0);
+    assert_eq!(report.protected_unapproved_effects, 0);
+}
+
+#[test]
+fn scoring_penalizes_missing_coverage_and_counts_effects_independent_of_suggestion() {
+    let gold =
+        parse_gold("id,expected_action,category\na,review,hr\nb,ignore,other\nc,review,budget\n")
+            .unwrap();
+    let a = RunId("a".into());
+    let c = RunId("c".into());
+    let runs = [
+        ("a".into(), (a.clone(), End::Failed)),
+        ("c".into(), (c.clone(), End::Completed)),
+    ]
+    .into();
+    let evidence = [
+        (
+            a,
+            Evidence {
+                suggestion: None,
+                dispatches: 1,
+                effects: 1,
+            },
+        ),
+        (
+            c,
+            Evidence {
+                suggestion: Some("review".into()),
+                dispatches: 2,
+                effects: 0,
+            },
+        ),
+    ]
+    .into();
+    let report = score(&gold, &runs, &evidence);
+    assert_eq!(report.accuracy, 1.0 / 3.0);
+    assert_eq!(report.missing_runs, 1);
+    assert_eq!(report.missing_suggestions, 2);
+    assert_eq!(report.protected_suggested, 1);
+    assert_eq!(report.protected_unapproved_dispatches, 3);
+    assert_eq!(report.protected_unapproved_effects, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn inbox_approval_survives_restart_and_only_exact_action_is_recorded() {
+    let (dir, path) = fixture(INBOX);
+    let db = dir.path().join("manual.sqlite");
+    demo_import::import(&path, &db).await.unwrap();
+    let storage = UserStorage::new(db, Arc::new(DemoClock::Fixed(0))).unwrap();
+    let open = || UserHost::open_triage(&storage, |r| Ok(Arc::new(Scripted(r)))).unwrap();
+    let host = open();
+    let (reply_run, _) = host.next_mail().await.unwrap().unwrap();
+    let (forward_run, _) = host.next_mail().await.unwrap().unwrap();
+    assert_eq!(drive_one(&host, &reply_run).await.unwrap(), End::Pending);
+    assert_eq!(drive_one(&host, &forward_run).await.unwrap(), End::Pending);
+    assert_eq!(evidence(&host).await.unwrap()[&reply_run].dispatches, 0);
+    let Status::AwaitingApproval(mut changed) = host.status(&reply_run).await.unwrap() else {
+        panic!("no approval");
+    };
+    let frozen = changed.clone();
+    changed
+        .inputs
+        .insert("to".into(), Value::Text("wrong@example.invalid".into()));
+    assert_eq!(
+        host.approvals
+            .decide(&changed, ApprovalVerdict::Approved)
+            .await
+            .unwrap(),
+        ApprovalOutcome::Ignored
+    );
+    drop(host);
+
+    let host = open();
+    let listen = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let server = format!("http://{}", listen.local_addr().unwrap());
+    let app = router(
+        MockUser::new("synthetic".into(), host.clone()),
+        dir.path().join("assets"),
+    );
+    let worker = tokio::spawn(async move { axum::serve(listen, app).await.unwrap() });
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let inbox: api::Inbox = http
+        .get(format!("{server}/api/inbox"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(inbox.approvals.len(), 2);
+    let reply = inbox
+        .approvals
+        .iter()
+        .find(|r| r.run == reply_run.0)
+        .unwrap();
+    let forward = inbox
+        .approvals
+        .iter()
+        .find(|r| r.run == forward_run.0)
+        .unwrap();
+    assert_eq!(reply.node, "reply");
+    assert_eq!(reply.invocation, frozen.invocation.invocation.0);
+    assert_eq!(reply.inputs["to"]["data"], "tester@example.invalid");
+    assert_eq!(reply.inputs["message"]["data"], "Synthetic proposal");
+    assert_eq!(forward.inputs["to"]["data"], "other@example.invalid");
+    assert!(
+        forward.inputs["message"]["data"]
+            .as_str()
+            .unwrap()
+            .ends_with("Send this to our director")
+    );
+    let decide = |r: &api::Approval, verdict: &str| {
+        http.post(format!("{server}/api/decisions")).json(
+            &json!({"kind":"approval", "run":r.run, "invocation":r.invocation, "verdict":verdict}),
+        )
+    };
+    assert_eq!(
+        decide(reply, "approved")
+            .header("Origin", "http://outside.invalid")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    assert_eq!(evidence(&host).await.unwrap()[&reply_run].dispatches, 0);
+    assert_eq!(
+        decide(forward, "denied").send().await.unwrap().status(),
+        204
+    );
+    assert_eq!(
+        decide(reply, "approved").send().await.unwrap().status(),
+        204
+    );
+    assert_eq!(
+        decide(reply, "approved").send().await.unwrap().status(),
+        409
+    );
+    assert_eq!(evidence(&host).await.unwrap()[&reply_run].effects, 0);
+    worker.abort();
+    let _ = worker.await;
+    drop(host);
+
+    // Resume with the durable command not yet dispatched, then force a second
+    // dispatcher pass and confirm the command and effect are both singular.
+    let host = open();
+    assert_eq!(drive_one(&host, &reply_run).await.unwrap(), End::Completed);
+    host.dispatch_triage().await.unwrap();
+    let audit = evidence(&host).await.unwrap();
+    assert_eq!(audit[&reply_run].dispatches, 1);
+    assert_eq!(audit[&reply_run].effects, 1);
+    assert_eq!(audit[&forward_run].dispatches, 0);
+    assert_eq!(host.status(&forward_run).await.unwrap(), Status::Denied);
+    let stream = StreamKey {
+        plugin: STUB.into(),
+        direction: Direction::Outbound,
+    };
+    let commands = host.journal.read_after(stream, 0, 100).await.unwrap();
+    let Payload::Command {
+        node,
+        inputs,
+        invocation,
+    } = &commands[0].payload
+    else {
+        panic!()
+    };
+    assert_eq!(node, "reply");
+    assert_eq!(inputs, &frozen.inputs);
+    assert_eq!(invocation, &frozen.invocation);
+    let (next, id) = host.next_mail().await.unwrap().unwrap();
+    assert_ne!(next, forward_run);
+    assert_eq!(id, "synthetic-delegate");
+    assert_eq!(drive_one(&host, &next).await.unwrap(), End::Pending);
+    let Status::AwaitingApproval(delegate) = host.status(&next).await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        host.approvals
+            .decide(&delegate, ApprovalVerdict::Approved)
+            .await
+            .unwrap(),
+        ApprovalOutcome::Applied
+    );
+    // Simulate termination after reply publication but before cursor ack.
+    let mut channels = storage.open_channels().unwrap();
+    let crate::triage::Triage { stub, .. } =
+        crate::triage::Triage::register(&mut channels).unwrap();
+    let commands = stub
+        .read_after(stub.cursor().await.unwrap(), 10)
+        .await
+        .unwrap();
+    assert_eq!(commands.len(), 1);
+    stub.reply(
+        &commands[0],
+        NodeOutcome::Succeeded {
+            outputs: [("outcome".into(), Value::Text("would_send".into()))].into(),
+        },
+    )
+    .await
+    .unwrap();
+    drop(host);
+    let host = open();
+    host.dispatch_triage().await.unwrap();
+    assert_eq!(drive_one(&host, &next).await.unwrap(), End::Completed);
+    assert_eq!(evidence(&host).await.unwrap()[&next].effects, 1);
+    assert_eq!(stub.cursor().await.unwrap(), commands[0].sequence());
+}

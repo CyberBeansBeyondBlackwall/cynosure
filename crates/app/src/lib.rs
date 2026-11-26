@@ -4,6 +4,7 @@ pub mod api;
 pub mod demo_import;
 mod host;
 pub mod mail;
+pub mod triage;
 mod web;
 
 pub use host::{DemoClock, NoModel, UserHost, UserStorage};

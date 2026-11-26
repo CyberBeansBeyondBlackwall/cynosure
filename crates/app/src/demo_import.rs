@@ -352,7 +352,7 @@ fn identity(kind: &str, key: &str) -> EntityId {
     EntityId(format!("demo:{kind}:{key}"))
 }
 
-fn member(zip: &mut ZipArchive<impl Read + Seek>, name: &'static str) -> Result<String> {
+pub(crate) fn member(zip: &mut ZipArchive<impl Read + Seek>, name: &'static str) -> Result<String> {
     let file = zip
         .by_name(name)
         .map_err(|_| format!("cannot open ZIP member {name}"))?;

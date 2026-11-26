@@ -1,4 +1,4 @@
-//! Ordinary, run-independent inbound mail. No triage or outbound capabilities.
+//! Run-independent inbound mail. Planner and simulated actions use separate streams.
 use cynosure_contract::{
     plugin::PluginRegistration,
     types::{Ports, Type},
