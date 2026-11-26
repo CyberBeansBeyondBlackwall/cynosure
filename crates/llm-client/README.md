@@ -26,7 +26,7 @@ Errors omit credentials, URLs, prompts, and provider response text.
 
 ## Select a provider
 
-Use `ConfiguredThink::from_env()` in trusted host code. It implements both
+Use `ConfiguredThink::from_env()` in trusted host code. For the local application, see [Enable a model provider](../app/README.md#enable-a-model-provider). The adapter implements both
 `Think` (without tools) and `ModelStep` (for `MemoryThink::open`). Set
 `CYNOSURE_LLM_MODEL` and choose `CYNOSURE_LLM_PROVIDER`:
 
@@ -41,7 +41,8 @@ another endpoint, or initiate login.
 
 ### Sign in and manually verify a subscription
 
-On macOS or Linux, from the workspace root, run:
+On macOS or Linux, run `just chatgpt-login` from the workspace root.
+For standalone client testing, the equivalent command is:
 
 ```sh
 cargo run -p cynosure-llm-client --locked --bin cynosure-chatgpt-login
@@ -76,9 +77,7 @@ cargo run -p cynosure-llm-client --locked --example memory_think_smoke -- --live
 
 Both send only synthetic data. The first should report a successful
 structured answer about the blue folder. The second checks that the model
-used memory tools and produced the expected answer. For an app-level CLI,
-call `chatgpt_login(|url| eprintln!("Open this URL in your browser: {url}"))`
-from a local subcommand on Tokio, not from an HTTP route.
+used memory tools and produced the expected answer.
 
 ChatGPT uses `text.format` for the strict answer schema and accepts output
 only from completed SSE responses. In `MemoryThink`, Responses function

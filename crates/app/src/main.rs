@@ -1,9 +1,12 @@
 use std::{net::Ipv4Addr, path::PathBuf, sync::Arc};
 
 use cynosure_app::{DemoClock, MockUser, NoModel, Result, UserHost, UserStorage, api, router};
+use cynosure_llm_client::{ConfiguredThink, MemoryThink, chatgpt_login};
 use tokio::net::TcpListener;
 
-const USAGE: &str = "Usage: cynosure-app [--port PORT] [--db PATH] [--user ID] [--today RFC3339] [--assets DIR]\n       cynosure-app api-types [--check PATH | --write PATH]";
+const USAGE: &str = "Usage: cynosure-app [--port PORT] [--db PATH] [--user ID] [--today RFC3339] [--assets DIR]\n       cynosure-app api-types [--check PATH | --write PATH]\n       cynosure-app chatgpt-login [--help]";
+const LOGIN_USAGE: &str = "Usage: cynosure-app chatgpt-login [--help]";
+const MEMORY_THINK_MAX_STEPS: u32 = 4;
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -11,6 +14,22 @@ async fn main() -> Result<()> {
     match args.peek().map(String::as_str) {
         Some("--help" | "-h") => {
             println!("{USAGE}");
+            return Ok(());
+        }
+        Some("chatgpt-login") => {
+            args.next();
+            match (args.next().as_deref(), args.next()) {
+                (None, None) => {
+                    chatgpt_login(|url| {
+                        eprintln!("Open this URL in your local browser to sign in:\n{url}");
+                    })
+                    .await
+                    .map_err(|error| error.to_string())?;
+                    eprintln!("ChatGPT sign-in saved.");
+                }
+                (Some("--help" | "-h"), None) => println!("{LOGIN_USAGE}"),
+                _ => return Err(LOGIN_USAGE.into()),
+            }
             return Ok(());
         }
         Some("api-types") => {
@@ -53,6 +72,9 @@ async fn main() -> Result<()> {
             _ => return Err(format!("invalid argument: {flag}\n{USAGE}").into()),
         }
     }
+    let model = std::env::var_os("CYNOSURE_LLM_PROVIDER")
+        .map(|_| ConfiguredThink::from_env())
+        .transpose()?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
         .await
         .map_err(|err| format!("cannot bind 127.0.0.1:{port}: {err}"))?;
@@ -61,7 +83,18 @@ async fn main() -> Result<()> {
         std::fs::create_dir_all(parent)?;
     }
     let storage = UserStorage::new(db, Arc::new(clock))?;
-    let host = UserHost::open(&storage, Arc::new(NoModel), |_| Ok(()))?;
+    let host = UserHost::open_with_think(
+        &storage,
+        |reader| match model {
+            Some(model) => Ok(Arc::new(MemoryThink::open(
+                Arc::new(model),
+                reader,
+                MEMORY_THINK_MAX_STEPS,
+            )?)),
+            None => Ok(Arc::new(NoModel)),
+        },
+        |_| Ok(()),
+    )?;
     let worker = tokio::spawn({
         let host = host.clone();
         async move { host.drive().await }

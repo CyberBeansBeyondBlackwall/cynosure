@@ -6,9 +6,34 @@ Run `just serve` from the repository root. It prints the actual URL after initia
 just serve --db tmp/demo.sqlite --user demo --today 2026-12-08T12:00:00+03:00
 ```
 
-The default database is `tmp/local.sqlite`. The database path and mock user are trusted launch configuration, never request parameters. **This is not production authentication.** Do not expose or proxy it to other users. The server accepts only local authorities and same-origin browser requests. Point `--assets` at a trusted directory containing only built frontend assets; its default is `web/dist`. Until a frontend is built, the API works but there is no page at `/`. The binary starts no sample flows and contacts no model provider.
+The default database is `tmp/local.sqlite`. The database path and mock user are trusted launch configuration, never request parameters. **This is not production authentication.** Do not expose or proxy it to other users. The server accepts only local authorities and same-origin browser requests. Point `--assets` at a trusted directory containing only built frontend assets; its default is `web/dist`. Until a frontend is built, the API works but there is no page at `/`. The binary starts no sample flows.
 
 `--today` takes an RFC 3339 timestamp with an offset. It freezes executor and memory event time at that instant; timers with future deadlines do not expire while the clock is frozen. Without it the application uses the system clock.
+
+## Enable a model provider
+
+By default, `just serve` runs without a model: leave `CYNOSURE_LLM_PROVIDER`
+unset for offline use. Set it explicitly to `chatgpt` or `openai` to enable
+Think, and set `CYNOSURE_LLM_MODEL` to a model with structured output and
+function calling. Invalid provider configuration fails at startup.
+
+For local development with a ChatGPT subscription, run `just chatgpt-login`
+from the repository root, open the printed URL in your local browser, and
+wait for confirmation. Then launch with:
+
+```sh
+CYNOSURE_LLM_PROVIDER=chatgpt CYNOSURE_LLM_MODEL=YOUR_MODEL just serve
+```
+
+Login is a local CLI command, not a web route. See the [LLM client sign-in
+guide](../llm-client/README.md#sign-in-and-manually-verify-a-subscription)
+for credential storage and loopback port requirements. For an OpenAI-compatible
+endpoint, set `CYNOSURE_LLM_PROVIDER=openai`, `CYNOSURE_LLM_BASE_URL`, and
+`CYNOSURE_LLM_API_KEY` if the endpoint requires it.
+
+Both providers run Think with bounded, read-only tools against the configured
+user's `--db`. Tool results, including source text if requested, go to the
+provider. Select only a provider trusted with that database's contents.
 
 ## Browser API
 

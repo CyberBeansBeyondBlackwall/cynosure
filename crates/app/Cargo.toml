@@ -11,6 +11,7 @@ futures-util = "0.3"
 cynosure-contract.workspace = true
 cynosure-base-types = { path = "../base-types" }
 cynosure-flow-executor = { path = "../flow-executor" }
+cynosure-llm-client = { path = "../llm-client" }
 cynosure-memory-store = { path = "../memory-store" }
 cynosure-plugin-channels = { path = "../plugin-channels" }
 serde.workspace = true

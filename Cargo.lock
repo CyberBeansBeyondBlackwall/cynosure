@@ -219,6 +219,7 @@ dependencies = [
  "cynosure-base-types",
  "cynosure-contract",
  "cynosure-flow-executor",
+ "cynosure-llm-client",
  "cynosure-memory-store",
  "cynosure-plugin-channels",
  "futures-util",

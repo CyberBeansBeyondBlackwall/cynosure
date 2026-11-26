@@ -24,6 +24,9 @@ rebuild-memory db:
 serve *args:
     cargo run --locked -p cynosure-app -- {{args}}
 
+chatgpt-login:
+    cargo run --locked -p cynosure-app -- chatgpt-login
+
 api-types:
     cargo run --locked -p cynosure-app -- api-types --write web/generated/api.ts
 

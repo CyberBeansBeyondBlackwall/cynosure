@@ -51,7 +51,7 @@ impl Clock for DemoClock {
     }
 }
 
-/// The local binary does not contact a provider. Trusted host code may supply Think.
+/// Offline Think adapter for hosts with no configured model.
 pub struct NoModel;
 impl Think for NoModel {
     fn think(&self, _: ThinkRequest) -> ContractFuture<'_, Value> {
@@ -223,7 +223,18 @@ impl UserHost {
         think: Arc<dyn Think>,
         register: impl FnOnce(&mut Channels) -> Result<()>,
     ) -> Result<Arc<Self>> {
+        Self::open_with_think(storage, |_| Ok(think), register)
+    }
+
+    /// Build a Think adapter with the same user-scoped reader used by the host.
+    pub fn open_with_think(
+        storage: &UserStorage,
+        build_think: impl FnOnce(MemoryReader) -> Result<Arc<dyn Think>>,
+        register: impl FnOnce(&mut Channels) -> Result<()>,
+    ) -> Result<Arc<Self>> {
         let (memory, catalog) = storage.open_memory_with_catalog()?;
+        let reader = memory.reader();
+        let think = build_think(reader.clone())?;
         let mut channels = storage.open_channels()?;
         let web = channels.register(
             PluginRegistration {
@@ -244,10 +255,7 @@ impl UserHost {
         let (executor, approvals) = Executor::wire(
             journal,
             think,
-            Arc::new(HostSemantics {
-                catalog,
-                reader: memory.reader(),
-            }),
+            Arc::new(HostSemantics { catalog, reader }),
             channels.registrations().cloned(),
         )?;
         let executor = executor.with_memory_writer(Arc::new(memory.flow_writer()?));
