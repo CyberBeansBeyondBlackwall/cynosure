@@ -34,6 +34,7 @@ impl Expected {
             | "require_approval"
             | "requires_approval"
             | "escalate"
+            | "спросить_руководителя"
             | "согласование"
             | "решение_руководителя" => Self::Review,
             "summary" | "digest" | "add_to_summary" | "include_in_summary" | "summarize"

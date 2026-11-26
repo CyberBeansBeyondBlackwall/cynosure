@@ -385,3 +385,13 @@ async fn inbox_approval_survives_restart_and_only_exact_action_is_recorded() {
     assert_eq!(evidence(&host).await.unwrap()[&next].effects, 1);
     assert_eq!(stub.cursor().await.unwrap(), commands[0].sequence());
 }
+
+#[test]
+fn archive_approval_label_maps_to_review() {
+    let gold = parse_gold(
+        "id,expected_action,category,reason\nsynthetic,спросить_руководителя,money,Synthetic reason\n",
+    )
+    .unwrap();
+    assert_eq!(gold["synthetic"].expected, Expected::Review);
+    assert!(gold["synthetic"].protected);
+}
