@@ -1,6 +1,7 @@
 //! Local Cynosure composition and its browser API.
 
 pub mod api;
+pub mod calendar_reschedule;
 pub mod demo_import;
 mod host;
 pub mod mail;

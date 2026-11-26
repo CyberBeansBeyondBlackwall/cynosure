@@ -25,7 +25,7 @@ use cynosure_plugin_channels::{Channels, PluginEndpoint, SqliteJournal, Validato
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use crate::{
-    Result, mail, scheduler,
+    Result, calendar_reschedule, mail, scheduler,
     triage::{self, Triage},
 };
 
@@ -70,6 +70,7 @@ pub struct UserStorage {
     path: PathBuf,
     clock: Arc<dyn Clock>,
     scheduler: Option<scheduler::Config>,
+    calendar_reschedule: bool,
 }
 
 impl UserStorage {
@@ -79,12 +80,19 @@ impl UserStorage {
             path,
             clock,
             scheduler: None,
+            calendar_reschedule: false,
         })
     }
 
     /// Install the scheduler for this user without creating any schedules.
     pub fn with_scheduler(mut self, config: scheduler::Config) -> Self {
         self.scheduler = Some(config);
+        self
+    }
+
+    /// Install the local archive-only calendar flow and calendar ask renderer.
+    pub fn with_calendar_reschedule(mut self) -> Self {
+        self.calendar_reschedule = true;
         self
     }
 
@@ -231,6 +239,7 @@ pub struct UserHost {
     pub(crate) journal: Arc<SqliteJournal>,
     triage: Option<Triage>,
     scheduler: Option<scheduler::Installed>,
+    calendar: Option<calendar_reschedule::Installed>,
     clock: Arc<dyn Clock>,
 }
 
@@ -283,7 +292,14 @@ impl UserHost {
                         approval: CapabilityApproval::NotRequired,
                     },
                     crate::web_ask::registration(),
-                ],
+                ]
+                .into_iter()
+                .chain(
+                    storage
+                        .calendar_reschedule
+                        .then(calendar_reschedule::ask_registration),
+                )
+                .collect(),
                 events: BTreeMap::new(),
             },
             "web/dispatch",
@@ -296,6 +312,10 @@ impl UserHost {
             .scheduler
             .as_ref()
             .map(|config| scheduler::Installed::register(config, &storage.path, &mut channels))
+            .transpose()?;
+        let calendar = storage
+            .calendar_reschedule
+            .then(|| calendar_reschedule::Installed::register(&storage.path, &mut channels))
             .transpose()?;
         let journal = Arc::new(SqliteJournal::open(&storage.path)?);
         let (executor, approvals) = Executor::wire(
@@ -316,6 +336,7 @@ impl UserHost {
             journal,
             triage,
             scheduler,
+            calendar,
             clock: storage.clock.clone(),
         }))
     }
@@ -430,6 +451,11 @@ impl UserHost {
             }
             if self.dispatch_triage().await.is_err() {
                 eprintln!("local triage dispatch failed");
+            }
+            if let Some(calendar) = &self.calendar
+                && calendar.dispatch(self).await.is_err()
+            {
+                eprintln!("local calendar dispatch failed");
             }
             if let Err(err) = self.dispatch_web().await {
                 eprintln!("web dispatch: {err}");

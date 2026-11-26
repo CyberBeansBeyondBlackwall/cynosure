@@ -11,7 +11,7 @@ use cynosure_plugin_channels::ReceivedCommand;
 use std::{collections::HashSet, sync::Arc};
 use tokio::sync::Mutex;
 
-use crate::{Result, UserHost, api};
+use crate::{Result, UserHost, api, calendar_reschedule};
 
 const ASK: &str = "ask";
 const PAGE: usize = 128;
@@ -103,13 +103,15 @@ async fn answered(host: &UserHost) -> Result<HashSet<InvocationRef>> {
 }
 
 async fn waiting(host: &UserHost, command: &ReceivedCommand) -> Result<bool> {
-    if command.node() != ASK {
-        return Ok(false);
-    }
+    let key = match command.node() {
+        ASK => registration().key,
+        calendar_reschedule::ASK_NODE => calendar_reschedule::ask_registration().key,
+        _ => return Ok(false),
+    };
     Ok(
         match host.executor.status(&command.invocation().run).await {
             Ok(Status::AwaitingReply { request }) => {
-                request.invocation == *command.invocation() && request.node == registration().key
+                request.invocation == *command.invocation() && request.node == key
             }
             Ok(_) | Err(FlowError::MissingRun | FlowError::CatalogChanged) => false,
             Err(err) => return Err(err.into()),
@@ -126,13 +128,13 @@ pub(crate) async fn pending(host: &UserHost) -> Result<Vec<api::Ask>> {
         let len = commands.len();
         for command in commands {
             cursor = command.sequence();
-            if command.node() == ASK
-                && !answered.contains(command.invocation())
-                && waiting(host, &command).await?
-            {
+            if !answered.contains(command.invocation()) && waiting(host, &command).await? {
                 cards.push(api::Ask {
                     token: cursor.to_string(),
                     draft: draft(command.inputs())?,
+                    calendar: (command.node() == calendar_reschedule::ASK_NODE)
+                        .then(|| calendar_reschedule::preview(command.inputs()))
+                        .transpose()?,
                 });
             }
         }

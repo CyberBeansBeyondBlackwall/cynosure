@@ -29,7 +29,7 @@ const STARTED: &str = "demo:import:v1:started";
 const COMPLETE: &str = "demo:import:v1:complete";
 const RECOVERY: &str = "incomplete demo import; use a fresh DB or restore the pre-import backup (do not remove markers)";
 const MAX_MEMBER: u64 = 16 * 1024 * 1024;
-const MOSCOW: UtcOffset = time::macros::offset!(+03:00);
+pub(crate) const MOSCOW: UtcOffset = time::macros::offset!(+03:00);
 
 pub(crate) fn register_components(catalog: &mut ComponentCatalog) -> Result<()> {
     for (name, fields) in [

@@ -232,3 +232,60 @@ dd {
   gap: 0.65rem;
   overflow-wrap: anywhere;
 }
+
+.calendar-scope {
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+.calendar-day {
+  margin-block: 0.85rem;
+}
+.calendar-day h4 {
+  margin: 0 0 0.4rem;
+}
+.calendar-day h4::first-letter {
+  text-transform: uppercase;
+}
+.calendar-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.6rem;
+}
+.calendar-column {
+  border: 1px solid var(--line);
+  border-radius: 0.45rem;
+  padding: 0.55rem;
+}
+.calendar-column h5 {
+  font-size: 0.85rem;
+  margin: 0 0 0.3rem;
+  color: var(--muted);
+}
+.calendar-column p {
+  margin: 0;
+  color: var(--muted);
+}
+.calendar-column ul {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.calendar-column li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 0.5rem;
+  padding: 0.24rem;
+  line-height: 1.35;
+  font-size: 0.88rem;
+}
+.calendar-change {
+  background: var(--tint);
+  border-radius: 0.25rem;
+}
+.calendar-change strong {
+  color: var(--accent);
+}
+.calendar-time {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}

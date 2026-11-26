@@ -7,6 +7,7 @@ import type {
   Decision,
   Question,
 } from "../generated/api";
+import { calendarReschedule } from "./calendar-reschedule";
 import { type Model, value } from "./model";
 import {
   alert,
@@ -61,11 +62,25 @@ function ask(item: Ask, send: Send, busy: boolean) {
       decision: { kind: "ask", token: item.token, decision },
     });
   return h("article.card.message-draft", { key: `ask:${item.token}` }, [
-    h("h3", "Черновик сообщения"),
+    h(
+      "h3",
+      item.calendar ? "Согласовать перенос встречи" : "Черновик сообщения",
+    ),
+    ...(item.calendar
+      ? [
+          calendarReschedule(item.calendar),
+          h("h4", "Черновик ответа · только имитация"),
+        ]
+      : []),
     h("p.recipient", `Кому: ${item.draft.recipient}`),
     h("p.message-text", item.draft.text),
     h("div.actions", [
-      button("Одобрить", () => decide({ action: "approve" }), busy, true),
+      button(
+        item.calendar ? "Одобрить перенос" : "Одобрить",
+        () => decide({ action: "approve" }),
+        busy,
+        true,
+      ),
       button("Отклонить", () => decide({ action: "reject" }), busy),
     ]),
     h(

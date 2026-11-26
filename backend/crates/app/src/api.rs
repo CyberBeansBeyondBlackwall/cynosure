@@ -1,5 +1,6 @@
 //! Browser DTOs. Keep provider and executor checkpoint types out of this API.
 
+use crate::calendar_reschedule::{CalendarDay, CalendarItem, CalendarPreview};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use std::collections::BTreeMap;
@@ -34,6 +35,9 @@ pub struct MessageDraft {
 pub struct Ask {
     pub token: String,
     pub draft: MessageDraft,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub calendar: Option<CalendarPreview>,
 }
 
 #[derive(Debug, Serialize, Deserialize, TS)]
@@ -207,6 +211,9 @@ pub fn typescript() -> String {
         Approval,
         MessageDraft,
         Ask,
+        CalendarPreview,
+        CalendarDay,
+        CalendarItem,
         AskDecision,
         Question,
         QuestionKind,
