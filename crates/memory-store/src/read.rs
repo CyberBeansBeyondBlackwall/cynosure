@@ -5,13 +5,10 @@ use std::{
 };
 
 use cynosure_base_types::value_matches_type;
-use cynosure_contract::{
-    channel::{InvocationId, InvocationRef, RunId},
-    types::{Bindings, ComponentName, EntityId, Value},
-};
+use cynosure_contract::types::{Bindings, ComponentName, EntityId, Value};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::{Error, Event, EventId, MemoryStore, Result, projection};
+use crate::{Error, Event, EventId, EventKind, MemoryStore, Result, SlotEventKind, projection};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Component {
@@ -91,19 +88,30 @@ impl MemoryReader {
     }
 
     pub fn entity(&self, id: &EntityId) -> Result<Option<Entity>> {
-        self.0.read_tx(|db| {
-            let Some(id) = projection::canonical(db, id)? else { return Ok(None) };
-            let mut stmt = db.prepare("SELECT c.kind, c.data, e.seq, e.source, e.at FROM memory_component c JOIN memory_event e ON e.seq = c.seq WHERE c.entity = ?1")?;
-            let mut rows = stmt.query([&id.0])?;
-            let mut components = BTreeMap::new();
-            while let Some(row) = rows.next()? {
-                let data: String = row.get(1)?;
-                let mut data: Bindings = serde_json::from_str(&data)?;
-                for value in data.values_mut() { resolve_refs(db, value)?; }
-                components.insert(row.get(0)?, Component { data, event: row.get(2)?, source: row.get(3)?, at: row.get(4)? });
-            }
-            Ok(Some(Entity { id, components }))
-        })
+        Ok(self.slot_entity(id)?.map(|entity| Entity {
+            id: entity.id,
+            components: entity
+                .slots
+                .into_iter()
+                .filter_map(|(name, entry)| {
+                    if name.as_str() != entry.slot.type_id.0 {
+                        return None;
+                    }
+                    let Value::Record(data) = entry.slot.value else {
+                        return None;
+                    };
+                    Some((
+                        name.into(),
+                        Component {
+                            data,
+                            event: entry.event,
+                            source: entry.source,
+                            at: entry.at,
+                        },
+                    ))
+                })
+                .collect(),
+        }))
     }
 
     /// Find canonical entities matching every condition, in ID order. `after`
@@ -140,13 +148,13 @@ impl MemoryReader {
             let after = after.map_or("", |id| &id.0);
             let mut stmt;
             let (seed, mut rows) = if let Some(seed) = kinds.pop_first() {
-                stmt = db.prepare("SELECT entity FROM memory_component WHERE kind = ?1 AND entity > ?2 ORDER BY entity")?;
+                stmt = db.prepare("SELECT entity FROM memory_slot WHERE type_id = ?1 AND name = ?1 AND entity > ?2 ORDER BY entity")?;
                 (Some(seed), stmt.query(params![seed, after])?)
             } else {
                 stmt = db.prepare("SELECT id FROM memory_entity WHERE id > ?1 AND id = canonical ORDER BY id")?;
                 (None, stmt.query([after])?)
             };
-            let mut component = db.prepare("SELECT data FROM memory_component WHERE entity = ?1 AND kind = ?2")?;
+            let mut component = db.prepare("SELECT data FROM memory_slot WHERE entity = ?1 AND type_id = ?2 AND name = ?2")?;
             'entities: while output.len() < limit as usize {
                 let Some(row) = rows.next()? else { break };
                 let id: String = row.get(0)?;
@@ -155,8 +163,9 @@ impl MemoryReader {
                     let Some(raw) = raw else { continue 'entities };
                     let mut filters = attributes.iter().filter(|a| a.component == kind).peekable();
                     if filters.peek().is_some() {
-                        let mut data: Bindings = serde_json::from_str(&raw)?;
-                        for value in data.values_mut() { resolve_refs(db, value)?; }
+                        let mut value: Value = serde_json::from_str(&raw)?;
+                        resolve_refs(db, &mut value)?;
+                        let Value::Record(data) = value else { continue 'entities };
                         if !filters.all(|a| data.get(&a.field) == Some(&a.value)) { continue 'entities; }
                     }
                 }
@@ -169,90 +178,98 @@ impl MemoryReader {
     /// Query current outgoing links with canonical destinations. Forward
     /// references to entities not yet recorded retain the supplied ID.
     pub fn links(&self, id: &EntityId, limit: u32) -> Result<Vec<Link>> {
-        self.read_links(
-            id,
-            limit,
-            "SELECT DISTINCT c.entity, c.kind, l.field, coalesce(t.canonical, l.target)
-            FROM memory_component c JOIN memory_link l ON l.component = c.rowid
-            LEFT JOIN memory_entity t ON t.id = l.target
-            WHERE c.entity = ?1 ORDER BY 2, 3, 4 LIMIT ?2",
-        )
+        Ok(self
+            .slot_links(id, limit)?
+            .into_iter()
+            .map(Link::from)
+            .collect())
     }
 
     /// Lookup inbound links via all current aliases of the target. Links to an
     /// unrecorded target can be looked up by its original ID.
     pub fn backlinks(&self, id: &EntityId, limit: u32) -> Result<Vec<Link>> {
-        self.read_links(
-            id,
-            limit,
-            "SELECT DISTINCT c.entity, c.kind, l.field, ?1
-            FROM (SELECT id FROM memory_entity WHERE canonical = ?1 UNION SELECT ?1) aliases
-            CROSS JOIN memory_link l ON l.target = aliases.id
-            JOIN memory_component c ON c.rowid = l.component
-            ORDER BY 1, 2, 3 LIMIT ?2",
-        )
-    }
-
-    fn read_links(&self, id: &EntityId, limit: u32, sql: &str) -> Result<Vec<Link>> {
-        self.0.read_tx(|db| {
-            let root = projection::canonical(db, id)?.unwrap_or_else(|| id.clone());
-            let mut stmt = db.prepare(sql)?;
-            let rows = stmt.query_map(params![root.0, limit], |r| {
-                Ok(Link {
-                    from: EntityId(r.get(0)?),
-                    component: r.get(1)?,
-                    field: r.get(2)?,
-                    target: EntityId(r.get(3)?),
-                })
-            })?;
-            Ok(rows.collect::<rusqlite::Result<_>>()?)
-        })
+        Ok(self
+            .slot_backlinks(id, limit)?
+            .into_iter()
+            .map(Link::from)
+            .collect())
     }
 
     /// Search an FTS5 literal phrase (not FTS syntax). Returns up to `limit`
     /// per hit type, ordered by relevance separately for each type.
     pub fn search(&self, text: &str, limit: u32) -> Result<Vec<SearchHit>> {
-        if text.trim().is_empty() || limit == 0 {
-            return Ok(Vec::new());
-        }
-        let phrase = format!("\"{}\"", text.trim().replace('"', "\"\""));
-        self.0.read_tx(|db| {
-            let mut source = db.prepare("SELECT s.id FROM memory_source_fts f JOIN memory_source s ON s.rowid = f.rowid WHERE memory_source_fts MATCH ?1 ORDER BY f.rank, s.id LIMIT ?2")?;
-            let mut hits: Vec<_> = source.query_map(params![phrase, limit], |r| Ok(SearchHit::Source { id: r.get(0)? }))?.collect::<rusqlite::Result<_>>()?;
-            let mut components = db.prepare("SELECT c.entity, c.kind, e.source FROM memory_component_fts f JOIN memory_component c ON c.rowid = f.rowid JOIN memory_event e ON e.seq = c.seq WHERE memory_component_fts MATCH ?1 ORDER BY f.rank, c.entity, c.kind LIMIT ?2")?;
-            for hit in components.query_map(params![phrase, limit], |r| Ok(SearchHit::Component { entity: EntityId(r.get(0)?), component: r.get(1)?, source: r.get(2)? }))? {
-                hits.push(hit?);
-            }
-            Ok(hits)
-        })
+        Ok(self
+            .search_slots(text, limit)?
+            .into_iter()
+            .map(|hit| match hit {
+                crate::SlotSearchHit::Source { id } => SearchHit::Source { id },
+                crate::SlotSearchHit::Slot {
+                    entity,
+                    name,
+                    source,
+                    ..
+                } => SearchHit::Component {
+                    entity,
+                    component: name.into(),
+                    source,
+                },
+            })
+            .collect())
     }
 
-    /// Durable history of the addressed ID and its current aliases. Besides
-    /// component operations this includes merges and undo events indexed on
-    /// those IDs. Event payloads retain original IDs and values.
+    /// Staging-only record-shaped view. Use slot_history for all events.
     pub fn history(&self, id: &EntityId, after: EventId, limit: u32) -> Result<Vec<Event>> {
-        self.0.read_tx(|db| {
-            let root = projection::canonical(db, id)?.unwrap_or_else(|| id.clone());
-            let mut stmt = db.prepare("SELECT e.seq, e.source, e.at, e.change, e.run, e.activation FROM (
-                SELECT DISTINCT i.seq FROM (SELECT id FROM memory_entity WHERE canonical = ?1 UNION SELECT ?1) aliases
-                CROSS JOIN memory_event_entity i ON i.entity = aliases.id WHERE i.seq > ?2
-                ORDER BY i.seq LIMIT ?3) ids CROSS JOIN memory_event e ON e.seq = ids.seq ORDER BY e.seq")?;
-            let mut rows = stmt.query(params![root.0, after, limit])?;
-            let mut events = Vec::new();
-            while let Some(r) = rows.next()? {
-                let change: String = r.get(3)?;
-                let invocation = match r.get::<_, Option<String>>(4)? {
-                    Some(run) => Some(InvocationRef { run: RunId(run), invocation: InvocationId(r.get(5)?) }),
-                    None => None,
-                };
-                events.push(Event { id: r.get(0)?, source: r.get(1)?, at: r.get(2)?, kind: serde_json::from_str(&change)?, invocation });
+        let mut events = Vec::new();
+        let mut cursor = after;
+        while events.len() < limit as usize {
+            let page = self.slot_history(id, cursor, limit - events.len() as u32)?;
+            if page.is_empty() {
+                break;
             }
-            Ok(events)
-        })
+            for event in page {
+                cursor = event.id;
+                let kind = match event.kind {
+                    SlotEventKind::Set {
+                        entity,
+                        name,
+                        slot:
+                            cynosure_contract::slot::Slot {
+                                type_id,
+                                value: Value::Record(data),
+                            },
+                    } if name.as_str() == type_id.0 => EventKind::Set {
+                        entity,
+                        component: name.into(),
+                        data,
+                    },
+                    SlotEventKind::Remove {
+                        entity,
+                        name,
+                        type_id,
+                    } if name.as_str() == type_id.0 => EventKind::Remove {
+                        entity,
+                        component: name.into(),
+                    },
+                    SlotEventKind::Merge { from, into } => EventKind::Merge { from, into },
+                    SlotEventKind::MergeTag { from, into } => EventKind::MergeTag { from, into },
+                    SlotEventKind::UndoMerge { merge } => EventKind::UndoMerge { merge },
+                    SlotEventKind::AddTag { entity, tag } => EventKind::AddTag { entity, tag },
+                    _ => continue,
+                };
+                events.push(Event {
+                    id: event.id,
+                    at: event.at,
+                    source: event.source,
+                    invocation: event.invocation,
+                    kind,
+                });
+            }
+        }
+        Ok(events)
     }
 }
 
-fn resolve_refs(db: &Connection, value: &mut Value) -> Result<()> {
+pub(crate) fn resolve_refs(db: &Connection, value: &mut Value) -> Result<()> {
     match value {
         Value::Record(values) => {
             for value in values.values_mut() {
@@ -277,4 +294,15 @@ fn resolve_refs(db: &Connection, value: &mut Value) -> Result<()> {
         _ => {}
     }
     Ok(())
+}
+
+impl From<crate::SlotLink> for Link {
+    fn from(link: crate::SlotLink) -> Self {
+        Self {
+            from: link.from,
+            component: link.name.into(),
+            field: link.field,
+            target: link.target,
+        }
+    }
 }

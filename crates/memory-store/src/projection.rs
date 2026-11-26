@@ -1,7 +1,10 @@
-use cynosure_contract::types::{Bindings, EntityId, Value};
+use cynosure_contract::{
+    slot::{Slot, SlotName, SlotTypeId},
+    types::{EntityId, Value},
+};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::{Error, EventId, EventKind, Result, structure};
+use crate::{Error, EventId, Result, SlotEventKind, structure};
 
 pub(crate) fn canonical(db: &Connection, entity: &EntityId) -> Result<Option<EntityId>> {
     Ok(db
@@ -17,36 +20,34 @@ pub(crate) fn require_entity(db: &Connection, entity: &EntityId) -> Result<Entit
     canonical(db, entity)?.ok_or(Error::Invalid("unknown entity"))
 }
 
-pub(crate) fn apply(db: &Connection, seq: EventId, event: &EventKind) -> Result<()> {
+pub(crate) fn apply(db: &Connection, seq: EventId, event: &SlotEventKind) -> Result<()> {
     match event {
-        EventKind::Set {
-            entity,
-            component,
-            data,
-        } => {
-            db.execute(
-                "INSERT INTO memory_entity VALUES (?1, ?1) ON CONFLICT DO NOTHING",
-                [&entity.0],
-            )?;
-            set(db, seq, &require_entity(db, entity)?, component, data)?;
+        SlotEventKind::Create { entity } => materialize(db, entity)?,
+        SlotEventKind::Set { entity, name, slot } => {
+            materialize(db, entity)?;
+            set(db, seq, &require_entity(db, entity)?, name, slot)?;
         }
-        EventKind::Remove { entity, component } => {
+        SlotEventKind::Remove {
+            entity,
+            name,
+            type_id,
+        } => {
             let root = require_entity(db, entity)?;
             db.execute(
-                "DELETE FROM memory_component WHERE entity = ?1 AND kind = ?2",
-                params![root.0, component],
+                "DELETE FROM memory_slot WHERE entity = ?1 AND name = ?2 AND type_id = ?3",
+                params![root.0, name.as_str(), type_id.0],
             )?;
         }
-        EventKind::Merge { from, into } | EventKind::MergeTag { from, into } => {
+        SlotEventKind::Merge { from, into } | SlotEventKind::MergeTag { from, into } => {
             let from = require_entity(db, from)?;
             let into = require_entity(db, into)?;
             if from != into {
                 structure::merge_marks(db, &from, &into)?;
                 // The destination's component wins as a whole; the original
                 // source component and provenance remain in the ledger.
-                db.execute("DELETE FROM memory_component AS c WHERE entity = ?1 AND EXISTS (SELECT 1 FROM memory_component WHERE entity = ?2 AND kind = c.kind)", params![from.0, into.0])?;
+                db.execute("DELETE FROM memory_slot AS c WHERE entity = ?1 AND EXISTS (SELECT 1 FROM memory_slot WHERE entity = ?2 AND name = c.name)", params![from.0, into.0])?;
                 db.execute(
-                    "UPDATE memory_component SET entity = ?2 WHERE entity = ?1",
+                    "UPDATE memory_slot SET entity = ?2 WHERE entity = ?1",
                     params![from.0, into.0],
                 )?;
                 db.execute(
@@ -55,7 +56,7 @@ pub(crate) fn apply(db: &Connection, seq: EventId, event: &EventKind) -> Result<
                 )?;
             }
         }
-        EventKind::AddTag { entity, tag } => {
+        SlotEventKind::AddTag { entity, tag } => {
             let root = require_entity(db, entity)?;
             let mut tags = structure::marks(db, &root)?.map_or_else(Vec::new, |(_, tags)| tags);
             tags.push(tag.clone());
@@ -63,11 +64,16 @@ pub(crate) fn apply(db: &Connection, seq: EventId, event: &EventKind) -> Result<
                 db,
                 seq,
                 &root,
-                structure::MARKS,
-                &structure::mark_data(tags),
+                &structure::MARKS.try_into().expect("structure name"),
+                &Slot {
+                    type_id: structure::MARKS.into(),
+                    value: Value::Record(structure::mark_data(tags)),
+                },
             )?;
         }
-        EventKind::UndoMerge { .. } => return Err(Error::Invalid("undo must use scoped replay")),
+        SlotEventKind::UndoMerge { .. } => {
+            return Err(Error::Invalid("undo must use scoped replay"));
+        }
     }
     Ok(())
 }
@@ -76,24 +82,32 @@ pub(crate) fn set(
     db: &Connection,
     seq: EventId,
     entity: &EntityId,
-    component: &str,
-    data: &Bindings,
+    name: &SlotName,
+    slot: &Slot,
 ) -> Result<()> {
     let (mut texts, mut links) = (Vec::new(), Vec::new());
-    for (field, value) in data {
-        visit(value, &mut |value| match value {
-            Value::Text(text) => texts.push(text.as_str()),
-            Value::EntityRef(target) => links.push((field, target)),
+    let mut collect = |field, value: &'_ Value| {
+        visit(value, &mut |leaf| match leaf {
+            Value::Text(text) => texts.push(text.clone()),
+            Value::EntityRef(target) => links.push((field, target.clone())),
             _ => {}
         });
+    };
+    match &slot.value {
+        Value::Record(fields) => {
+            for (field, value) in fields {
+                collect(field.as_str(), value);
+            }
+        }
+        value => collect("", value),
     }
     db.execute(
-        "DELETE FROM memory_component WHERE entity = ?1 AND kind = ?2",
-        params![entity.0, component],
+        "DELETE FROM memory_slot WHERE entity = ?1 AND name = ?2",
+        params![entity.0, name.as_str()],
     )?;
     let rowid = db.query_row(
-        "INSERT INTO memory_component(entity, kind, data, seq, body) VALUES (?1, ?2, ?3, ?4, ?5) RETURNING rowid",
-        params![entity.0, component, serde_json::to_string(data)?, seq, texts.join("\n")], |r| r.get::<_, i64>(0),
+        "INSERT INTO memory_slot(entity, name, type_id, data, seq, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6) RETURNING rowid",
+        params![entity.0, name.as_str(), slot.type_id.0, serde_json::to_string(&slot.value)?, seq, texts.join("\n")], |r| r.get::<_, i64>(0),
     )?;
     let mut stmt =
         db.prepare_cached("INSERT INTO memory_link VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING")?;
@@ -103,7 +117,7 @@ pub(crate) fn set(
     Ok(())
 }
 
-fn visit<'a>(value: &'a Value, f: &mut impl FnMut(&'a Value)) {
+pub(crate) fn visit<'a>(value: &'a Value, f: &mut impl FnMut(&'a Value)) {
     match value {
         Value::Record(values) => values.values().for_each(|value| visit(value, f)),
         Value::Tuple(values) | Value::List(values) => {
@@ -135,7 +149,7 @@ pub(crate) fn scoped_replay(db: &Connection, from: &EntityId, undo: EventId) -> 
         params![from.0, undo],
     )?;
     db.execute_batch(
-        "DELETE FROM memory_component WHERE entity IN (SELECT id FROM memory_scope);
+        "DELETE FROM memory_slot WHERE entity IN (SELECT id FROM memory_scope);
         DELETE FROM memory_entity WHERE id IN (SELECT id FROM memory_scope);",
     )?;
     replay(
@@ -162,11 +176,33 @@ fn replay(db: &Connection, sequence_query: &str) -> Result<()> {
 
 pub(crate) fn rebuild(db: &Connection) -> Result<()> {
     db.execute_batch(
-        "DELETE FROM memory_component;
-        DELETE FROM memory_component_fts;
+        "DELETE FROM memory_slot;
+        DELETE FROM memory_slot_fts;
         DELETE FROM memory_entity;
         DELETE FROM memory_source_fts;
         INSERT INTO memory_source_fts(rowid, body) SELECT rowid, body FROM memory_source;",
     )?;
     replay(db, "SELECT seq FROM memory_event")
+}
+
+fn materialize(db: &Connection, entity: &EntityId) -> Result<()> {
+    db.execute(
+        "INSERT INTO memory_entity VALUES (?1, ?1) ON CONFLICT DO NOTHING",
+        [&entity.0],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn slot_type(
+    db: &Connection,
+    root: &EntityId,
+    name: &SlotName,
+) -> Result<Option<SlotTypeId>> {
+    Ok(db
+        .query_row(
+            "SELECT type_id FROM memory_slot WHERE entity = ?1 AND name = ?2",
+            params![root.0, name.as_str()],
+            |row| row.get(0).map(SlotTypeId),
+        )
+        .optional()?)
 }

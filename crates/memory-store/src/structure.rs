@@ -9,7 +9,7 @@ use cynosure_contract::types::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::{Error, EventId, EventKind, MemoryReader, MemoryStore, Result, projection};
+use crate::{Error, EventId, MemoryReader, MemoryStore, Result, SlotEventKind, projection};
 
 const TAG: &str = "memory.Tag";
 pub(crate) const MARKS: &str = "memory.TagMarks";
@@ -208,7 +208,7 @@ impl ProposalWriter {
             self.0.append(
                 db,
                 source,
-                &EventKind::AddTag {
+                &SlotEventKind::AddTag {
                     entity: entity.clone(),
                     tag: tag.clone(),
                 },
@@ -276,8 +276,8 @@ impl MemoryReader {
             let mut stmt = db.prepare(
                 "SELECT DISTINCT c.entity FROM memory_entity t
                 CROSS JOIN memory_link l ON l.target = t.id
-                JOIN memory_component c ON c.rowid = l.component
-                WHERE t.canonical = ?1 AND c.kind = ?2 AND l.field = 'tags' AND c.entity > ?3
+                JOIN memory_slot c ON c.rowid = l.component
+                WHERE t.canonical = ?1 AND c.type_id = ?2 AND l.field = 'tags' AND c.entity > ?3
                 ORDER BY c.entity LIMIT ?4",
             )?;
             let rows = stmt.query_map(
@@ -296,9 +296,9 @@ impl MemoryReader {
         }
         self.0.read_tx(|db| {
             let mut stmt = db.prepare(
-                "SELECT c.entity, c.kind, c.data, c.seq, e.source FROM memory_component c
+                "SELECT c.entity, c.type_id, c.data, c.seq, e.source FROM memory_slot c
                 JOIN memory_event e ON e.seq = c.seq
-                WHERE c.seq > ?1 AND (c.kind = ?2 OR c.kind = ?3) ORDER BY c.seq",
+                WHERE c.seq > ?1 AND (c.type_id = ?2 OR c.type_id = ?3) ORDER BY c.seq",
             )?;
             let mut rows = stmt.query(params![after, TAG, MATCH])?;
             let mut output = Vec::new();
@@ -308,7 +308,7 @@ impl MemoryReader {
                 };
                 let id = EntityId(row.get(0)?);
                 let component: String = row.get(1)?;
-                let data: Bindings = serde_json::from_str(&row.get::<_, String>(2)?)?;
+                let data: Bindings = structure_data(&row.get::<_, String>(2)?)?;
                 let (kind, kinds, endpoints) = match (component.as_str(), status(&data)?) {
                     (TAG, PHANTOM) => {
                         let Some(Value::Text(label)) = data.get("label") else {
@@ -417,7 +417,7 @@ impl Curator {
                     self.0.append(
                         db,
                         source,
-                        &EventKind::MergeTag {
+                        &SlotEventKind::MergeTag {
                             from: id.clone(),
                             into: into.id.clone(),
                         },
@@ -438,7 +438,7 @@ impl Curator {
                         self.0.append(
                             db,
                             source,
-                            &EventKind::Merge {
+                            &SlotEventKind::Merge {
                                 from: reference(&data, "from")?.clone(),
                                 into: reference(&data, "into")?.clone(),
                             },
@@ -461,12 +461,15 @@ impl Curator {
                 return Err(Error::Invalid("not a tag merge event"));
             }
             self.0
-                .append(db, source, &EventKind::UndoMerge { merge }, None)
+                .append(db, source, &SlotEventKind::UndoMerge { merge }, None)
         })
     }
 }
 
 fn require_new(db: &Connection, id: &EntityId) -> Result<()> {
+    if !crate::write::legacy_id(id) && !crate::write::is_reserved(db, id)? {
+        return Err(Error::Invalid("proposal requires a reserved entity"));
+    }
     if projection::canonical(db, id)?.is_some() {
         return Err(Error::Invalid("proposal requires a fresh entity ID"));
     }
@@ -481,7 +484,7 @@ fn ordinary(db: &Connection, id: &EntityId) -> Result<EntityId> {
 
 fn check_not_structural(db: &Connection, id: &EntityId) -> Result<()> {
     if db.query_row(
-        "SELECT EXISTS (SELECT 1 FROM memory_component WHERE entity = ?1 AND kind IN (?2, ?3))",
+        "SELECT EXISTS (SELECT 1 FROM memory_slot WHERE entity = ?1 AND type_id IN (?2, ?3))",
         params![id.0, TAG, MATCH],
         |r| r.get::<_, bool>(0),
     )? {
@@ -493,40 +496,39 @@ fn check_not_structural(db: &Connection, id: &EntityId) -> Result<()> {
 }
 
 impl MemoryStore {
-    pub(crate) fn check_generic(&self, db: &Connection, change: &EventKind) -> Result<()> {
-        if !self.structure_enabled {
-            return match change {
-                EventKind::AddTag { .. } | EventKind::MergeTag { .. } => {
-                    Err(Error::Invalid("use the structure API"))
-                }
-                _ => Ok(()),
-            };
-        }
+    pub(crate) fn check_generic(&self, db: &Connection, change: &SlotEventKind) -> Result<()> {
         match change {
-            EventKind::Set {
-                entity, component, ..
+            SlotEventKind::Create { .. } => {}
+            SlotEventKind::Set {
+                entity,
+                name,
+                slot: cynosure_contract::slot::Slot { type_id, .. },
             }
-            | EventKind::Remove { entity, component } => {
-                if matches!(component.as_str(), TAG | MARKS | MATCH) {
+            | SlotEventKind::Remove {
+                entity,
+                name,
+                type_id,
+            } => {
+                if reserved(name.as_str()) || reserved(&type_id.0) {
                     return Err(Error::Invalid("use the structure API"));
                 }
                 if let Some(root) = projection::canonical(db, entity)? {
                     check_not_structural(db, &root)?;
                 }
             }
-            EventKind::Merge { from, into } => {
+            SlotEventKind::Merge { from, into } => {
                 let from = ordinary(db, from)?;
                 let into = ordinary(db, into)?;
-                if match_requires_curation(db, &from, &into)? {
+                if self.structure_enabled && match_requires_curation(db, &from, &into)? {
                     return Err(Error::Invalid("match requires a user decision"));
                 }
             }
-            EventKind::UndoMerge { merge } => {
+            SlotEventKind::UndoMerge { merge } => {
                 if is_tag_merge(db, *merge)? {
                     return Err(Error::Invalid("use the structure API"));
                 }
             }
-            EventKind::AddTag { .. } | EventKind::MergeTag { .. } => {
+            SlotEventKind::AddTag { .. } | SlotEventKind::MergeTag { .. } => {
                 return Err(Error::Invalid("use the structure API"));
             }
         }
@@ -540,14 +542,14 @@ fn match_requires_curation(db: &Connection, from: &EntityId, into: &EntityId) ->
     let mut stmt = db.prepare(
         "SELECT c.data FROM memory_entity a
         CROSS JOIN memory_link x ON x.target = a.id
-        JOIN memory_component c ON c.rowid = x.component AND c.kind = ?3
+        JOIN memory_slot c ON c.rowid = x.component AND c.type_id = ?3
         JOIN memory_link y ON y.component = c.rowid AND y.field <> x.field
         JOIN memory_entity b ON b.id = y.target
         WHERE a.canonical = ?1 AND b.canonical = ?2",
     )?;
     let mut rows = stmt.query(params![from.0, into.0, MATCH])?;
     while let Some(row) = rows.next()? {
-        let data: Bindings = serde_json::from_str(&row.get::<_, String>(0)?)?;
+        let data: Bindings = structure_data(&row.get::<_, String>(0)?)?;
         if matches!(status(&data)?, PENDING | DISTINCT) {
             return Ok(true);
         }
@@ -647,11 +649,7 @@ fn set_structure(
     store.append(
         db,
         source,
-        &EventKind::Set {
-            entity: id.clone(),
-            component: component.into(),
-            data,
-        },
+        &SlotEventKind::record(id.clone(), component, data)?,
         None,
     )
 }
@@ -663,12 +661,12 @@ fn component(
 ) -> Result<Option<(EventId, Bindings)>> {
     let row: Option<(EventId, String)> = db
         .query_row(
-            "SELECT seq, data FROM memory_component WHERE entity = ?1 AND kind = ?2",
+            "SELECT seq, data FROM memory_slot WHERE entity = ?1 AND type_id = ?2",
             params![id.0, component],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    row.map(|(seq, data)| Ok((seq, serde_json::from_str(&data)?)))
+    row.map(|(seq, data)| Ok((seq, structure_data(&data)?)))
         .transpose()
 }
 
@@ -704,7 +702,16 @@ pub(crate) fn merge_marks(db: &Connection, from: &EntityId, into: &EntityId) -> 
         && let Some((b, dest)) = marks(db, into)?
     {
         source.extend(dest);
-        projection::set(db, a.max(b), into, MARKS, &mark_data(source))?;
+        projection::set(
+            db,
+            a.max(b),
+            into,
+            &MARKS.try_into().expect("structure name"),
+            &cynosure_contract::slot::Slot {
+                type_id: MARKS.into(),
+                value: Value::Record(mark_data(source)),
+            },
+        )?;
     }
     Ok(())
 }
@@ -734,17 +741,34 @@ impl MemoryReader {
         after: Option<&EntityId>,
         limit: u32,
     ) -> Result<Vec<(EntityId, String)>> {
+        self.list_tags(APPROVED, after, limit)
+    }
+
+    pub fn phantom_tags(
+        &self,
+        after: Option<&EntityId>,
+        limit: u32,
+    ) -> Result<Vec<(EntityId, String)>> {
+        self.list_tags(PHANTOM, after, limit)
+    }
+
+    fn list_tags(
+        &self,
+        status: &str,
+        after: Option<&EntityId>,
+        limit: u32,
+    ) -> Result<Vec<(EntityId, String)>> {
         if !self.0.structure_enabled {
             return Ok(Vec::new());
         }
         self.0.read_tx(|db| {
             let mut stmt = db.prepare(
-                "SELECT entity, json_extract(data, '$.label.data')
-                FROM memory_component WHERE kind = ?1 AND entity > ?2
-                AND json_extract(data, '$.status.data.variant') = ?3 ORDER BY entity LIMIT ?4",
+                "SELECT entity, json_extract(data, '$.data.label.data')
+                FROM memory_slot WHERE type_id = ?1 AND entity > ?2
+                AND json_extract(data, '$.data.status.data.variant') = ?3 ORDER BY entity LIMIT ?4",
             )?;
             let rows = stmt.query_map(
-                params![TAG, after.map_or("", |id| &id.0), APPROVED, limit],
+                params![TAG, after.map_or("", |id| &id.0), status, limit],
                 |row| Ok((EntityId(row.get(0)?), row.get(1)?)),
             )?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -783,15 +807,15 @@ impl MemoryReader {
                 AND (?2 IS NULL OR e.id IN (
                     SELECT c.entity FROM memory_link l
                     JOIN memory_entity t ON t.id = l.target
-                    JOIN memory_component c ON c.rowid = l.component
-                    WHERE t.canonical = ?2 AND c.kind = ?3 AND l.field = 'tags'))
+                    JOIN memory_slot c ON c.rowid = l.component
+                    WHERE t.canonical = ?2 AND c.type_id = ?3 AND l.field = 'tags'))
                 AND (?4 OR e.id IN (
-                    SELECT c.entity FROM memory_component_fts f
-                    JOIN memory_component c ON c.rowid = f.rowid WHERE memory_component_fts MATCH ?5
+                    SELECT c.entity FROM memory_slot_fts f
+                    JOIN memory_slot c ON c.rowid = f.rowid WHERE memory_slot_fts MATCH ?5
                     UNION SELECT c.entity FROM memory_source_fts f
                     JOIN memory_source s ON s.rowid = f.rowid
                     JOIN memory_event m ON m.source = s.id
-                    JOIN memory_component c ON c.seq = m.seq WHERE memory_source_fts MATCH ?5))
+                    JOIN memory_slot c ON c.seq = m.seq WHERE memory_source_fts MATCH ?5))
                 ORDER BY e.id LIMIT ?6",
             )?;
             let rows = stmt.query_map(
@@ -807,5 +831,16 @@ impl MemoryReader {
             )?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
+    }
+}
+
+fn reserved(s: &str) -> bool {
+    matches!(s, TAG | MARKS | MATCH)
+}
+
+fn structure_data(raw: &str) -> Result<Bindings> {
+    match serde_json::from_str(raw)? {
+        Value::Record(data) => Ok(data),
+        _ => Err(invalid_data()),
     }
 }

@@ -13,11 +13,14 @@ CREATE TABLE IF NOT EXISTS memory_event (
     source TEXT NOT NULL REFERENCES memory_source(id),
     at TEXT NOT NULL,
     change TEXT NOT NULL,
+    request TEXT,
+    changes TEXT NOT NULL DEFAULT '[]',
     undo_of INTEGER UNIQUE REFERENCES memory_event(seq),
     run TEXT,
     activation TEXT,
     UNIQUE (run, activation),
-    CHECK ((run IS NULL) = (activation IS NULL))
+    CHECK ((run IS NULL) = (activation IS NULL)),
+    CHECK ((run IS NULL) = (request IS NULL))
 ) STRICT;
 CREATE TABLE IF NOT EXISTS memory_event_entity (
     entity TEXT NOT NULL,
@@ -42,31 +45,42 @@ CREATE TABLE IF NOT EXISTS memory_entity (
     canonical TEXT NOT NULL
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS memory_entity_canonical ON memory_entity(canonical, id);
-CREATE TABLE IF NOT EXISTS memory_component (
+CREATE TABLE IF NOT EXISTS memory_slot (
     rowid INTEGER PRIMARY KEY,
     entity TEXT NOT NULL,
-    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    type_id TEXT NOT NULL,
     data TEXT NOT NULL,
     seq INTEGER NOT NULL REFERENCES memory_event(seq),
     body TEXT NOT NULL,
-    UNIQUE (entity, kind)
+    UNIQUE (entity, name)
 ) STRICT;
-CREATE INDEX IF NOT EXISTS memory_component_kind ON memory_component(kind, entity);
+CREATE INDEX IF NOT EXISTS memory_slot_type ON memory_slot(type_id, entity, name);
+CREATE INDEX IF NOT EXISTS memory_slot_type_name ON memory_slot(type_id, name, entity);
+CREATE INDEX IF NOT EXISTS memory_slot_name ON memory_slot(name, entity);
 CREATE TABLE IF NOT EXISTS memory_link (
-    component INTEGER NOT NULL REFERENCES memory_component(rowid) ON DELETE CASCADE,
+    component INTEGER NOT NULL REFERENCES memory_slot(rowid) ON DELETE CASCADE,
     field TEXT NOT NULL,
     target TEXT NOT NULL,
     PRIMARY KEY (component, field, target)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS memory_link_target ON memory_link(target, component, field);
 CREATE VIRTUAL TABLE IF NOT EXISTS memory_source_fts USING fts5(body);
-CREATE VIRTUAL TABLE IF NOT EXISTS memory_component_fts USING fts5(body);
+CREATE VIRTUAL TABLE IF NOT EXISTS memory_slot_fts USING fts5(body);
 CREATE TRIGGER IF NOT EXISTS memory_source_insert AFTER INSERT ON memory_source BEGIN
     INSERT INTO memory_source_fts(rowid, body) VALUES (new.rowid, new.body);
 END;
-CREATE TRIGGER IF NOT EXISTS memory_component_insert AFTER INSERT ON memory_component BEGIN
-    INSERT INTO memory_component_fts(rowid, body) VALUES (new.rowid, new.body);
+CREATE TRIGGER IF NOT EXISTS memory_slot_insert AFTER INSERT ON memory_slot BEGIN
+    INSERT INTO memory_slot_fts(rowid, body) VALUES (new.rowid, new.body);
 END;
-CREATE TRIGGER IF NOT EXISTS memory_component_delete AFTER DELETE ON memory_component BEGIN
-    DELETE FROM memory_component_fts WHERE rowid = old.rowid;
+CREATE TRIGGER IF NOT EXISTS memory_slot_delete AFTER DELETE ON memory_slot BEGIN
+    DELETE FROM memory_slot_fts WHERE rowid = old.rowid;
 END;
+
+-- Trusted identity allocation, not entity materialization or a projection.
+CREATE TABLE IF NOT EXISTS memory_reservation (
+    namespace TEXT NOT NULL,
+    key TEXT NOT NULL,
+    entity TEXT NOT NULL UNIQUE,
+    PRIMARY KEY (namespace, key)
+) STRICT, WITHOUT ROWID;

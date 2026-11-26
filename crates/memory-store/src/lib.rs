@@ -2,6 +2,7 @@
 
 mod projection;
 mod read;
+mod slots;
 mod structure;
 mod write;
 
@@ -12,16 +13,20 @@ use std::{
     time::Duration,
 };
 
-use cynosure_base_types::{ComponentCatalog, ComponentError};
+use cynosure_base_types::{ComponentCatalog, ComponentError, SlotError};
 use cynosure_contract::{clock::Clock, types::ComponentName};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 
 pub use read::{AttributeFilter, Component, Entity, Link, MemoryReader, SearchHit};
+pub use slots::{
+    SlotDelta, SlotEntity, SlotEntry, SlotEvent, SlotFieldFilter, SlotFilter, SlotLink, SlotLookup,
+    SlotSearchHit, SlotVersion,
+};
 pub use structure::{
     ChoiceKind, CurationChoice, Curator, OpenQuestion, ProposalWriter, QuestionKind,
     register_structure_components,
 };
-pub use write::{Event, EventKind, FlowWriter, TrustedChange};
+pub use write::{Event, EventKind, FlowSlotWriter, FlowWriter, SlotEventKind, TrustedChange};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -31,6 +36,8 @@ pub enum Error {
     Json(#[from] serde_json::Error),
     #[error("{0}")]
     Component(#[from] ComponentError),
+    #[error("{0}")]
+    Slot(#[from] SlotError),
     #[error("invalid memory operation: {0}")]
     Invalid(&'static str),
     #[error("cannot start memory worker: {0}")]
@@ -104,6 +111,7 @@ impl MemoryStore {
             serde_json::to_string(&(catalog.descriptions().collect::<Vec<_>>(), &flow_components))?;
         let mut db = connect(path, true)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        reject_legacy(&tx)?;
         tx.execute_batch(include_str!("schema.sql"))?;
         tx.execute(
             "INSERT INTO memory_setup VALUES (1, ?1) ON CONFLICT DO NOTHING",
@@ -151,7 +159,15 @@ impl MemoryStore {
 pub fn rebuild(path: impl AsRef<Path>) -> Result<()> {
     let mut db = connect(path.as_ref(), false)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    reject_legacy(&tx)?;
     projection::rebuild(&tx)?;
     tx.commit()?;
+    Ok(())
+}
+
+fn reject_legacy(db: &Connection) -> Result<()> {
+    if db.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'memory_component')", [], |r| r.get::<_, bool>(0))? {
+        return Err(Error::Invalid("old memory schema; use a fresh database"));
+    }
     Ok(())
 }

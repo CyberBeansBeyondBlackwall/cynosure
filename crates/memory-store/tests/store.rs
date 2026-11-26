@@ -118,7 +118,7 @@ fn chained_undo_updates_canonical_links_without_replaying_unrelated_history() {
     );
     assert_eq!(reader.backlinks(&id("c"), 10).unwrap()[0].target, id("c"));
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("CREATE TRIGGER no_unrelated_delete BEFORE DELETE ON memory_component WHEN old.entity IN ('outside', 'd') BEGIN SELECT RAISE(ABORT, 'unrelated replay'); END;").unwrap();
+    db.execute_batch("CREATE TRIGGER no_unrelated_delete BEFORE DELETE ON memory_slot WHEN old.entity IN ('outside', 'd') BEGIN SELECT RAISE(ABORT, 'unrelated replay'); END;").unwrap();
     undo(ab).unwrap();
     assert_eq!(
         reader.entity(&id("b")).unwrap().unwrap().components["Contact"].data,
@@ -171,7 +171,7 @@ fn chained_undo_updates_canonical_links_without_replaying_unrelated_history() {
     let before = snapshot();
     // Force the CLI to restore missing projection and search data, not merely
     // acknowledge a request. The source and event tables remain intact.
-    db.execute_batch("DELETE FROM memory_component_fts; DELETE FROM memory_source_fts;")
+    db.execute_batch("DELETE FROM memory_slot_fts; DELETE FROM memory_source_fts;")
         .unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_cynosure-memory-store"))
         .arg("rebuild")
@@ -258,7 +258,7 @@ fn full_text_indexes_current_components_and_immutable_source_bodies() {
 fn failed_projection_rolls_back_event_and_invocation_receipt() {
     let (_tmp, path, store) = fixture();
     let db = rusqlite::Connection::open(path).unwrap();
-    db.execute_batch("CREATE TRIGGER fail_projection BEFORE INSERT ON memory_component BEGIN SELECT RAISE(ABORT, 'projection failed'); END;").unwrap();
+    db.execute_batch("CREATE TRIGGER fail_projection BEFORE INSERT ON memory_slot BEGIN SELECT RAISE(ABORT, 'projection failed'); END;").unwrap();
     let writer = store.flow_writer().unwrap();
     let invocation = InvocationRef {
         run: RunId("test".into()),
