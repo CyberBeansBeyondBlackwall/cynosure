@@ -1,18 +1,20 @@
 #[path = "../examples/support/mod.rs"]
 mod support;
 
+use cynosure_contract::types::EntityId;
 use cynosure_contract::{
     think::{Think, ThinkRequest},
     types::{Type, Value},
 };
 use cynosure_llm_client::{
-    Attribute, MemoryThink, MemoryTool, ModelStep, Step, StepFuture, TagQuery, ThinkError,
-    ToolCall, ToolMode, ToolTurn,
+    Attribute, MemoryThink, MemoryTool, ModelStep, Step, StepFuture, ThinkError, ToolCall,
+    ToolMode, ToolTurn,
 };
+use cynosure_memory_store::EventKind;
 use rusqlite::Connection;
 use serde_json::json;
-use std::{collections::BTreeSet, path::Path, sync::Arc};
-use support::{SOURCE, fixture, id, request, set, text};
+use std::{path::Path, sync::Arc};
+use support::{SOURCE, approve_choice, fixture, id, request, set, text};
 
 struct Fake<F>(F);
 impl<F> ModelStep for Fake<F>
@@ -58,7 +60,7 @@ fn find(sender: Value) -> MemoryTool {
 
 #[tokio::test]
 async fn finds_sender_checks_context_and_audits_success_and_failure_in_user_file() {
-    let (_tmp, path, store) = fixture();
+    let (_tmp, path, store) = fixture(false);
     let model = fake(|req, history, mode| match history {
         [] => {
             assert_eq!(mode, ToolMode::Allow);
@@ -151,7 +153,7 @@ async fn finds_sender_checks_context_and_audits_success_and_failure_in_user_file
         }
         _ => panic!("extra step"),
     });
-    let thinker = MemoryThink::open(model, store.reader(), &path, None, 3).unwrap();
+    let thinker = MemoryThink::open(model, store.reader(), 3).unwrap();
     let Value::Record(answer) = thinker.think(request()).await.unwrap() else {
         panic!("wrong shape")
     };
@@ -212,57 +214,187 @@ fn audit(path: &Path) -> Vec<(u32, u32, String, String)> {
 }
 
 #[tokio::test]
-async fn tag_intersection_precedes_limit_even_past_first_memory_page() {
-    let (_tmp, path, store) = fixture();
+async fn tag_filter_observes_approval_merges_and_pagination() {
+    let (_tmp, path, store) = fixture(true);
+    let reader = store.reader();
+    let proposals = store.proposal_writer().unwrap();
+    let curator = store.curator().unwrap();
+    let backend = id("tag-backend");
+    let on_call = id("tag-on-call");
+    let synonym = id("tag-server");
+    for (tag, label) in [
+        (&backend, "Backend"),
+        (&on_call, "On call"),
+        (&synonym, "Server"),
+    ] {
+        proposals.propose_tag("roster", tag, label).unwrap();
+    }
+    store
+        .put_source("user-decision", "Synthetic user decision.")
+        .unwrap();
+    curator
+        .decide("user-decision", &approve_choice(&store, &backend))
+        .unwrap();
+
+    let profile = reader.entity(&id("ivan")).unwrap().unwrap().components["Profile"]
+        .data
+        .clone();
+    // More than one internal page of component/attribute and backend matches,
+    // none of which has the required second tag.
     for i in 0..70 {
+        let entity = format!("a{i:02}");
         set(
             &store,
-            &format!("a{i:02}"),
+            &entity,
             "Contact",
             [("email".into(), text(support::SENDER))].into(),
         );
+        set(&store, &entity, "Profile", profile.clone());
+        proposals
+            .associate("roster", &id(&entity), &backend)
+            .unwrap();
     }
+    for (entity, email, has_profile) in [
+        ("a-contact-only", support::SENDER, false),
+        ("a-other-email", "other@example.invalid", true),
+        ("zoe", support::SENDER, true),
+    ] {
+        set(
+            &store,
+            entity,
+            "Contact",
+            [("email".into(), text(email))].into(),
+        );
+        if has_profile {
+            set(&store, entity, "Profile", profile.clone());
+        }
+        for tag in [&backend, &on_call] {
+            proposals.associate("roster", &id(entity), tag).unwrap();
+        }
+    }
+    // Ivan's marks are addressed to an alias of the eventual result ID.
     set(
         &store,
-        "jake",
+        "ivan-alias",
         "Contact",
-        [("email".into(), text("other@example.invalid"))].into(),
+        [("email".into(), text(support::SENDER))].into(),
     );
-    let tags: Arc<TagQuery> = Arc::new(|tag| {
-        Ok(match tag.0.as_str() {
-            "tag-1" => BTreeSet::from([id("a00"), id("ivan"), id("jake")]),
-            "tag-2" => BTreeSet::from([id("a99"), id("ivan"), id("jake")]),
-            _ => panic!("unexpected tag ID"),
-        })
-    });
+    for tag in [&synonym, &on_call] {
+        proposals
+            .associate("roster", &id("ivan-alias"), tag)
+            .unwrap();
+    }
+    store
+        .apply_trusted(
+            "roster",
+            EventKind::Merge {
+                from: id("ivan-alias"),
+                into: id("ivan"),
+            },
+        )
+        .unwrap();
+
+    let search = |tag: EntityId, after: Option<EntityId>| {
+        let model = fake(move |req, history, _| {
+            if history.is_empty() {
+                Step::Calls(vec![call(
+                    "query",
+                    MemoryTool::FindEntities {
+                        components: vec!["Profile".into()],
+                        attributes: vec![Attribute {
+                            component: "Contact".into(),
+                            field: "email".into(),
+                            value: req.inputs["sender"].clone(),
+                        }],
+                        tag_ids: vec![tag.clone(), id("tag-on-call")],
+                        after: after.clone(),
+                        limit: 1,
+                    },
+                )])
+            } else {
+                let output = &history[0][0].output;
+                assert_eq!(output["ok"], true);
+                Step::Final(Value::List(
+                    output["result"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|value| text(value.as_str().unwrap()))
+                        .collect(),
+                ))
+            }
+        });
+        let thinker = MemoryThink::open(model, reader.clone(), 2).unwrap();
+        let mut req = request();
+        req.spec.response = Type::List(Box::new(Type::Text));
+        async move { thinker.think(req).await.unwrap() }
+    };
+    let empty = Value::List(vec![]);
+    assert_eq!(search(backend.clone(), None).await, empty); // on-call is phantom
+    curator
+        .decide("user-decision", &approve_choice(&store, &on_call))
+        .unwrap();
+    assert_eq!(
+        search(backend.clone(), None).await,
+        Value::List(vec![text("zoe")])
+    );
+
+    let merge_choice = reader
+        .synonym_choice(&approve_choice(&store, &synonym), &backend)
+        .unwrap();
+    let merge = curator.decide("user-decision", &merge_choice).unwrap();
+    assert_eq!(
+        search(synonym.clone(), None).await,
+        Value::List(vec![text("ivan")])
+    );
+    assert_eq!(
+        search(synonym.clone(), Some(id("ivan"))).await,
+        Value::List(vec![text("zoe")])
+    );
+    assert_eq!(search(synonym.clone(), Some(id("zoe"))).await, empty);
+    curator.undo_tag_merge("user-decision", merge).unwrap();
+    assert_eq!(search(synonym, None).await, empty);
+    assert_eq!(search(backend, None).await, Value::List(vec![text("zoe")]));
+    assert_eq!(
+        audit(&path),
+        vec![(1, 1, "find_entities".into(), "ok".into()); 7]
+    );
+}
+
+#[tokio::test]
+async fn filtering_by_tag_in_a_store_without_tag_schemas_returns_no_matches() {
+    let (_tmp, path, store) = fixture(false);
     let model = fake(|req, history, _| {
         if history.is_empty() {
-            let mut tool = find(req.inputs["sender"].clone());
-            let MemoryTool::FindEntities { tag_ids, .. } = &mut tool else {
+            let plain = find(req.inputs["sender"].clone());
+            let mut tagged = plain.clone();
+            let MemoryTool::FindEntities { tag_ids, .. } = &mut tagged else {
                 unreachable!()
             };
-            *tag_ids = vec![id("tag-1"), id("tag-2")];
-            Step::Calls(vec![call("query", tool)])
+            tag_ids.push(id("tag-backend"));
+            Step::Calls(vec![call("plain", plain), call("tagged", tagged)])
         } else {
             assert_eq!(history[0][0].output, json!({"ok":true,"result":["ivan"]}));
+            assert_eq!(history[0][1].output, json!({"ok":true,"result":[]}));
             Step::Final(Value::Bool(true))
         }
     });
+    let thinker = MemoryThink::open(model, store.reader(), 2).unwrap();
     let mut req = request();
     req.spec.response = Type::Bool;
+    assert_eq!(thinker.think(req).await.unwrap(), Value::Bool(true));
     assert_eq!(
-        MemoryThink::open(model, store.reader(), &path, Some(tags), 2)
-            .unwrap()
-            .think(req)
-            .await
-            .unwrap(),
-        Value::Bool(true)
+        audit(&path),
+        vec![
+            (1, 1, "find_entities".into(), "ok".into()),
+            (1, 2, "find_entities".into(), "ok".into()),
+        ]
     );
 }
 
 #[tokio::test]
 async fn stops_without_executing_final_turn_calls_and_revalidates_fake_output() {
-    let (_tmp, path, store) = fixture();
+    let (_tmp, path, store) = fixture(false);
     let model = fake(|_, history, mode| {
         assert_eq!(
             mode,
@@ -279,7 +411,7 @@ async fn stops_without_executing_final_turn_calls_and_revalidates_fake_output() 
             },
         )])
     });
-    let thinker = MemoryThink::open(model, store.reader(), &path, None, 2).unwrap();
+    let thinker = MemoryThink::open(model, store.reader(), 2).unwrap();
     for _ in 0..2 {
         let err = thinker.think(request()).await.unwrap_err();
         assert_eq!(
@@ -301,7 +433,7 @@ async fn stops_without_executing_final_turn_calls_and_revalidates_fake_output() 
         .unwrap();
     assert_eq!(attempts, 2);
     let invalid = fake(|_, _, _| Step::Final(Value::Bool(true)));
-    let err = MemoryThink::open(invalid, store.reader(), &path, None, 1)
+    let err = MemoryThink::open(invalid, store.reader(), 1)
         .unwrap()
         .think(request())
         .await
@@ -313,23 +445,18 @@ async fn stops_without_executing_final_turn_calls_and_revalidates_fake_output() 
 }
 
 #[tokio::test]
-async fn audit_insert_failure_prevents_read_execution() {
-    let (_tmp, path, store) = fixture();
-    let tags: Arc<TagQuery> = Arc::new(|_| panic!("read ran without a committed audit row"));
+async fn audit_insert_failure_aborts_tool_turn() {
+    let (_tmp, path, store) = fixture(false);
     let model = fake(|_, history, _| {
         assert!(history.is_empty());
         Step::Calls(vec![call(
-            "tags",
-            MemoryTool::FindEntities {
-                components: vec![],
-                attributes: vec![],
-                tag_ids: vec![id("backend")],
-                after: None,
-                limit: 1,
+            "source",
+            MemoryTool::ReadSource {
+                id: "roster".into(),
             },
         )])
     });
-    let think = MemoryThink::open(model, store.reader(), &path, Some(tags), 2).unwrap();
+    let think = MemoryThink::open(model, store.reader(), 2).unwrap();
     Connection::open(&path).unwrap().execute_batch("CREATE TRIGGER fail_audit BEFORE INSERT ON llm_tool_audit BEGIN SELECT RAISE(ABORT, 'synthetic diagnostic'); END;").unwrap();
     let err = think.think(request()).await.unwrap_err();
     assert_eq!(err.downcast_ref::<ThinkError>(), Some(&ThinkError::Audit));

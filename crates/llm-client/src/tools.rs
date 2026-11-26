@@ -11,13 +11,6 @@ const MAX_LIMIT: u32 = 50;
 const MAX_FILTERS: usize = 16;
 const PAGE: u32 = 64;
 
-/// Trusted read-only query wired to the same user as the reader. Return ALL
-/// current canonical member IDs for this tag ID (empty if not found); never
-/// apply a top-N limit. The implementation owns alias and tag policy.
-pub type TagQuery = dyn Fn(&EntityId) -> Result<BTreeSet<EntityId>, Box<dyn std::error::Error + Send + Sync>>
-    + Send
-    + Sync;
-
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Attribute {
@@ -102,11 +95,7 @@ impl MemoryTool {
     }
 
     /// Full results are returned as JSON for the provider transcript only.
-    pub(crate) fn read(
-        &self,
-        memory: &MemoryReader,
-        tags: Option<&TagQuery>,
-    ) -> Result<Json, ThinkError> {
+    pub(crate) fn read(&self, memory: &MemoryReader) -> Result<Json, ThinkError> {
         let read_error = |_| ThinkError::MemoryRead;
         Ok(match self {
             Self::FindEntities { components, attributes, tag_ids, after, limit } => {
@@ -117,36 +106,30 @@ impl MemoryTool {
                 if tag_ids.is_empty() {
                     json!(request(after.as_ref(), *limit)?)
                 } else {
-                    let query = tags.ok_or(ThinkError::TagsUnavailable)?;
-                    let mut members: Option<BTreeSet<EntityId>> = None;
-                    for tag in tag_ids.iter().collect::<BTreeSet<_>>() {
-                        let found = query(tag).map_err(|_| ThinkError::MemoryRead)?;
-                        if let Some(members) = &mut members {
-                            members.retain(|id| found.contains(id));
-                        } else {
-                            members = Some(found);
-                        }
-                    }
-                    let members = members.unwrap_or_default();
-                    // Validate the memory-side conditions even when no tags match.
-                    let Some(last) = members.last() else {
-                        request(after.as_ref(), 0)?;
-                        return Ok(json!([]));
-                    };
+                    let mut tags: Vec<_> = tag_ids.iter().collect::<BTreeSet<_>>().into_iter()
+                        .map(|tag| TagPage { tag, ids: Vec::new(), loaded: false })
+                        .collect();
                     let mut cursor = after.clone();
                     let mut result = Vec::new();
                     'pages: loop {
                         let page = request(cursor.as_ref(), PAGE)?;
-                        let count = page.len() as u32;
-                        cursor = page.last().cloned();
+                        let count = page.len();
                         for id in page {
-                            if &id > last { break 'pages; }
-                            if members.contains(&id) {
-                                result.push(id);
+                            let mut matches = true;
+                            for tag in &mut tags {
+                                if !tag.contains(memory, cursor.as_ref(), &id)? {
+                                    if tag.exhausted_before(&id) { break 'pages; }
+                                    matches = false;
+                                    break;
+                                }
+                            }
+                            if matches {
+                                result.push(id.clone());
                                 if result.len() == *limit as usize { break 'pages; }
                             }
+                            cursor = Some(id);
                         }
-                        if count < PAGE { break; }
+                        if count < PAGE as usize { break; }
                     }
                     json!(result)
                 }
@@ -165,6 +148,41 @@ impl MemoryTool {
             }).collect::<Vec<_>>()),
             Self::ReadSource { id } => json!(memory.source(id).map_err(read_error)?),
         })
+    }
+}
+
+// Keep at most one page per tag, not the entire membership set. Both reader
+// queries return sorted canonical IDs and use exclusive cursors.
+struct TagPage<'a> {
+    tag: &'a EntityId,
+    ids: Vec<EntityId>,
+    loaded: bool,
+}
+
+impl TagPage<'_> {
+    fn exhausted_before(&self, id: &EntityId) -> bool {
+        self.loaded
+            && self.ids.len() < PAGE as usize
+            && self.ids.last().is_none_or(|last| last < id)
+    }
+
+    fn contains(
+        &mut self,
+        memory: &MemoryReader,
+        after: Option<&EntityId>,
+        id: &EntityId,
+    ) -> Result<bool, ThinkError> {
+        let mut next = after.cloned();
+        while !self.loaded
+            || (self.ids.len() == PAGE as usize && self.ids.last().is_some_and(|last| last < id))
+        {
+            self.ids = memory
+                .find_tagged(self.tag, true, next.as_ref(), PAGE)
+                .map_err(|_| ThinkError::MemoryRead)?;
+            self.loaded = true;
+            next = self.ids.last().cloned();
+        }
+        Ok(self.ids.binary_search(id).is_ok())
     }
 }
 
@@ -195,7 +213,7 @@ pub(crate) fn definitions() -> Vec<Json> {
         }
     }));
     [
-        ("find_entities", "List canonical entity IDs matching ALL components, exact typed attributes and tag IDs, in ID order. Use empty arrays for unused filters and null for the initial cursor. Tag filters require host support.",
+        ("find_entities", "List canonical entity IDs matching ALL components, exact typed attributes and tag IDs, in ID order. Use empty arrays for unused filters and null for the initial cursor. Tag IDs match user-approved tags only.",
             json!({"components": array(&string), "attributes": array(&attribute), "tag_ids": array(&id), "after": {"type": ["string", "null"], "description": "Exclusive last entity ID from a previous page."}, "limit": limit})),
         ("read_entity", "Read a current canonical entity with each component's typed fields and event, source ID, and time. Null if absent.", json!({"id": id})),
         ("links", "List outgoing entity links.", json!({"id": id, "limit": limit})),

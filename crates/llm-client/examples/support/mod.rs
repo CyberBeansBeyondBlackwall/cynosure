@@ -9,7 +9,9 @@ use cynosure_contract::{
     think::{ThinkRequest, ThinkSpec},
     types::{Bindings, ComponentDescription, EntityId, Type, Value},
 };
-use cynosure_memory_store::{EventKind, MemoryStore};
+use cynosure_memory_store::{
+    ChoiceKind, CurationChoice, EventKind, MemoryStore, register_structure_components,
+};
 
 pub const SENDER: &str = "i.ivanov@example.invalid";
 pub const SOURCE: &str =
@@ -22,7 +24,7 @@ pub fn text(s: &str) -> Value {
     Value::Text(s.into())
 }
 
-pub fn fixture() -> (tempfile::TempDir, PathBuf, Arc<MemoryStore>) {
+pub fn fixture(with_tags: bool) -> (tempfile::TempDir, PathBuf, Arc<MemoryStore>) {
     let scratch = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tmp");
     std::fs::create_dir_all(&scratch).unwrap();
     let temp = tempfile::tempdir_in(scratch).unwrap();
@@ -39,6 +41,9 @@ pub fn fixture() -> (tempfile::TempDir, PathBuf, Arc<MemoryStore>) {
             .into(),
         })
         .unwrap();
+    if with_tags {
+        register_structure_components(&mut catalog).unwrap();
+    }
     let store = Arc::new(MemoryStore::open(&path, catalog, Default::default()).unwrap());
     store.put_source("roster", SOURCE).unwrap();
     set(
@@ -88,4 +93,18 @@ pub fn request() -> ThinkRequest {
         },
         inputs: [("sender".into(), text(SENDER)), ("body".into(), text("Synthetic email: The backend is down; I am looking at the outage."))].into(),
     }
+}
+
+pub fn approve_choice(store: &Arc<MemoryStore>, tag: &EntityId) -> CurationChoice {
+    store
+        .reader()
+        .open_questions(0, 10)
+        .unwrap()
+        .into_iter()
+        .find(|question| &question.id == tag)
+        .unwrap()
+        .choices
+        .into_iter()
+        .find(|choice| choice.kind() == ChoiceKind::ApproveTag)
+        .unwrap()
 }

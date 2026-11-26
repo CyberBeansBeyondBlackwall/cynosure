@@ -1,4 +1,4 @@
-use std::{path::Path, sync::Arc};
+use std::sync::Arc;
 
 use cynosure_contract::{
     ContractFuture,
@@ -8,40 +8,33 @@ use cynosure_contract::{
 use cynosure_memory_store::MemoryReader;
 use serde_json::json;
 
-use crate::{
-    ModelStep, Step, TagQuery, ThinkError, ToolMode, ToolResult, audit::Audit, model, schema,
-};
+use crate::{ModelStep, Step, ThinkError, ToolMode, ToolResult, audit::Audit, model, schema};
 
 /// Bounded, read-only memory retrieval followed by a validated answer.
 /// Construct per user in trusted host code; no storage handle is given to the model.
 pub struct MemoryThink {
     model: Arc<dyn ModelStep>,
     reader: MemoryReader,
-    tags: Option<Arc<TagQuery>>,
     audit: Arc<Audit>,
     max_steps: u32,
 }
 
 impl MemoryThink {
-    /// `user_db` must be the very same absolute file the host used to open
-    /// the reader's store. No model argument can select or change the user.
-    /// Supply a same-user read-only tag query to enable tag filters.
+    /// Memory reads and the audit use the same user database, selected by `reader`.
     /// The final model turn is reserved for an answer, not tool execution.
     pub fn open(
         model: Arc<dyn ModelStep>,
         reader: MemoryReader,
-        user_db: impl AsRef<Path>,
-        tags: Option<Arc<TagQuery>>,
         max_steps: u32,
     ) -> Result<Self, ThinkError> {
         if !(1..=16).contains(&max_steps) {
             return Err(ThinkError::InvalidStepBudget);
         }
+        let path = reader.database_path().map_err(|_| ThinkError::Audit)?;
         Ok(Self {
             model,
             reader,
-            tags,
-            audit: Arc::new(Audit::open(user_db.as_ref())?),
+            audit: Arc::new(Audit::open(&path)?),
             max_steps,
         })
     }
@@ -69,7 +62,6 @@ impl MemoryThink {
                 Step::Calls(calls) => {
                     model::validate_calls(&calls)?;
                     let reader = self.reader.clone();
-                    let tags = self.tags.clone();
                     let audit = self.audit.clone();
                     let invocation = request.invocation.clone();
                     let (attempt_id, turn) = tokio::task::spawn_blocking(move || {
@@ -88,7 +80,7 @@ impl MemoryThink {
                                     index as u32 + 1,
                                     call.tool.name(),
                                 )?;
-                                let result = call.tool.read(&reader, tags.as_deref());
+                                let result = call.tool.read(&reader);
                                 audit.finish(seq, result.is_ok())?;
                                 let output = match result {
                                     Ok(value) => json!({"ok": true, "result": value}),

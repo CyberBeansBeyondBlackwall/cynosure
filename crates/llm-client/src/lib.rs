@@ -7,7 +7,7 @@ mod tools;
 
 pub use agent::MemoryThink;
 pub use model::{ModelStep, Step, StepFuture, ToolCall, ToolMode, ToolResult, ToolTurn};
-pub use tools::{Attribute, MemoryTool, TagQuery};
+pub use tools::{Attribute, MemoryTool};
 
 mod schema;
 mod sse;
@@ -59,8 +59,6 @@ pub enum ThinkError {
     StepLimit,
     #[error("memory read failed")]
     MemoryRead,
-    #[error("tag lookup is not configured")]
-    TagsUnavailable,
     #[error("tool audit operation failed")]
     Audit,
     #[error("memory tool worker stopped")]

@@ -79,12 +79,13 @@ explicit migration; none is provided.
   with references to two existing ordinary entities. Cite an immutable source
   with the grounds for the proposal. The store validates references and source
   existence, not the truth of the evidence.
-- Give a future Think adapter only `store.reader()`. Call
+- Give the Think adapter only `store.reader()`. Its tag search uses
   `find_tagged(&tag_id, approved_only, after, limit)` with a tag entity ID or
   synonym ID. It returns distinct canonical entity IDs in ID order; `after`
   is an exclusive result ID. `true` resolves only to approved tags, and both
-  modes omit rejected tags. Rejected marks remain in history and component
-  references as evidence. The query is synchronous like the other reads.
+  modes omit rejected tags. Think always uses `approved_only = true`.
+  Rejected marks remain in history and component references as evidence.
+  The query is synchronous like the other reads.
 - For a structure summary call `reader.open_questions(0, limit)`. Each item
   has typed choices, the proposal event, and an evidence source ID resolvable
   with `reader.source`. Phantom choices are approve/reject; uncertain match

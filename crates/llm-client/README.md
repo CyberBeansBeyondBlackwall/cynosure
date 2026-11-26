@@ -49,14 +49,15 @@ the URL or the repository. The example sends only a synthetic note and expects
 
 ## Think with memory tools
 
-Use `MemoryThink::open(model, reader, user_db, tags, max_steps)` as the
-shared `Think` implementation when the flow needs memory. Construct it once
-per user in trusted host code on a Tokio runtime: pass `store.reader()`, the
-**same absolute database path** used to open that store, and a model such as
-`Arc::new(OpenAiThink::from_env()?)`. The client has no memory writer and the
-model cannot choose a database. Tool results, including full source text when
-requested, are sent to the configured provider; only select a provider trusted
-with that user's memory. Structured answers are not permission to write.
+Use `MemoryThink::open(model, store.reader(), max_steps)` as the shared
+`Think` implementation when the flow needs memory. Construct it once per user
+in trusted host code on a Tokio runtime, with a model such as
+`Arc::new(OpenAiThink::from_env()?)`. The reader selects the database for both
+memory reads and the audit; there is no separate database or tag callback to
+wire. The model receives neither the database path nor a memory writer. Tool
+results, including full source text when requested, are sent to the configured
+provider; only select a provider trusted with that user's memory. Structured
+answers are not permission to write.
 
 `ModelStep::step(&ThinkRequest, &[ToolTurn], ToolMode) -> StepFuture<'_>`
 returns either typed `Step::Calls(Vec<ToolCall>)` or a schema-checked
@@ -86,19 +87,13 @@ The budget is 1–16 model turns, with at most 8 calls per non-final turn;
 the last turn is answer-only. Each `limit` is 1–50 and each filter list
 allows up to 16 entries.
 
-For tag filtering pass `Some(Arc<TagQuery>)`, with this exact callback type:
-
-```rust
-Fn(&EntityId) -> Result<BTreeSet<EntityId>, Box<dyn std::error::Error + Send + Sync>>
-    + Send + Sync
-```
-
-Use a same-user, read-only query from the tag owner that returns **all**
-current canonical members of the supplied tag ID (empty if absent). The client
-intersects memberships and pages component/attribute matches, applying the
-result limit only after intersecting. There is no duplicate tag schema; with
-`None`, a nonempty tag filter returns a tool error. As with separate memory
-reads, the tag lookup and memory pages do not form one shared snapshot.
+Tag filters use user-approved tags from the same memory store. Supply tag
+entity IDs (canonical or synonym IDs), not labels. An unknown, phantom, or
+rejected tag matches nothing. In an existing store without tag schemas, tag
+filters return an empty result and untagged searches work as usual. All
+filters are applied before the limit. Each page read observes its own SQLite
+snapshot, so concurrent curation or memory edits can change results during
+or between tool calls.
 
 The client records attempts in `llm_tool_audit` in that user's SQLite file.
 Rows correlate run and invocation IDs, generated attempt ID, and one-based
@@ -119,7 +114,8 @@ cargo run -p cynosure-llm-client --locked --example memory_think_smoke -- --live
 ```
 
 This example only uses a fresh disposable SQLite file with a synthetic roster
-and synthetic outage email. Expect a success line: the example checks for a
+and synthetic outage email. It seeds an approved Backend tag and asks the
+model to use its ID in the lookup. Expect a success line: the example checks for a
 match for `ivan` with reasons and verifies both lookups in the saved audit.
 It does not print model output.
 Ordinary tests simulate this scenario without contacting a real provider.

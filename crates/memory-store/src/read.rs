@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
@@ -68,6 +69,17 @@ impl MemoryStore {
 }
 
 impl MemoryReader {
+    /// Host-only locator for a separate connection to the same SQLite file
+    /// (for example, to record tool audit rows). Never expose it to a model.
+    pub fn database_path(&self) -> Result<PathBuf> {
+        let db = self.0.db.lock().map_err(|_| Error::Poisoned)?;
+        db.path()
+            .map(Path::new)
+            .filter(|path| path.is_absolute())
+            .map(Path::to_path_buf)
+            .ok_or(Error::Invalid("expected an absolute user database path"))
+    }
+
     pub fn source(&self, id: &str) -> Result<Option<String>> {
         self.0.read_tx(|db| {
             Ok(db
