@@ -13,7 +13,7 @@ pub use model::{
     ModelContext, ModelStep, Step, StepFuture, ToolCall, ToolMode, ToolResult, ToolTurn,
 };
 pub use provider::ConfiguredThink;
-pub use tools::{Attribute, MemoryTool};
+pub use tools::{Attribute, FieldMatch, MemoryTool, SlotMatch};
 
 mod schema;
 mod sse;
@@ -83,6 +83,8 @@ pub enum ThinkError {
     StepLimit,
     #[error("memory read failed")]
     MemoryRead,
+    #[error("memory tool result exceeded the size limit")]
+    MemoryResultTooLarge,
     #[error("tool audit operation failed")]
     Audit,
     #[error("memory tool worker stopped")]

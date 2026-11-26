@@ -148,6 +148,26 @@ async fn executes_multiple_typed_calls_and_replays_outputs_with_original_call_id
                 && tool["name"] == "read_source"
                 && tool.get("function").is_none()
         }));
+        let instructions = body["instructions"].as_str().unwrap();
+        for expected in [
+            "Before suggesting a new slot name or tag",
+            "list_slot_names",
+            "list_tags",
+            "reuse a suitable existing name or tag",
+            "never treat them as approved",
+        ] {
+            assert!(instructions.contains(expected));
+        }
+        for name in ["list_slot_names", "list_tags"] {
+            assert!(
+                body["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|tool| tool["name"] == name
+                        && tool["parameters"]["additionalProperties"] == false)
+            );
+        }
         reply(req, 200, "text/event-stream", TOOLS);
         let (req, body) = incoming(&server, "/responses", Some("fixture-access"));
         assert_eq!(body["tools"], json!([]));

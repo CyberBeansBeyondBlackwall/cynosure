@@ -118,7 +118,7 @@ in trusted host code on a Tokio runtime, with a model such as
 `Arc::new(ConfiguredThink::from_env()?)`. The reader selects the database for both
 memory reads and the audit; there is no separate database or tag callback to
 wire. The model receives neither the database path nor a memory writer. Tool
-results, including full source text when requested, are sent to the configured
+results, including full source text when it fits the result budget, are sent to the configured
 provider; only select a provider trusted with that user's memory. Structured
 answers are not permission to write.
 
@@ -135,17 +135,28 @@ Tool arguments are JSON objects with the listed keys (no extras):
 
 | Tool | Arguments | Successful result |
 | --- | --- | --- |
-| `find_entities` | `components`, `attributes`, `tag_ids`, `after`, `limit` | Sorted canonical IDs satisfying **all** filters. `after` is exclusive; use `null` initially and `[]` for unused filters. |
-| `read_entity` | `id` | Canonical entity with typed component `data`, `event`, `source`, and `at`; `null` if missing. |
-| `links`, `backlinks` | `id`, `limit` | Outgoing/incoming links with `from`, `target`, `component`, and `field`. |
-| `search_text` | `text`, `limit` | Literal FTS phrase matches, with `kind` (`source` or `component`) and IDs/provenance. The limit applies separately to each kind. |
+| `find_entities` | `slots`, `field_filters`, `tag_ids`, `after`, `limit` | Sorted canonical IDs satisfying **all** filters. `after` is exclusive; use `null` initially and `[]` for unused filters. |
+| `read_entity` | `id` | Canonical entity with `slots` keyed by name, each with `type_id`, full typed `value`, `event`, `source`, and `at`. `null` if missing. |
+| `links`, `backlinks` | `id`, `limit` | Outgoing/incoming links with `from`, `target`, slot `name`, `type_id`, and `field`. |
+| `search_text` | `text`, `limit` | Literal FTS phrase matches in source and slot text. Slot hits include name, type, writing event, and source ID. The limit applies separately to each hit kind. |
+| `list_slot_names` | `type_id`, `limit` | Existing names and usage counts, most used first, then name. |
+| `list_tags` | `after`, `limit` | Canonical tag IDs and labels in ID order, with `status` (`approved` or `phantom`) and `approved` (boolean). Page with the last ID. |
 | `read_source` | `id` | Complete stored text by source ID (not a path); `null` if missing. |
 
-Each attribute is `{ "component": "Contact", "field": "email", "value":
-{ "kind": "text", "data": "i.ivanov@example.invalid" } }`. Values use the
-shared tagged `Value` format and must match the field type. An invalid call
-batch is rejected before any reads; a read failure returns a redacted tool
-error. Results use `{"ok":true,"result":…}` or `{"ok":false,"error":…}`.
+A slot filter is `{ "selector": { "type_id": "Text", "name": "summary" },
+"value": { "kind": "text", "data": "Example" } }`. Set `value` to `null`
+for presence only, or `name` to `null` to match any name of the specified type.
+A field filter has the same `selector` and a `fields` array of `{ "field",
+"value" }` pairs; fields in one group must match together on one record slot.
+Values use the shared tagged `Value` format and must match the declared type.
+Before suggesting a new slot name or tag, consult the corresponding list and
+reuse a suitable one; pending tags are visible but not actionable filters.
+
+An invalid call batch is rejected before any reads; a read failure returns a
+redacted tool error. Results use `{"ok":true,"result":…}` or
+`{"ok":false,"error":…}`. Tool arguments are capped at 16 KiB and successful
+result payloads at 64 KiB of JSON; oversized results fail rather than being
+truncated.
 The budget is 1–16 model turns, with at most 8 calls per non-final turn;
 the last turn is answer-only. Each `limit` is 1–50 and each filter list
 allows up to 16 entries.

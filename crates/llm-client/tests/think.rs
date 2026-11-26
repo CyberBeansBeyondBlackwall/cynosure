@@ -240,7 +240,10 @@ async fn unsupported_response_and_wrong_inputs_fail_before_network() {
 
 #[tokio::test]
 async fn http_tool_call_round_trip_preserves_typed_arguments_and_correlation() {
-    use cynosure_llm_client::{Attribute, MemoryTool, ModelStep, Step, ToolMode, ToolResult};
+    use cynosure_contract::slot::SlotSelector;
+    use cynosure_llm_client::{
+        Attribute, FieldMatch, MemoryTool, ModelStep, SlotMatch, Step, ToolMode, ToolResult,
+    };
 
     let req = request(Type::Bool);
     let (client, server) = mock("200 OK", JSON, include_str!("fixtures/tool-call.json"));
@@ -252,11 +255,22 @@ async fn http_tool_call_round_trip_preserves_typed_arguments_and_correlation() {
     assert_eq!(
         calls[0].tool,
         MemoryTool::FindEntities {
-            components: vec!["Contact".into()],
-            attributes: vec![Attribute {
-                component: "Contact".into(),
-                field: "email".into(),
-                value: Value::Text("i.ivanov@example.invalid".into())
+            slots: vec![SlotMatch {
+                selector: SlotSelector {
+                    type_id: "Contact".into(),
+                    name: None
+                },
+                value: None
+            }],
+            field_filters: vec![FieldMatch {
+                selector: SlotSelector {
+                    type_id: "Contact".into(),
+                    name: Some("corporate".try_into().unwrap())
+                },
+                fields: vec![Attribute {
+                    field: "email".into(),
+                    value: Value::Text("i.ivanov@example.invalid".into())
+                }],
             }],
             tag_ids: vec![],
             after: None,
@@ -280,13 +294,25 @@ async fn http_tool_call_round_trip_preserves_typed_arguments_and_correlation() {
             "links",
             "backlinks",
             "search_text",
+            "list_slot_names",
+            "list_tags",
             "read_source"
         ]
     );
+    let instructions = body["messages"][0]["content"].as_str().unwrap();
+    for expected in [
+        "Before suggesting a new slot name or tag",
+        "list_slot_names",
+        "list_tags",
+        "reuse a suitable existing name or tag",
+        "never treat them as approved",
+    ] {
+        assert!(instructions.contains(expected));
+    }
     let find = &tools[0]["function"]["parameters"];
     assert_eq!(
         find["required"],
-        json!(["after", "attributes", "components", "limit", "tag_ids"])
+        json!(["after", "field_filters", "limit", "slots", "tag_ids"])
     );
     assert_eq!(find["additionalProperties"], false);
     let result = json!({"ok":true,"result":["ivan"]});
@@ -337,7 +363,13 @@ async fn http_step_rejects_malformed_calls_and_wrong_final_schema() {
         ("links", r#"{"id":"ivan","limit":51}"#),
         (
             "find_entities",
-            r#"{"components":[],"attributes":[],"tag_ids":[],"limit":1}"#,
+            r#"{"slots":[],"field_filters":[],"tag_ids":[],"limit":1}"#,
+        ),
+        ("list_tags", r#"{"limit":1}"#),
+        ("list_slot_names", r#"{"type_id":"Text","limit":0}"#),
+        (
+            "find_entities",
+            r#"{"slots":[{"selector":{"type_id":"Text"},"value":null}],"field_filters":[],"tag_ids":[],"after":null,"limit":1}"#,
         ),
     ] {
         let mut reply = raw.clone();

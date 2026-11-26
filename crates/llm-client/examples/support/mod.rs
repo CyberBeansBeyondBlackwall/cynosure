@@ -6,25 +6,34 @@ use std::{
 use cynosure_base_types::ComponentCatalog;
 use cynosure_contract::{
     channel::{InvocationId, InvocationRef, RunId},
+    slot::{Slot, SlotChange},
     think::{ThinkRequest, ThinkSpec},
-    types::{Bindings, ComponentDescription, EntityId, Type, Value},
+    types::{ComponentDescription, EntityId, Type, Value},
 };
 use cynosure_memory_store::{
-    ChoiceKind, CurationChoice, EventKind, MemoryStore, register_structure_components,
+    ChoiceKind, CurationChoice, MemoryStore, register_structure_components,
 };
 
 pub const SENDER: &str = "i.ivanov@example.invalid";
 pub const SOURCE: &str =
     "Synthetic on-call roster: Ivan Ivanov is the backend developer.\nRoster revision 7.";
 
-pub fn id(s: &str) -> EntityId {
-    EntityId(s.into())
+pub fn reserve(store: &MemoryStore, key: &str) -> EntityId {
+    store.reserve_entity("think-fixture", key).unwrap()
 }
 pub fn text(s: &str) -> Value {
     Value::Text(s.into())
 }
 
-pub fn fixture(with_tags: bool) -> (tempfile::TempDir, PathBuf, Arc<MemoryStore>) {
+pub fn fixture(
+    with_tags: bool,
+) -> (
+    tempfile::TempDir,
+    PathBuf,
+    Arc<MemoryStore>,
+    EntityId,
+    EntityId,
+) {
     let scratch = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tmp");
     std::fs::create_dir_all(&scratch).unwrap();
     let temp = tempfile::tempdir_in(scratch).unwrap();
@@ -46,34 +55,53 @@ pub fn fixture(with_tags: bool) -> (tempfile::TempDir, PathBuf, Arc<MemoryStore>
     }
     let store = Arc::new(MemoryStore::open(&path, catalog, Default::default()).unwrap());
     store.put_source("roster", SOURCE).unwrap();
+    let ivan = reserve(&store, "ivan");
+    let platform = reserve(&store, "platform");
+    set(&store, &platform, "name", "Text", text("Platform"));
+    set_contact(&store, &ivan, SENDER);
     set(
         &store,
-        "ivan",
+        &ivan,
+        "personal",
         "Contact",
-        [("email".into(), text(SENDER))].into(),
+        contact("personal@example.invalid"),
     );
     set(
         &store,
-        "ivan",
+        &ivan,
+        "profile",
         "Profile",
-        [
-            ("name".into(), text("Ivan Ivanov")),
-            ("role".into(), text("backend developer")),
-            ("team".into(), Value::EntityRef(id("platform"))),
-        ]
-        .into(),
+        Value::Record(
+            [
+                ("name".into(), text("Ivan Ivanov")),
+                ("role".into(), text("backend developer")),
+                ("team".into(), Value::EntityRef(platform.clone())),
+            ]
+            .into(),
+        ),
     );
-    (temp, path, store)
+    (temp, path, store, ivan, platform)
 }
 
-pub fn set(store: &MemoryStore, entity: &str, component: &str, data: Bindings) {
+pub fn contact(email: &str) -> Value {
+    Value::Record([("email".into(), text(email))].into())
+}
+
+pub fn set_contact(store: &MemoryStore, entity: &EntityId, email: &str) {
+    set(store, entity, "corporate", "Contact", contact(email));
+}
+
+pub fn set(store: &MemoryStore, entity: &EntityId, name: &str, type_id: &str, value: Value) {
     store
-        .apply_trusted(
+        .apply_trusted_slot(
             "roster",
-            EventKind::Set {
-                entity: id(entity),
-                component: component.into(),
-                data,
+            SlotChange::Set {
+                entity: entity.clone(),
+                name: name.try_into().unwrap(),
+                slot: Slot {
+                    type_id: type_id.into(),
+                    value,
+                },
             },
         )
         .unwrap();
@@ -83,7 +111,7 @@ pub fn request() -> ThinkRequest {
     ThinkRequest {
         invocation: InvocationRef { run: RunId("synthetic-run".into()), invocation: InvocationId("synthetic-invocation".into()) },
         spec: ThinkSpec {
-            task: "Use memory tools to find a Contact whose email equals the sender, then check their Profile against the email context. Return match, new, or unclear as status, the matched ID or null, and evidence-based reasons.".into(),
+            task: "Use memory tools to find a corporate Contact slot whose email equals the sender, then check the profile slot against the email context. Return match, new, or unclear as status, the matched ID or null, and evidence-based reasons.".into(),
             inputs: [("sender".into(), Type::Text), ("body".into(), Type::Text)].into(),
             response: Type::Record([
                 ("status".into(), Type::Text),

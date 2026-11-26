@@ -1,20 +1,19 @@
 #[path = "../examples/support/mod.rs"]
 mod support;
 
-use cynosure_contract::types::EntityId;
 use cynosure_contract::{
+    slot::{SlotChange, SlotSelector},
     think::{Think, ThinkRequest},
-    types::{Type, Value},
+    types::{EntityId, Type, Value},
 };
 use cynosure_llm_client::{
-    Attribute, MemoryThink, MemoryTool, ModelStep, Step, StepFuture, ThinkError, ToolCall,
-    ToolMode, ToolTurn,
+    Attribute, FieldMatch, MemoryThink, MemoryTool, ModelStep, SlotMatch, Step, StepFuture,
+    ThinkError, ToolCall, ToolMode, ToolTurn,
 };
-use cynosure_memory_store::EventKind;
 use rusqlite::Connection;
 use serde_json::json;
 use std::{path::Path, sync::Arc};
-use support::{SOURCE, approve_choice, fixture, id, request, set, text};
+use support::{SOURCE, approve_choice, fixture, request, reserve, set, set_contact, text};
 
 struct Fake<F>(F);
 impl<F> ModelStep for Fake<F>
@@ -44,13 +43,22 @@ fn call(id: &str, tool: MemoryTool) -> ToolCall {
     }
 }
 
+fn selector(type_id: &str, name: Option<&str>) -> SlotSelector {
+    SlotSelector {
+        type_id: type_id.into(),
+        name: name.map(|name| name.try_into().unwrap()),
+    }
+}
+
 fn find(sender: Value) -> MemoryTool {
     MemoryTool::FindEntities {
-        components: vec!["Contact".into()],
-        attributes: vec![Attribute {
-            component: "Contact".into(),
-            field: "email".into(),
-            value: sender,
+        slots: vec![],
+        field_filters: vec![FieldMatch {
+            selector: selector("Contact", Some("corporate")),
+            fields: vec![Attribute {
+                field: "email".into(),
+                value: sender,
+            }],
         }],
         tag_ids: vec![],
         after: None,
@@ -60,22 +68,23 @@ fn find(sender: Value) -> MemoryTool {
 
 #[tokio::test]
 async fn finds_sender_checks_context_and_audits_success_and_failure_in_user_file() {
-    let (_tmp, path, store) = fixture(false);
-    let model = fake(|req, history, mode| match history {
+    let (_tmp, path, store, ivan, platform) = fixture(false);
+    let expected = ivan.clone();
+    let model = fake(move |req, history, mode| match history {
         [] => {
             assert_eq!(mode, ToolMode::Allow);
             Step::Calls(vec![call("find", find(req.inputs["sender"].clone()))])
         }
         [found] => {
-            assert_eq!(found[0].output, json!({"ok":true,"result":["ivan"]}));
-            let who = id(found[0].output["result"][0].as_str().unwrap());
+            assert_eq!(found[0].output, json!({"ok":true,"result":[expected]}));
+            let who = EntityId(found[0].output["result"][0].as_str().unwrap().into());
             Step::Calls(vec![
                 call("entity", MemoryTool::ReadEntity { id: who.clone() }),
                 call("links", MemoryTool::Links { id: who, limit: 3 }),
                 call(
                     "backlinks",
                     MemoryTool::Backlinks {
-                        id: id("platform"),
+                        id: platform.clone(),
                         limit: 3,
                     },
                 ),
@@ -98,26 +107,30 @@ async fn finds_sender_checks_context_and_audits_success_and_failure_in_user_file
         [_, evidence] => {
             assert_eq!(mode, ToolMode::FinalOnly);
             let entity = &evidence[0].output["result"];
-            let role = entity["components"]["Profile"]["data"]["role"]["data"]
+            let role = entity["slots"]["profile"]["value"]["data"]["role"]["data"]
                 .as_str()
                 .unwrap();
-            let email = &entity["components"]["Contact"]["data"]["email"]["data"];
+            let email = &entity["slots"]["corporate"]["value"]["data"]["email"]["data"];
             assert_eq!(
                 email,
                 serde_json::to_value(&req.inputs["sender"]).unwrap()["data"]
                     .as_str()
                     .unwrap()
             );
-            assert_eq!(entity["components"]["Profile"]["source"], "roster");
-            assert_eq!(entity["components"]["Profile"]["event"], 2);
-            assert!(entity["components"]["Profile"]["at"].is_string());
-            let link =
-                json!([{"from":"ivan","target":"platform","component":"Profile","field":"team"}]);
+            assert_eq!(entity["slots"]["profile"]["source"], "roster");
+            assert_eq!(entity["slots"]["profile"]["type_id"], "Profile");
+            assert_eq!(
+                entity["slots"]["personal"]["value"],
+                json!(support::contact("personal@example.invalid"))
+            );
+            let event = entity["slots"]["profile"]["event"].as_i64().unwrap();
+            assert!(entity["slots"]["profile"]["at"].is_string());
+            let link = json!([{"from":expected,"target":platform,"name":"profile","type_id":"Profile","field":"team"}]);
             assert_eq!(evidence[1].output["result"], link);
             assert_eq!(evidence[2].output["result"], link);
             assert_eq!(
                 evidence[3].output["result"],
-                json!([{"kind":"source","id":"roster"},{"kind":"component","entity":"ivan","component":"Profile","source":"roster"}])
+                json!([{"kind":"source","id":"roster"},{"kind":"slot","entity":expected,"name":"profile","type_id":"Profile","event":event,"source":"roster"}])
             );
             assert_eq!(evidence[4].output["result"], SOURCE);
             assert_eq!(
@@ -160,7 +173,7 @@ async fn finds_sender_checks_context_and_audits_success_and_failure_in_user_file
     assert_eq!(answer["status"], text("match"));
     assert_eq!(
         answer["entity"],
-        Value::Optional(Some(Box::new(text("ivan"))))
+        Value::Optional(Some(Box::new(text(&ivan.0))))
     );
     assert_eq!(
         answer["reasons"],
@@ -215,13 +228,13 @@ fn audit(path: &Path) -> Vec<(u32, u32, String, String)> {
 
 #[tokio::test]
 async fn tag_filter_observes_approval_merges_and_pagination() {
-    let (_tmp, path, store) = fixture(true);
+    let (_tmp, path, store, ivan, _) = fixture(true);
     let reader = store.reader();
     let proposals = store.proposal_writer().unwrap();
     let curator = store.curator().unwrap();
-    let backend = id("tag-backend");
-    let on_call = id("tag-on-call");
-    let synonym = id("tag-server");
+    let backend = reserve(&store, "tag-backend");
+    let on_call = reserve(&store, "tag-on-call");
+    let synonym = reserve(&store, "tag-server");
     for (tag, label) in [
         (&backend, "Backend"),
         (&on_call, "On call"),
@@ -236,81 +249,74 @@ async fn tag_filter_observes_approval_merges_and_pagination() {
         .decide("user-decision", &approve_choice(&store, &backend))
         .unwrap();
 
-    let profile = reader.entity(&id("ivan")).unwrap().unwrap().components["Profile"]
-        .data
+    let profile = reader.slot_entity(&ivan).unwrap().unwrap().slots["profile"]
+        .slot
+        .value
         .clone();
-    // More than one internal page of component/attribute and backend matches,
-    // none of which has the required second tag.
-    for i in 0..70 {
-        let entity = format!("a{i:02}");
-        set(
-            &store,
-            &entity,
-            "Contact",
-            [("email".into(), text(support::SENDER))].into(),
-        );
-        set(&store, &entity, "Profile", profile.clone());
-        proposals
-            .associate("roster", &id(&entity), &backend)
-            .unwrap();
+    let mut candidates: Vec<_> = (0..71)
+        .map(|i| reserve(&store, &format!("candidate-{i}")))
+        .collect();
+    candidates.sort();
+    let zoe = candidates.pop().unwrap();
+    // More than one internal page of slot and backend matches before Zoe.
+    for entity in candidates {
+        set_contact(&store, &entity, support::SENDER);
+        set(&store, &entity, "profile", "Profile", profile.clone());
+        proposals.associate("roster", &entity, &backend).unwrap();
     }
     for (entity, email, has_profile) in [
-        ("a-contact-only", support::SENDER, false),
-        ("a-other-email", "other@example.invalid", true),
-        ("zoe", support::SENDER, true),
+        (reserve(&store, "contact-only"), support::SENDER, false),
+        (
+            reserve(&store, "other-email"),
+            "other@example.invalid",
+            true,
+        ),
+        (zoe.clone(), support::SENDER, true),
     ] {
-        set(
-            &store,
-            entity,
-            "Contact",
-            [("email".into(), text(email))].into(),
-        );
+        set_contact(&store, &entity, email);
         if has_profile {
-            set(&store, entity, "Profile", profile.clone());
+            set(&store, &entity, "profile", "Profile", profile.clone());
         }
         for tag in [&backend, &on_call] {
-            proposals.associate("roster", &id(entity), tag).unwrap();
+            proposals.associate("roster", &entity, tag).unwrap();
         }
     }
-    // Ivan's marks are addressed to an alias of the eventual result ID.
-    set(
-        &store,
-        "ivan-alias",
-        "Contact",
-        [("email".into(), text(support::SENDER))].into(),
-    );
+    let alias = reserve(&store, "ivan-alias");
+    set_contact(&store, &alias, support::SENDER);
     for tag in [&synonym, &on_call] {
-        proposals
-            .associate("roster", &id("ivan-alias"), tag)
-            .unwrap();
+        proposals.associate("roster", &alias, tag).unwrap();
     }
     store
-        .apply_trusted(
+        .apply_trusted_slot(
             "roster",
-            EventKind::Merge {
-                from: id("ivan-alias"),
-                into: id("ivan"),
+            SlotChange::Merge {
+                from: alias,
+                into: ivan.clone(),
             },
         )
         .unwrap();
 
     let search = |tag: EntityId, after: Option<EntityId>| {
+        let on_call = on_call.clone();
         let model = fake(move |req, history, _| {
             if history.is_empty() {
-                Step::Calls(vec![call(
-                    "query",
-                    MemoryTool::FindEntities {
-                        components: vec!["Profile".into()],
-                        attributes: vec![Attribute {
-                            component: "Contact".into(),
-                            field: "email".into(),
-                            value: req.inputs["sender"].clone(),
-                        }],
-                        tag_ids: vec![tag.clone(), id("tag-on-call")],
-                        after: after.clone(),
-                        limit: 1,
-                    },
-                )])
+                let mut tool = find(req.inputs["sender"].clone());
+                let MemoryTool::FindEntities {
+                    slots,
+                    tag_ids,
+                    after: cursor,
+                    ..
+                } = &mut tool
+                else {
+                    unreachable!()
+                };
+                slots.push(SlotMatch {
+                    selector: selector("Profile", None),
+                    value: None,
+                });
+                tag_ids.extend([tag.clone(), on_call.clone()]);
+                *cursor = after.clone();
+                Step::Calls(vec![call("query", tool)])
             } else {
                 let output = &history[0][0].output;
                 assert_eq!(output["ok"], true);
@@ -336,25 +342,28 @@ async fn tag_filter_observes_approval_merges_and_pagination() {
         .unwrap();
     assert_eq!(
         search(backend.clone(), None).await,
-        Value::List(vec![text("zoe")])
+        Value::List(vec![text(&zoe.0)])
     );
 
     let merge_choice = reader
         .synonym_choice(&approve_choice(&store, &synonym), &backend)
         .unwrap();
     let merge = curator.decide("user-decision", &merge_choice).unwrap();
+    let mut sorted = [ivan, zoe.clone()];
+    sorted.sort();
+    for (after, expected) in [(None, &sorted[0]), (Some(sorted[0].clone()), &sorted[1])] {
+        assert_eq!(
+            search(synonym.clone(), after).await,
+            Value::List(vec![text(&expected.0)])
+        );
+    }
     assert_eq!(
-        search(synonym.clone(), None).await,
-        Value::List(vec![text("ivan")])
+        search(synonym.clone(), Some(sorted[1].clone())).await,
+        empty
     );
-    assert_eq!(
-        search(synonym.clone(), Some(id("ivan"))).await,
-        Value::List(vec![text("zoe")])
-    );
-    assert_eq!(search(synonym.clone(), Some(id("zoe"))).await, empty);
     curator.undo_tag_merge("user-decision", merge).unwrap();
     assert_eq!(search(synonym, None).await, empty);
-    assert_eq!(search(backend, None).await, Value::List(vec![text("zoe")]));
+    assert_eq!(search(backend, None).await, Value::List(vec![text(&zoe.0)]));
     assert_eq!(
         audit(&path),
         vec![(1, 1, "find_entities".into(), "ok".into()); 7]
@@ -363,18 +372,19 @@ async fn tag_filter_observes_approval_merges_and_pagination() {
 
 #[tokio::test]
 async fn filtering_by_tag_in_a_store_without_tag_schemas_returns_no_matches() {
-    let (_tmp, path, store) = fixture(false);
-    let model = fake(|req, history, _| {
+    let (_tmp, path, store, expected, _) = fixture(false);
+    let missing_tag = reserve(&store, "unmaterialized-tag");
+    let model = fake(move |req, history, _| {
         if history.is_empty() {
             let plain = find(req.inputs["sender"].clone());
             let mut tagged = plain.clone();
             let MemoryTool::FindEntities { tag_ids, .. } = &mut tagged else {
                 unreachable!()
             };
-            tag_ids.push(id("tag-backend"));
+            tag_ids.push(missing_tag.clone());
             Step::Calls(vec![call("plain", plain), call("tagged", tagged)])
         } else {
-            assert_eq!(history[0][0].output, json!({"ok":true,"result":["ivan"]}));
+            assert_eq!(history[0][0].output, json!({"ok":true,"result":[expected]}));
             assert_eq!(history[0][1].output, json!({"ok":true,"result":[]}));
             Step::Final(Value::Bool(true))
         }
@@ -394,7 +404,7 @@ async fn filtering_by_tag_in_a_store_without_tag_schemas_returns_no_matches() {
 
 #[tokio::test]
 async fn stops_without_executing_final_turn_calls_and_revalidates_fake_output() {
-    let (_tmp, path, store) = fixture(false);
+    let (_tmp, path, store, _, _) = fixture(false);
     let model = fake(|_, history, mode| {
         assert_eq!(
             mode,
@@ -446,7 +456,7 @@ async fn stops_without_executing_final_turn_calls_and_revalidates_fake_output() 
 
 #[tokio::test]
 async fn audit_insert_failure_aborts_tool_turn() {
-    let (_tmp, path, store) = fixture(false);
+    let (_tmp, path, store, _, _) = fixture(false);
     let model = fake(|_, history, _| {
         assert!(history.is_empty());
         Step::Calls(vec![call(
@@ -461,4 +471,296 @@ async fn audit_insert_failure_aborts_tool_turn() {
     let err = think.think(request()).await.unwrap_err();
     assert_eq!(err.downcast_ref::<ThinkError>(), Some(&ThinkError::Audit));
     assert!(audit(&path).is_empty());
+}
+
+#[tokio::test]
+async fn exact_values_and_grouped_fields_match_slots_not_cross_slot_fragments() {
+    let (_tmp, _, store, ivan, platform) = fixture(false);
+    let other = reserve(&store, "other");
+    let profile = |name, role| {
+        Value::Record(
+            [
+                ("name".into(), text(name)),
+                ("role".into(), text(role)),
+                ("team".into(), Value::EntityRef(platform.clone())),
+            ]
+            .into(),
+        )
+    };
+    set(
+        &store,
+        &other,
+        "profile",
+        "Profile",
+        profile("Another name", "backend developer"),
+    );
+    set(
+        &store,
+        &other,
+        "archived",
+        "Profile",
+        profile("Ivan Ivanov", "designer"),
+    );
+    for entity in [&ivan, &other] {
+        set(&store, entity, "score", "Number", Value::Number(7.into()));
+    }
+    set(&store, &platform, "score", "Text", text("7"));
+    let mut ordered = [ivan.clone(), other];
+    ordered.sort();
+    let query = |slots, field_filters, after| MemoryTool::FindEntities {
+        slots,
+        field_filters,
+        after,
+        tag_ids: vec![],
+        limit: 1,
+    };
+    let score = SlotMatch {
+        selector: selector("Number", Some("score")),
+        value: Some(Value::Number(7.into())),
+    };
+    let grouped = FieldMatch {
+        selector: selector("Profile", None),
+        fields: vec![
+            Attribute {
+                field: "name".into(),
+                value: text("Ivan Ivanov"),
+            },
+            Attribute {
+                field: "role".into(),
+                value: text("backend developer"),
+            },
+        ],
+    };
+    let model = fake(move |_, history, _| match history {
+        [] => Step::Calls(vec![
+            call("first", query(vec![score.clone()], vec![], None)),
+            call("grouped", query(vec![], vec![grouped.clone()], None)),
+            call(
+                "grouped-all",
+                MemoryTool::FindEntities {
+                    slots: vec![],
+                    field_filters: vec![grouped.clone()],
+                    tag_ids: vec![],
+                    after: None,
+                    limit: 50,
+                },
+            ),
+            call(
+                "case",
+                query(
+                    vec![SlotMatch {
+                        selector: selector("Number", Some("Score")),
+                        ..score.clone()
+                    }],
+                    vec![],
+                    None,
+                ),
+            ),
+            call(
+                "wrong-type",
+                query(
+                    vec![SlotMatch {
+                        value: Some(text("7")),
+                        ..score.clone()
+                    }],
+                    vec![],
+                    None,
+                ),
+            ),
+        ]),
+        [turn] => {
+            for (index, result) in [json!([ordered[0]]), json!([ivan]), json!([ivan]), json!([])]
+                .into_iter()
+                .enumerate()
+            {
+                assert_eq!(turn[index].output, json!({"ok":true,"result":result}));
+            }
+            assert_eq!(turn[4].output["ok"], false);
+            let last = serde_json::from_value(turn[0].output["result"][0].clone()).unwrap();
+            Step::Calls(vec![call(
+                "next",
+                query(vec![score.clone()], vec![], Some(last)),
+            )])
+        }
+        [_, next] => {
+            assert_eq!(next[0].output, json!({"ok":true,"result":[ordered[1]]}));
+            Step::Final(Value::Bool(true))
+        }
+        _ => panic!("extra step"),
+    });
+    let thinker = MemoryThink::open(model, store.reader(), 3).unwrap();
+    let mut req = request();
+    req.spec.response = Type::Bool;
+    assert_eq!(thinker.think(req).await.unwrap(), Value::Bool(true));
+}
+
+#[tokio::test]
+async fn discovers_bounded_slot_names_and_tag_pages_without_approving_pending_tags() {
+    let (_tmp, path, store, ivan, _) = fixture(true);
+    let other = reserve(&store, "another-contact");
+    set_contact(&store, &other, "other@example.invalid");
+    let proposals = store.proposal_writer().unwrap();
+    let approved = reserve(&store, "approved");
+    let phantom = reserve(&store, "phantom");
+    for (tag, label) in [(&approved, "Backend"), (&phantom, "Platform")] {
+        proposals.propose_tag("roster", tag, label).unwrap();
+        proposals.associate("roster", &ivan, tag).unwrap();
+    }
+    store
+        .curator()
+        .unwrap()
+        .decide("roster", &approve_choice(&store, &approved))
+        .unwrap();
+    let mut tags = [
+        (
+            &approved,
+            json!({"id":approved,"label":"Backend","status":"approved","approved":true}),
+        ),
+        (
+            &phantom,
+            json!({"id":phantom,"label":"Platform","status":"phantom","approved":false}),
+        ),
+    ];
+    tags.sort_by(|a, b| a.0.cmp(b.0));
+    let [(_, first), (_, second)] = tags;
+    let model = fake(move |req, history, _| match history {
+        [] => Step::Calls(vec![
+            call(
+                "names",
+                MemoryTool::ListSlotNames {
+                    type_id: "Contact".into(),
+                    limit: 2,
+                },
+            ),
+            call(
+                "top-name",
+                MemoryTool::ListSlotNames {
+                    type_id: "Contact".into(),
+                    limit: 1,
+                },
+            ),
+            call(
+                "tags",
+                MemoryTool::ListTags {
+                    after: None,
+                    limit: 1,
+                },
+            ),
+        ]),
+        [turn] => {
+            assert_eq!(
+                turn[0].output,
+                json!({"ok":true,"result":[{"name":"corporate","count":2},{"name":"personal","count":1}]})
+            );
+            assert_eq!(
+                turn[1].output,
+                json!({"ok":true,"result":[{"name":"corporate","count":2}]})
+            );
+            assert_eq!(turn[2].output, json!({"ok":true,"result":[first]}));
+            let last = serde_json::from_value(turn[2].output["result"][0]["id"].clone()).unwrap();
+            let using = |tag| {
+                let mut tool = find(req.inputs["sender"].clone());
+                let MemoryTool::FindEntities { tag_ids, .. } = &mut tool else {
+                    unreachable!()
+                };
+                tag_ids.push(tag);
+                tool
+            };
+            Step::Calls(vec![
+                call(
+                    "next",
+                    MemoryTool::ListTags {
+                        after: Some(last),
+                        limit: 1,
+                    },
+                ),
+                call("filter-approved", using(approved.clone())),
+                call("filter-phantom", using(phantom.clone())),
+            ])
+        }
+        [_, turn] => {
+            assert_eq!(turn[0].output, json!({"ok":true,"result":[second]}));
+            assert_eq!(turn[1].output, json!({"ok":true,"result":[ivan]}));
+            assert_eq!(turn[2].output, json!({"ok":true,"result":[]}));
+            Step::Final(Value::Bool(true))
+        }
+        _ => panic!("extra step"),
+    });
+    let thinker = MemoryThink::open(model, store.reader(), 3).unwrap();
+    let mut req = request();
+    req.spec.response = Type::Bool;
+    assert_eq!(thinker.think(req).await.unwrap(), Value::Bool(true));
+    assert_eq!(
+        audit(&path)
+            .into_iter()
+            .map(|(_, _, tool, outcome)| {
+                assert_eq!(outcome, "ok");
+                tool
+            })
+            .collect::<Vec<_>>(),
+        [
+            "list_slot_names",
+            "list_slot_names",
+            "list_tags",
+            "list_tags",
+            "find_entities",
+            "find_entities"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn rejects_oversized_calls_before_audit_and_redacts_oversized_results() {
+    let (_tmp, path, store, _, _) = fixture(false);
+    let oversized = fake(|_, _, _| {
+        Step::Calls(vec![call(
+            "large",
+            MemoryTool::SearchText {
+                text: "x".repeat(16 * 1024),
+                limit: 1,
+            },
+        )])
+    });
+    let err = MemoryThink::open(oversized, store.reader(), 2)
+        .unwrap()
+        .think(request())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.downcast_ref::<ThinkError>(),
+        Some(&ThinkError::InvalidToolCall)
+    );
+    assert!(audit(&path).is_empty());
+
+    store
+        .put_source("large", &"synthetic ".repeat(8192))
+        .unwrap();
+    let model = fake(|_, history, _| match history {
+        [] => Step::Calls(vec![call(
+            "large",
+            MemoryTool::ReadSource { id: "large".into() },
+        )]),
+        [turn] => {
+            assert_eq!(
+                turn[0].output,
+                json!({"ok":false,"error":"memory tool result exceeded the size limit"})
+            );
+            Step::Final(Value::Bool(true))
+        }
+        _ => panic!("extra step"),
+    });
+    let mut req = request();
+    req.spec.response = Type::Bool;
+    assert_eq!(
+        MemoryThink::open(model, store.reader(), 2)
+            .unwrap()
+            .think(req)
+            .await
+            .unwrap(),
+        Value::Bool(true)
+    );
+    assert_eq!(
+        audit(&path),
+        vec![(1, 1, "read_source".into(), "error".into())]
+    );
 }
