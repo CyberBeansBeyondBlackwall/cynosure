@@ -32,3 +32,7 @@ api-types:
 
 check-api-types:
     cargo run --locked -p cynosure-app -- api-types --check web/generated/api.ts
+
+# Stage a private demo archive locally; does not start the server.
+import-demo archive db:
+    cargo run --locked -p cynosure-app -- import-demo {{quote(archive)}} --db {{quote(db)}}

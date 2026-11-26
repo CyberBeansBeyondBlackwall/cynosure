@@ -22,3 +22,65 @@ private notes, real datasets, provider responses containing user data, or secret
 
 Run the local application with `just serve`; see [the app README](crates/app/README.md)
 for launch options, browser API and importer integration.
+
+## Import the demo archive
+
+With the app and any other readers or writers stopped, run from the repository root:
+
+```sh
+umask 077
+mkdir -p tmp
+just import-demo /path/to/tz_dataset.zip tmp/demo.sqlite
+```
+
+This only imports into the given local database via app `UserStorage`. It does
+not serve HTTP, start a flow, or contact a model. Keep the archive, database,
+SQLite sidecars and backups private and out of Git. Use a fresh database for
+this demo, or back up an existing database before importing. Databases created
+with an older frozen component catalog require a new path; the importer does
+not migrate them.
+
+- Organization rows produce `Person` (`name`, `position`, `role_for_leader`,
+  `reports_to`, all text). The roster has no email column. The existing
+  `Contact(email: Text)` component is added only for an exact attendee-name
+  match with one distinct calendar email, citing that event as evidence.
+- Task rows produce `Task(title: Text, status: Text)` and the existing
+  `Assignment(owner: EntityRef, due: Time)`. Owners resolve by exact roster
+  name; date-only deadlines use midnight at fixed UTC+03:00.
+- Calendar events produce `Meeting(summary: Text, start: Time, end: Time)`.
+  Floating iCalendar times use fixed Moscow time (UTC+03:00, no DST), as do
+  the archive's zone-less mail timestamps. Explicit UTC calendar times stay UTC.
+- Stable entity IDs use `demo:person:`, `demo:task:`, or `demo:meeting:` plus
+  the input ID/UID. Evidence IDs use `demo:<filename>:<id-or-uid>`. Original
+  organization/task CSV records and VEVENT blocks are retained; the entire
+  leader profile is stored at `demo:leader_profile.md`.
+- Mail enters the durable `mail` inbound stream as ordinary `received`
+  events with `run: None`. The `Value::Record` fields are `id`, `from_name`,
+  `from_email`, `sender_role`, `to`, `subject`, `body`, and `source` (all
+  `Text`), plus `received` (`Time`, RFC 3339). `source` points to JSON rebuilt
+  from the eight allowed CSV columns. `expected_action`, `reason`, `category`
+  and any other unknown inbox columns are discarded, not copied as provenance.
+  Rust consumers use `cynosure_app::mail::{registration, received_schema,
+  register, reader}` with `UserStorage::open_channels()`. The importer does not
+  advance a reader cursor or parse mail content for triage.
+
+Rerunning with the same imported content is a no-op; changing only excluded
+inbox columns does not change the import. A completed import refuses different
+content at the same DB path. If interrupted after writes begin, retry refuses
+rather than append duplicate history or mail. Use a fresh DB path, or stop all
+processes using the DB and restore the **pre-import** backup as a unit (do not
+reuse stale WAL/SHM files or remove the import markers). Leave the adjacent
+`.import-lock` file in place; it coordinates concurrent import invocations.
+
+To inspect the same DB locally without a provider, run:
+
+```sh
+unset CYNOSURE_LLM_PROVIDER
+just serve --db tmp/demo.sqlite
+```
+
+At the printed loopback URL, use `/api/memory/entities` to browse, then
+`/api/memory/entity?id=…` for components and history. Fetch cited sources at
+`/api/memory/source?id=…`; the profile is available with ID
+`demo:leader_profile.md`. Use the Memory screen if frontend assets are built.
+Raw inbound mail is not the web approval inbox and has no browser endpoint.

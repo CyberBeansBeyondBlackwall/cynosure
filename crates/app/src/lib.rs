@@ -1,7 +1,9 @@
 //! Local Cynosure composition and its browser API.
 
 pub mod api;
+pub mod demo_import;
 mod host;
+pub mod mail;
 mod web;
 
 pub use host::{DemoClock, NoModel, UserHost, UserStorage};

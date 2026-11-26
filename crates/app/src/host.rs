@@ -79,6 +79,7 @@ impl UserStorage {
 
     fn open_memory_with_catalog(&self) -> Result<(Arc<MemoryStore>, ComponentCatalog)> {
         let mut catalog = ComponentCatalog::starter();
+        crate::demo_import::register_components(&mut catalog)?;
         let allowed = catalog.descriptions().map(|d| d.name.clone()).collect();
         register_structure_components(&mut catalog)?;
         let store =

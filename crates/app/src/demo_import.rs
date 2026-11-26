@@ -1,0 +1,417 @@
+//! Offline bootstrap of the documented demo archive format.
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File, OpenOptions},
+    io::{Read, Seek},
+    path::Path,
+    sync::Arc,
+};
+
+use cynosure_base_types::ComponentCatalog;
+use cynosure_contract::types::{Bindings, ComponentDescription, EntityId, Type, Value};
+use cynosure_memory_store::TrustedChange;
+use sha2::{Digest, Sha256};
+use time::{
+    Date, OffsetDateTime, PrimitiveDateTime, UtcOffset, format_description::well_known::Rfc3339,
+    macros::format_description,
+};
+use zip::ZipArchive;
+
+use crate::{DemoClock, Result, UserStorage, mail};
+
+pub const PROFILE_SOURCE: &str = "demo:leader_profile.md";
+const STARTED: &str = "demo:import:v1:started";
+const COMPLETE: &str = "demo:import:v1:complete";
+const RECOVERY: &str = "incomplete demo import; use a fresh DB or restore the pre-import backup (do not remove markers)";
+const MAX_MEMBER: u64 = 16 * 1024 * 1024;
+const MOSCOW: UtcOffset = time::macros::offset!(+03:00);
+
+pub(crate) fn register_components(catalog: &mut ComponentCatalog) -> Result<()> {
+    for (name, fields) in [
+        (
+            "Person",
+            &[
+                ("name", Type::Text),
+                ("position", Type::Text),
+                ("role_for_leader", Type::Text),
+                ("reports_to", Type::Text),
+            ][..],
+        ),
+        ("Task", &[("title", Type::Text), ("status", Type::Text)][..]),
+        (
+            "Meeting",
+            &[
+                ("summary", Type::Text),
+                ("start", Type::Time),
+                ("end", Type::Time),
+            ][..],
+        ),
+    ] {
+        catalog.register(ComponentDescription {
+            name: name.into(),
+            fields: fields
+                .iter()
+                .map(|(key, ty)| ((*key).into(), ty.clone()))
+                .collect(),
+        })?;
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub people: usize,
+    pub contacts: usize,
+    pub tasks: usize,
+    pub meetings: usize,
+    pub mail: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Outcome {
+    pub counts: Counts,
+    pub already_imported: bool,
+}
+
+#[derive(Default)]
+struct Plan {
+    sources: BTreeMap<String, String>,
+    changes: Vec<(String, TrustedChange)>,
+    inbound: Vec<Value>,
+    counts: Counts,
+}
+
+/// Parse and validate before touching the database. Never emit input values in errors.
+pub async fn import(archive: &Path, db: &Path) -> Result<Outcome> {
+    let plan = Plan::load(archive)?;
+    let db = std::path::absolute(db)?;
+    let parent = db.parent().ok_or("database path needs a parent")?;
+    let leaf = db.file_name().ok_or("database path needs a file name")?;
+    fs::create_dir_all(parent)?;
+    let db = match fs::symlink_metadata(&db) {
+        Ok(_) => fs::canonicalize(&db)?,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            fs::canonicalize(parent)?.join(leaf)
+        }
+        Err(err) => return Err(err.into()),
+    };
+    #[cfg(unix)]
+    if let Ok(metadata) = fs::metadata(&db) {
+        use std::os::unix::fs::MetadataExt;
+        if !metadata.is_file() || metadata.nlink() != 1 {
+            return Err("import requires a regular DB file without hard links".into());
+        }
+    }
+    // Use a separate lock inode: locking the database itself interferes with
+    // SQLite on macOS. Keep the lock file so waiters always lock the same inode.
+    let mut lock_path = db.as_os_str().to_owned();
+    lock_path.push(".import-lock");
+    let lock = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock_path)?;
+    lock.try_lock()
+        .map_err(|_| "cannot lock import database; check for another importer")?;
+    let storage = UserStorage::new(db, Arc::new(DemoClock::System))?;
+    plan.commit(&storage).await
+}
+
+impl Plan {
+    fn load(path: &Path) -> Result<Self> {
+        let mut zip = ZipArchive::new(File::open(path)?).map_err(|_| "invalid demo ZIP")?;
+        let mut plan = Self::default();
+        let profile = member(&mut zip, "leader_profile.md")?;
+        plan.sources.insert(PROFILE_SOURCE.into(), profile);
+        let calendar_text = member(&mut zip, "calendar.ics")?;
+        let meetings = calendar::parse(&calendar_text)?;
+        let mut addresses = BTreeMap::<&str, BTreeMap<&str, &str>>::new();
+        for meeting in &meetings {
+            for (person, email) in &meeting.attendees {
+                addresses
+                    .entry(person)
+                    .or_default()
+                    .insert(email, &meeting.uid);
+            }
+        }
+        let org = member(&mut zip, "org_structure.csv")?;
+        let mut people = BTreeMap::new();
+        for row in csv_rows(
+            &org,
+            "org_structure.csv",
+            &["id", "name", "position", "role_for_leader", "reports_to"],
+        )? {
+            let id = identity("person", row.fields[0].as_str());
+            let source = plan.source(
+                "org_structure.csv",
+                row.fields[0].as_str(),
+                row.original.into(),
+            )?;
+            if row.fields[1].as_str().trim().is_empty()
+                || people.insert(row.fields[1].clone(), id.clone()).is_some()
+            {
+                return Err("org_structure.csv: blank or ambiguous person name".into());
+            }
+            plan.set(
+                &source,
+                &id,
+                "Person",
+                [
+                    ("name", text(row.fields[1].as_str())),
+                    ("position", text(row.fields[2].as_str())),
+                    ("role_for_leader", text(row.fields[3].as_str())),
+                    ("reports_to", text(row.fields[4].as_str())),
+                ],
+            );
+            if let Some(emails) = addresses.get(row.fields[1].as_str())
+                && emails.len() == 1
+                && let Some((email, uid)) = emails.first_key_value()
+            {
+                plan.set(
+                    &source_id("calendar.ics", uid),
+                    &id,
+                    "Contact",
+                    [("email", text(email))],
+                );
+                plan.counts.contacts += 1;
+            }
+            plan.counts.people += 1;
+        }
+        let tasks = member(&mut zip, "tasks.csv")?;
+        for row in csv_rows(
+            &tasks,
+            "tasks.csv",
+            &["id", "task", "owner", "due", "status"],
+        )? {
+            let id = identity("task", row.fields[0].as_str());
+            let source = plan.source("tasks.csv", row.fields[0].as_str(), row.original.into())?;
+            let owner = people
+                .get(row.fields[2].as_str())
+                .ok_or("tasks.csv: unknown owner")?;
+            let due = Date::parse(
+                row.fields[3].as_str(),
+                format_description!("[year]-[month]-[day]"),
+            )
+            .map_err(|_| "tasks.csv: invalid due date")?
+            .with_hms(0, 0, 0)?
+            .assume_offset(MOSCOW);
+            plan.set(
+                &source,
+                &id,
+                "Assignment",
+                [
+                    ("owner", Value::EntityRef(owner.clone())),
+                    ("due", timestamp(due)?),
+                ],
+            );
+            plan.set(
+                &source,
+                &id,
+                "Task",
+                [
+                    ("title", text(row.fields[1].as_str())),
+                    ("status", text(row.fields[4].as_str())),
+                ],
+            );
+            plan.counts.tasks += 1;
+        }
+        for meeting in meetings {
+            let source = plan.source("calendar.ics", &meeting.uid, meeting.original.into())?;
+            plan.set(
+                &source,
+                &identity("meeting", &meeting.uid),
+                "Meeting",
+                [
+                    ("summary", Value::Text(meeting.summary)),
+                    ("start", timestamp(meeting.start)?),
+                    ("end", timestamp(meeting.end)?),
+                ],
+            );
+            plan.counts.meetings += 1;
+        }
+        let inbox = member(&mut zip, "inbox.csv")?;
+        for row in csv_rows(&inbox, "inbox.csv", &mail::INPUT_FIELDS)? {
+            // Neither the raw row nor unknown fields enter the plan or its digest.
+            let allowed: BTreeMap<_, _> = mail::INPUT_FIELDS
+                .into_iter()
+                .zip(row.fields.iter().map(String::as_str))
+                .collect();
+            let id = allowed["id"];
+            let received = PrimitiveDateTime::parse(
+                allowed["received"],
+                format_description!("[year]-[month]-[day] [hour]:[minute]"),
+            )
+            .map_err(|_| "inbox.csv: invalid received timestamp")?;
+            let source = plan.source("inbox.csv", id, serde_json::to_string_pretty(&allowed)?)?;
+            let mut fields: Bindings = allowed
+                .into_iter()
+                .map(|(k, v)| (k.into(), text(v)))
+                .collect();
+            fields.insert(
+                "received".into(),
+                timestamp(received.assume_offset(MOSCOW))?,
+            );
+            fields.insert("source".into(), Value::Text(source));
+            plan.inbound.push(Value::Record(fields));
+            plan.counts.mail += 1;
+        }
+        Ok(plan)
+    }
+
+    fn source(&mut self, file: &'static str, key: &str, body: String) -> Result<String> {
+        let id = source_id(file, key);
+        if key.trim().is_empty() || self.sources.insert(id.clone(), body).is_some() {
+            return Err(format!("{file}: blank or duplicate record ID").into());
+        }
+        Ok(id)
+    }
+
+    fn set(
+        &mut self,
+        source: &str,
+        id: &EntityId,
+        component: &str,
+        fields: impl IntoIterator<Item = (&'static str, Value)>,
+    ) {
+        self.changes.push((
+            source.into(),
+            TrustedChange::Set {
+                entity: id.clone(),
+                component: component.into(),
+                data: fields
+                    .into_iter()
+                    .map(|(key, value)| (key.into(), value))
+                    .collect(),
+            },
+        ));
+    }
+
+    async fn commit(self, storage: &UserStorage) -> Result<Outcome> {
+        let digest = format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&(
+                &self.sources,
+                &self.changes,
+                &self.inbound
+            ))?)
+        );
+        let memory = storage.open_memory()?;
+        let reader = memory.reader();
+        let started = reader.source(STARTED)?;
+        let complete = reader.source(COMPLETE)?;
+        match (started, complete) {
+            (Some(a), Some(b)) if a == b => {
+                if b != digest {
+                    return Err(
+                        "different demo data was already imported; use another database".into(),
+                    );
+                }
+                return Ok(Outcome {
+                    counts: self.counts,
+                    already_imported: true,
+                });
+            }
+            (None, None) => (),
+            _ => return Err(RECOVERY.into()),
+        }
+        let endpoint = mail::register(&mut storage.open_channels()?)?;
+        memory.put_source(STARTED, &digest)?;
+        for (id, original) in self.sources {
+            memory.put_source(&id, &original).map_err(|_| RECOVERY)?;
+        }
+        for (source, change) in self.changes {
+            memory
+                .apply_trusted(&source, change)
+                .map_err(|_| RECOVERY)?;
+        }
+        for value in self.inbound {
+            endpoint
+                .publish_event(mail::RECEIVED.into(), None, value)
+                .await
+                .map_err(|_| RECOVERY)?;
+        }
+        memory.put_source(COMPLETE, &digest).map_err(|_| RECOVERY)?;
+        Ok(Outcome {
+            counts: self.counts,
+            already_imported: false,
+        })
+    }
+}
+
+fn text(value: &str) -> Value {
+    Value::Text(value.into())
+}
+fn timestamp(at: OffsetDateTime) -> Result<Value> {
+    Ok(Value::Time(at.format(&Rfc3339)?))
+}
+
+fn source_id(file: &str, key: &str) -> String {
+    format!("demo:{file}:{key}")
+}
+fn identity(kind: &str, key: &str) -> EntityId {
+    EntityId(format!("demo:{kind}:{key}"))
+}
+
+fn member(zip: &mut ZipArchive<impl Read + Seek>, name: &'static str) -> Result<String> {
+    let file = zip
+        .by_name(name)
+        .map_err(|_| format!("cannot open ZIP member {name}"))?;
+    let mut body = String::new();
+    if file.size() > MAX_MEMBER
+        || file.take(MAX_MEMBER + 1).read_to_string(&mut body).is_err()
+        || body.len() as u64 > MAX_MEMBER
+    {
+        return Err(format!("cannot read ZIP member {name} as bounded UTF-8").into());
+    }
+    Ok(body)
+}
+
+fn csv_rows<'a>(input: &'a str, file: &'static str, columns: &[&str]) -> Result<Vec<CsvRow<'a>>> {
+    let mut reader = csv::Reader::from_reader(input.as_bytes());
+    let header = reader
+        .headers()
+        .map_err(|_| format!("{file}: invalid header"))?;
+    if header.iter().collect::<BTreeSet<_>>().len() != header.len() {
+        return Err(format!("{file}: duplicate header").into());
+    }
+    let indexes = columns
+        .iter()
+        .map(|key| {
+            header
+                .iter()
+                .position(|col| &col == key)
+                .ok_or_else(|| format!("{file}: missing column {key}"))
+        })
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut rows = Vec::new();
+    let mut record = csv::StringRecord::new();
+    loop {
+        let start = reader.position().byte() as usize;
+        if !reader
+            .read_record(&mut record)
+            .map_err(|_| format!("{file}: invalid CSV record"))?
+        {
+            break;
+        }
+        let mut end = reader.position().byte() as usize;
+        // The CSV reader may stop at CR, leaving LF for the next read.
+        if input.as_bytes().get(end.saturating_sub(1)..end + 1) == Some(b"\r\n") {
+            end += 1;
+        }
+        rows.push(CsvRow {
+            fields: indexes.iter().map(|&i| record[i].to_owned()).collect(),
+            original: input[start..end].trim_start_matches(['\r', '\n']),
+        });
+    }
+    Ok(rows)
+}
+
+struct CsvRow<'a> {
+    fields: Vec<String>,
+    original: &'a str,
+}
+
+mod calendar;
+
+#[cfg(test)]
+mod tests;
