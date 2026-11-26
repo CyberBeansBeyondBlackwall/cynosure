@@ -25,7 +25,7 @@ use cynosure_plugin_channels::{Channels, PluginEndpoint, SqliteJournal, Validato
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use crate::{
-    Result, mail,
+    Result, mail, scheduler,
     triage::{self, Triage},
 };
 
@@ -69,12 +69,23 @@ impl Think for NoModel {
 pub struct UserStorage {
     path: PathBuf,
     clock: Arc<dyn Clock>,
+    scheduler: Option<scheduler::Config>,
 }
 
 impl UserStorage {
     pub fn new(path: impl AsRef<Path>, clock: Arc<dyn Clock>) -> Result<Self> {
         let path = std::path::absolute(path)?;
-        Ok(Self { path, clock })
+        Ok(Self {
+            path,
+            clock,
+            scheduler: None,
+        })
+    }
+
+    /// Install the scheduler for this user without creating any schedules.
+    pub fn with_scheduler(mut self, config: scheduler::Config) -> Self {
+        self.scheduler = Some(config);
+        self
     }
 
     /// Use this for an offline importer to match the serving process's frozen
@@ -219,6 +230,7 @@ pub struct UserHost {
     pub(crate) web: PluginEndpoint,
     pub(crate) journal: Arc<SqliteJournal>,
     triage: Option<Triage>,
+    scheduler: Option<scheduler::Installed>,
     clock: Arc<dyn Clock>,
 }
 
@@ -277,6 +289,11 @@ impl UserHost {
         let triage = enable_triage
             .then(|| Triage::register(&mut channels))
             .transpose()?;
+        let scheduler = storage
+            .scheduler
+            .as_ref()
+            .map(|config| scheduler::Installed::register(config, &storage.path, &mut channels))
+            .transpose()?;
         let journal = Arc::new(SqliteJournal::open(&storage.path)?);
         let (executor, approvals) = Executor::wire(
             journal.clone(),
@@ -285,6 +302,9 @@ impl UserHost {
             channels.registrations().cloned(),
         )?;
         let executor = executor.with_slot_writer(Arc::new(memory.slot_writer()?));
+        if let Some(scheduler) = &scheduler {
+            scheduler.validate(&executor)?;
+        }
         Ok(Arc::new(Self {
             memory,
             executor,
@@ -292,6 +312,7 @@ impl UserHost {
             web,
             journal,
             triage,
+            scheduler,
             clock: storage.clock.clone(),
         }))
     }
@@ -366,6 +387,15 @@ impl UserHost {
         })
     }
 
+    pub(crate) async fn tick_scheduler(&self) -> Result<()> {
+        if let Some(scheduler) = &self.scheduler {
+            scheduler
+                .tick(&self.executor, self.journal.as_ref(), self.clock.now_ms())
+                .await?;
+        }
+        Ok(())
+    }
+
     /// Drive checkpoints (including recovered runs) and the ordinary web
     /// endpoint. Run once per served user, owned by the serving process.
     pub async fn drive(&self) {
@@ -373,6 +403,9 @@ impl UserHost {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tick.tick().await;
+            if let Err(err) = self.tick_scheduler().await {
+                eprintln!("scheduler: {err}");
+            }
             if self.triage.is_some() && self.next_mail().await.is_err() {
                 eprintln!("could not start the next inbound mail run");
             }

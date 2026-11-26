@@ -11,6 +11,8 @@ use cynosure_contract::{
     types::{Bindings, Ports, Type, Value},
 };
 
+use crate::sqlite;
+
 /// Semantic validation supplied by the host using the base-types implementation.
 /// Binding validation must reject missing, extra, and incompatible ports.
 pub trait Validator: Send + Sync {
@@ -220,9 +222,36 @@ impl PluginEndpoint {
         self.reader.acknowledge(expected, through).await
     }
 
+    /// Acknowledge a command inside a trusted host SQLite transaction on the
+    /// same database as this endpoint. The caller owns commit and rollback.
+    pub fn acknowledge_in(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        expected: u64,
+        through: u64,
+    ) -> ResultOf<bool> {
+        let advance = self.reader.advance(expected, through);
+        sqlite::validate_advance(&advance).map_err(|e| ChannelError::Journal(e.into()))?;
+        sqlite::advance_cursor(tx, &advance).map_err(|e| ChannelError::Journal(e.into()))
+    }
+
     /// Echo the journal command's invocation and validate against its outputs.
     /// Returns the assigned inbound sequence after durable publication.
     pub async fn reply(&self, command: &ReceivedCommand, outcome: NodeOutcome) -> ResultOf<u64> {
+        self.append(self.reply_payload(command, outcome)?).await
+    }
+
+    /// Like `reply`, but append on the same SQLite transaction as plugin state.
+    pub fn reply_in(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        command: &ReceivedCommand,
+        outcome: NodeOutcome,
+    ) -> ResultOf<u64> {
+        self.append_in(tx, self.reply_payload(command, outcome)?)
+    }
+
+    fn reply_payload(&self, command: &ReceivedCommand, outcome: NodeOutcome) -> ResultOf<Payload> {
         if !Arc::ptr_eq(&self.registration, &command.registration) {
             return Err(ChannelError::ForeignCommand);
         }
@@ -230,11 +259,10 @@ impl PluginEndpoint {
             let schema = find_node(&self.registration, &command.node)?;
             check_bindings(&*self.validator, &schema.outputs, outputs)?;
         }
-        self.append(Payload::Result {
+        Ok(Payload::Result {
             invocation: command.invocation.clone(),
             outcome,
         })
-        .await
     }
 
     pub async fn publish_event(
@@ -247,12 +275,38 @@ impl PluginEndpoint {
         self.append(Payload::Event { event, run, value }).await
     }
 
-    async fn append(&self, payload: Payload) -> ResultOf<u64> {
-        let stream = StreamKey {
+    /// Like `publish_event`, but append on the same SQLite transaction as
+    /// plugin state. The caller must use the database of this endpoint.
+    pub fn publish_event_in(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        event: EventName,
+        run: Option<RunId>,
+        value: Value,
+    ) -> ResultOf<u64> {
+        check_event(&self.registration, &*self.validator, &event, &value)?;
+        self.append_in(tx, Payload::Event { event, run, value })
+    }
+
+    fn inbound_stream(&self) -> StreamKey {
+        StreamKey {
             plugin: self.registration.plugin.clone(),
             direction: Direction::Inbound,
-        };
-        Ok(self.reader.journal.append(stream, payload).await?.sequence)
+        }
+    }
+
+    fn append_in(&self, tx: &rusqlite::Transaction<'_>, payload: Payload) -> ResultOf<u64> {
+        sqlite::insert_message(tx, &self.inbound_stream(), &payload)
+            .map_err(|e| ChannelError::Journal(e.into()))
+    }
+
+    async fn append(&self, payload: Payload) -> ResultOf<u64> {
+        Ok(self
+            .reader
+            .journal
+            .append(self.inbound_stream(), payload)
+            .await?
+            .sequence)
     }
 }
 

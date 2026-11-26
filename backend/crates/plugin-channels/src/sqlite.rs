@@ -182,7 +182,11 @@ fn next_number(current: i64) -> Result<i64> {
     current.checked_add(1).ok_or(JournalError::Exhausted)
 }
 
-fn insert_message(tx: &Transaction<'_>, stream: &StreamKey, payload: &Payload) -> Result<u64> {
+pub(crate) fn insert_message(
+    tx: &Transaction<'_>,
+    stream: &StreamKey,
+    payload: &Payload,
+) -> Result<u64> {
     let dir = direction(stream);
     let latest = tx.query_row(
         "SELECT COALESCE(MAX(sequence), 0) FROM messages WHERE plugin = ?1 AND direction = ?2",
@@ -213,14 +217,14 @@ fn read_cursor(db: &Connection, key: &CursorKey) -> Result<u64> {
         .unwrap_or(0) as u64)
 }
 
-fn validate_advance(advance: &CursorAdvance) -> Result<()> {
+pub(crate) fn validate_advance(advance: &CursorAdvance) -> Result<()> {
     if advance.through <= advance.expected {
         return Err(JournalError::Invalid("cursor must move forward"));
     }
     Ok(())
 }
 
-fn advance_cursor(tx: &Transaction<'_>, advance: &CursorAdvance) -> Result<bool> {
+pub(crate) fn advance_cursor(tx: &Transaction<'_>, advance: &CursorAdvance) -> Result<bool> {
     let key = &advance.key;
     if read_cursor(tx, key)? != advance.expected {
         return Ok(false);
