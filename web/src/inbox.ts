@@ -1,9 +1,15 @@
 import { h } from "snabbdom";
-import type { Approval, Choice, Decision, Question } from "../generated/api";
+import type {
+  Approval,
+  Ask,
+  AskDecision,
+  Choice,
+  Decision,
+  Question,
+} from "../generated/api";
 import { type Model, value } from "./model";
 import {
   alert,
-  bindings,
   button,
   linkEntity,
   muted,
@@ -36,20 +42,74 @@ function approval(item: Approval, send: Send, busy: boolean) {
     "article.card",
     { key: JSON.stringify([item.run, item.invocation]) },
     [
-      h(
-        "h3",
-        item.plugin === "web" && item.node === "notify"
-          ? "Отправить уведомление"
-          : `${item.plugin} / ${item.node}`,
-      ),
-      bindings(item.inputs),
-      muted(`Запуск: ${item.run} · Вызов: ${item.invocation}`),
+      h("h3", item.title),
+      muted(item.reason),
+      ...(item.recipient ? [h("p", `Кому: ${item.recipient}`)] : []),
+      ...(item.subject ? [h("p", `Тема: ${item.subject}`)] : []),
+      h("p.message-text", item.text),
       h("div.actions", [
         button("Одобрить", () => decide("approved"), busy, true),
         button("Отклонить", () => decide("denied"), busy),
       ]),
     ],
   );
+}
+function ask(item: Ask, send: Send, busy: boolean) {
+  const decide = (decision: AskDecision) =>
+    send({
+      type: "decide",
+      decision: { kind: "ask", token: item.token, decision },
+    });
+  return h("article.card.message-draft", { key: `ask:${item.token}` }, [
+    h("h3", "Черновик сообщения"),
+    h("p.recipient", `Кому: ${item.draft.recipient}`),
+    h("p.message-text", item.draft.text),
+    h("div.actions", [
+      button("Одобрить", () => decide({ action: "approve" }), busy, true),
+      button("Отклонить", () => decide({ action: "reject" }), busy),
+    ]),
+    h(
+      "form",
+      {
+        on: {
+          submit: (e: Event) => {
+            e.preventDefault();
+            if (busy) return;
+            const form = e.currentTarget as HTMLFormElement;
+            const comment = form.elements.namedItem(
+              "comment",
+            ) as HTMLTextAreaElement;
+            const text = comment.value.trim();
+            comment.setCustomValidity(text ? "" : "Введите комментарий.");
+            if (comment.reportValidity()) decide({ action: "comment", text });
+          },
+        },
+      },
+      [
+        h("label", [
+          "Комментарий",
+          h("textarea", {
+            attrs: {
+              name: "comment",
+              rows: 2,
+              required: true,
+              maxlength: 4096,
+              disabled: busy,
+            },
+            on: {
+              input: (e: Event) =>
+                (e.target as HTMLTextAreaElement).setCustomValidity(""),
+            },
+          }),
+        ]),
+        h(
+          "button",
+          { attrs: { type: "submit", disabled: busy } },
+          "Вернуть с комментарием",
+        ),
+      ],
+    ),
+  ]);
 }
 function question(item: Question, m: Model, send: Send) {
   const frozen = Boolean(m.decision);
@@ -215,8 +275,9 @@ export function inboxView(m: Model, send: Send) {
       ? [
           h("section", [
             h("h2", "Запросы на подтверждение"),
+            ...inbox.asks.map((item) => ask(item, send, busy)),
             ...inbox.approvals.map((a) => approval(a, send, busy)),
-            ...(!inbox.approvals.length
+            ...(!inbox.approvals.length && !inbox.asks.length
               ? [muted("Нет запросов на подтверждение.")]
               : []),
           ]),

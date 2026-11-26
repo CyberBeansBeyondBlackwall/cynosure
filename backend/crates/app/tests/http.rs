@@ -389,3 +389,114 @@ async fn structure_decisions_and_memory_use_only_the_selected_database() {
         .unwrap();
     assert_eq!(text.text, "Unique evidence phrase");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ask_replies_survive_restart_and_resolve_only_the_exact_widget() {
+    use cynosure_app::web_ask;
+    let dir = scratch();
+    let storage = storage(&dir, "ask.sqlite");
+    let assets = dir.path().join("assets");
+    let host = open(&storage);
+    let server = Server::start(host.clone(), assets.clone()).await;
+    let ids = [RunId("first".into()), RunId("second".into())];
+    for id in &ids {
+        host.start(
+            id.clone(),
+            Flow {
+                entry: "ask".into(),
+                trigger: Trigger::Manual,
+                nodes: [(
+                    "ask".into(),
+                    Node::Plugin {
+                        node: web_ask::registration().key,
+                        add_approval: false,
+                        overrides: vec![],
+                    },
+                )]
+                .into(),
+                control_edges: Default::default(),
+                data_edges: vec![],
+            },
+            Start::Manual(
+                [(
+                    "draft".into(),
+                    web_ask::draft_value(api::MessageDraft {
+                        recipient: "Synthetic recipient".into(),
+                        text: id.0.clone(),
+                    }),
+                )]
+                .into(),
+            ),
+        )
+        .await
+        .unwrap();
+    }
+    let cards = server
+        .events(None)
+        .await
+        .until::<api::Inbox>("inbox", |i| i.asks.len() == 2)
+        .await;
+    assert!(cards.approvals.is_empty());
+    let card = |id: &RunId| {
+        cards
+            .asks
+            .iter()
+            .find(|card| card.draft.text == id.0)
+            .unwrap()
+    };
+    drop(server);
+    drop(host);
+    let host = open(&storage);
+    let server = Server::start(host.clone(), assets).await;
+    let mut events = server.events(None).await;
+    assert_eq!(events.until::<api::Inbox>("inbox", |_| true).await, cards);
+    let request =
+        |id: &RunId, decision| json!({"kind":"ask","token":card(id).token,"decision":decision});
+    let answer = request(&ids[1], json!({"action":"comment","text":"Please revise"}));
+    let (a, b) = tokio::join!(
+        server.post("/api/decisions", &answer),
+        server.post("/api/decisions", &answer)
+    );
+    let statuses = [a.status(), b.status()];
+    assert!(statuses.contains(&StatusCode::NO_CONTENT));
+    assert!(statuses.contains(&StatusCode::CONFLICT));
+    let snapshot = events
+        .until::<api::Inbox>("inbox", |i| i.asks.len() == 1)
+        .await;
+    assert_eq!(&snapshot.asks[0], card(&ids[0]));
+    assert!(matches!(
+        host.status(&ids[0]).await.unwrap(),
+        Status::AwaitingReply { .. }
+    ));
+    let answer = request(&ids[0], json!({"action":"reject"}));
+    assert_eq!(
+        server.post("/api/decisions", &answer).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    for (id, variant, payload) in [
+        (&ids[0], "reject", None),
+        (
+            &ids[1],
+            "comment",
+            Some(Box::new(Value::Text("Please revise".into()))),
+        ),
+    ] {
+        let outputs = timeout(Duration::from_secs(5), async {
+            loop {
+                if let Status::Completed { outputs } = host.status(id).await.unwrap() {
+                    break outputs;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            outputs["decision"],
+            Value::Sum {
+                variant: variant.into(),
+                payload
+            }
+        );
+    }
+}

@@ -7,6 +7,7 @@ pub mod mail;
 pub mod scheduler;
 pub mod triage;
 mod web;
+pub mod web_ask;
 
 pub use host::{DemoClock, NoModel, UserHost, UserStorage};
 pub use web::{MockUser, router};

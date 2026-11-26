@@ -2,7 +2,10 @@ use axum::{
     Json,
     extract::{Query, rejection::QueryRejection},
 };
-use cynosure_contract::types::EntityId;
+use std::collections::{BTreeMap, BTreeSet};
+
+use cynosure_contract::types::{EntityId, Value};
+use cynosure_memory_store::{MemoryReader, SlotEventKind};
 use serde::Deserialize;
 
 use super::{SelectedUser, WebError, WebResult, blocking, event_after, page, page_limit};
@@ -70,6 +73,10 @@ pub(super) async fn entity(
             .slot_history(&id, after, limit + 1)
             .map_err(WebError::internal)?;
         let (rows, next_history_after) = page(rows, limit, |row| row.id.to_string());
+        let mut tags = BTreeSet::new();
+        for c in entity.slots.values() {
+            tag_marks(&c.slot, &mut tags);
+        }
         let slots = entity
             .slots
             .into_iter()
@@ -92,10 +99,42 @@ pub(super) async fn entity(
                 let (run, invocation) = row
                     .invocation
                     .map_or((None, None), |i| (Some(i.run.0), Some(i.invocation.0)));
+                match &row.kind {
+                    SlotEventKind::AddTag { tag, .. } => {
+                        tags.insert(tag.clone());
+                    }
+                    SlotEventKind::MergeTag { from, into } => {
+                        tags.extend([from.clone(), into.clone()]);
+                    }
+                    _ => (),
+                }
+                let deltas = row
+                    .changes
+                    .into_iter()
+                    .map(|delta| {
+                        let mut project =
+                            |version: Option<cynosure_memory_store::SlotVersion>| -> WebResult<_> {
+                                version
+                                    .map(|v| {
+                                        tag_marks(&v.slot, &mut tags);
+                                        serde_json::to_value(v.slot.value)
+                                            .map_err(WebError::internal)
+                                    })
+                                    .transpose()
+                            };
+                        Ok(api::HistoryDelta {
+                            entity: delta.entity.0,
+                            name: delta.name.into(),
+                            before: project(delta.before)?,
+                            after: project(delta.after)?,
+                        })
+                    })
+                    .collect::<WebResult<_>>()?;
                 Ok(api::HistoryEvent {
                     id: row.id.to_string(),
                     source: row.source,
                     at: row.at,
+                    deltas,
                     run,
                     invocation,
                     change: serde_json::to_value(row.kind).map_err(WebError::internal)?,
@@ -104,12 +143,48 @@ pub(super) async fn entity(
             .collect::<WebResult<_>>()?;
         Ok(Json(api::EntityDetail {
             id: entity.id.0,
+            time_zone: user.time_zone,
+            tag_labels: tag_labels(&reader, tags)?,
             slots,
             history,
             next_history_after,
         }))
     })
     .await
+}
+
+fn tag_marks(slot: &cynosure_contract::slot::Slot, tags: &mut BTreeSet<EntityId>) {
+    if slot.type_id.0 == "memory.TagMarks"
+        && let Value::Record(fields) = &slot.value
+        && let Some(Value::List(items)) = fields.get("tags")
+    {
+        tags.extend(items.iter().filter_map(|item| match item {
+            Value::EntityRef(id) => Some(id.clone()),
+            _ => None,
+        }));
+    }
+}
+
+fn tag_labels(
+    reader: &MemoryReader,
+    tags: BTreeSet<EntityId>,
+) -> WebResult<BTreeMap<String, String>> {
+    let mut labels = BTreeMap::new();
+    for id in tags {
+        let Some(entity) = reader.slot_entity(&id).map_err(WebError::internal)? else {
+            continue;
+        };
+        for slot in entity.slots.values() {
+            if slot.slot.type_id.0 == "memory.Tag"
+                && let Value::Record(fields) = &slot.slot.value
+                && let Some(Value::Text(label)) = fields.get("label")
+            {
+                labels.insert(id.0, label.clone());
+                break;
+            }
+        }
+    }
+    Ok(labels)
 }
 
 #[derive(Deserialize)]

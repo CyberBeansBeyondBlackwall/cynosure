@@ -282,17 +282,13 @@ async fn inbox_approval_survives_restart_and_only_exact_action_is_recorded() {
         .iter()
         .find(|r| r.run == forward_run.0)
         .unwrap();
-    assert_eq!(reply.node, "reply");
+    assert_eq!(reply.title, "Ответить на письмо");
+    assert!(!reply.reason.is_empty());
     assert_eq!(reply.invocation, frozen.invocation.invocation.0);
-    assert_eq!(reply.inputs["to"]["data"], "tester@example.invalid");
-    assert_eq!(reply.inputs["message"]["data"], "Synthetic proposal");
-    assert_eq!(forward.inputs["to"]["data"], "other@example.invalid");
-    assert!(
-        forward.inputs["message"]["data"]
-            .as_str()
-            .unwrap()
-            .ends_with("Send this to our director")
-    );
+    assert_eq!(reply.recipient.as_deref(), Some("tester@example.invalid"));
+    assert_eq!(reply.text, "Synthetic proposal");
+    assert_eq!(forward.recipient.as_deref(), Some("other@example.invalid"));
+    assert!(forward.text.ends_with("Send this to our director"));
     let decide = |r: &api::Approval, verdict: &str| {
         http.post(format!("{server}/api/decisions")).json(
             &json!({"kind":"approval", "run":r.run, "invocation":r.invocation, "verdict":verdict}),

@@ -23,11 +23,34 @@ use crate::{UserHost, api};
 pub struct MockUser {
     id: String,
     host: Arc<UserHost>,
+    time_zone: String,
 }
 
 impl MockUser {
     pub fn new(id: String, host: Arc<UserHost>) -> Self {
-        Self { id, host }
+        Self {
+            id,
+            host,
+            time_zone: "UTC".into(),
+        }
+    }
+
+    /// User provisioning, never a parameter on the memory endpoint.
+    pub fn with_time_zone(mut self, name: String) -> crate::Result<Self> {
+        let valid = name.split('/').all(|part| {
+            !part.is_empty()
+                && part != "."
+                && part != ".."
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_+-.".contains(&b))
+        }) && std::fs::read(std::path::Path::new("/usr/share/zoneinfo").join(&name))
+            .is_ok_and(|data| data.starts_with(b"TZif"));
+        if !valid {
+            return Err("expected an installed IANA time zone".into());
+        }
+        self.time_zone = name;
+        Ok(self)
     }
 }
 
@@ -167,15 +190,6 @@ fn page<T>(
     } else {
         (rows, None)
     }
-}
-
-fn json_bindings(
-    values: cynosure_contract::types::Bindings,
-) -> WebResult<std::collections::BTreeMap<String, serde_json::Value>> {
-    values
-        .into_iter()
-        .map(|(k, v)| Ok((k, serde_json::to_value(v).map_err(WebError::internal)?)))
-        .collect()
 }
 
 impl std::fmt::Display for WebError {

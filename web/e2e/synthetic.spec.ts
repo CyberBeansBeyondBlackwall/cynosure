@@ -83,7 +83,7 @@ test("Inbox updates a second tab over SSE; stale choice refreshes; approval pers
       .getByRole("article")
       .getByText("night-shift@example.invalid", { exact: true }),
   ).toBeVisible();
-  await saved.getByText("Данные изменения", { exact: true }).click();
+  await expect(saved.getByText("→", { exact: true })).toBeVisible();
   await expect(
     saved.getByText("night-shift@example.invalid", { exact: true }),
   ).toBeVisible();

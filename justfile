@@ -58,3 +58,7 @@ test-web-browser url: setup-web
 # Explicit human opt-in; requires prior ChatGPT login and approved data use.
 eval-email-triage opt_in archive:
     cargo run --manifest-path backend/Cargo.toml --quiet --locked -p cynosure-app -- eval-email-triage {{quote(opt_in)}} {{quote(archive)}}
+
+# Explicit local-only draft-review demo; no model or sending capability.
+serve-web-ask-demo opt_in db entity zone port case: build-web
+    cargo run --manifest-path backend/Cargo.toml --locked -p cynosure-app --example web_ask_demo -- {{quote(opt_in)}} {{quote(db)}} {{quote(entity)}} {{quote(zone)}} {{quote(port)}} {{quote(case)}}

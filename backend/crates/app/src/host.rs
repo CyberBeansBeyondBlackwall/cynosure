@@ -274,13 +274,16 @@ impl UserHost {
         let web = channels.register(
             PluginRegistration {
                 plugin: "web".into(),
-                nodes: vec![NodeRegistration {
-                    key: notification_node(),
-                    inputs: [("message".into(), Type::Text)].into(),
-                    outputs: BTreeMap::new(),
-                    slot_requirements: vec![],
-                    approval: CapabilityApproval::NotRequired,
-                }],
+                nodes: vec![
+                    NodeRegistration {
+                        key: notification_node(),
+                        inputs: [("message".into(), Type::Text)].into(),
+                        outputs: BTreeMap::new(),
+                        slot_requirements: vec![],
+                        approval: CapabilityApproval::NotRequired,
+                    },
+                    crate::web_ask::registration(),
+                ],
                 events: BTreeMap::new(),
             },
             "web/dispatch",
@@ -437,16 +440,20 @@ impl UserHost {
     async fn dispatch_web(&self) -> Result<()> {
         let mut cursor = self.web.cursor().await?;
         for command in self.web.read_after(cursor, 128).await? {
-            // The committed command is itself the browser notification.
-            // No external side effect to repeat if a reply is replayed.
-            self.web
-                .reply(
-                    &command,
-                    NodeOutcome::Succeeded {
-                        outputs: Bindings::new(),
-                    },
-                )
-                .await?;
+            // Interactive commands have an independent consumer: a decision
+            // replies to the exact command even after this reader advances.
+            if command.node() == "notify" {
+                // The committed command is itself the browser notification.
+                // No external side effect to repeat if a reply is replayed.
+                self.web
+                    .reply(
+                        &command,
+                        NodeOutcome::Succeeded {
+                            outputs: Bindings::new(),
+                        },
+                    )
+                    .await?;
+            }
             if !self.web.acknowledge(cursor, command.sequence()).await? {
                 break;
             }

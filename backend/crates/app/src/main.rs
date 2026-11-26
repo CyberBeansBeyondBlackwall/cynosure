@@ -181,7 +181,11 @@ async fn main() -> Result<()> {
         async move { host.drive().await }
     });
     println!("http://{}", listener.local_addr()?);
-    let result = axum::serve(listener, router(MockUser::new(user, host), assets)).await;
+    let mut user = MockUser::new(user, host);
+    if let Ok(zone) = std::env::var("CYNOSURE_USER_TIME_ZONE") {
+        user = user.with_time_zone(zone)?;
+    }
+    let result = axum::serve(listener, router(user, assets)).await;
     worker.abort();
     result?;
     Ok(())

@@ -8,6 +8,7 @@ use ts_rs::TS;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 pub struct Inbox {
     pub approvals: Vec<Approval>,
+    pub asks: Vec<Ask>,
     pub questions: Vec<Question>,
     pub next_question_after: Option<String>,
 }
@@ -16,10 +17,31 @@ pub struct Inbox {
 pub struct Approval {
     pub run: String,
     pub invocation: String,
-    pub plugin: String,
-    pub node: String,
-    /// Frozen port bindings as shared tagged JSON values.
-    pub inputs: BTreeMap<String, Json>,
+    pub title: String,
+    pub reason: String,
+    pub recipient: Option<String>,
+    pub subject: Option<String>,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+pub struct MessageDraft {
+    pub recipient: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+pub struct Ask {
+    pub token: String,
+    pub draft: MessageDraft,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AskDecision {
+    Approve,
+    Reject,
+    Comment { text: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
@@ -63,6 +85,10 @@ pub enum Decision {
         invocation: String,
         verdict: Verdict,
     },
+    Ask {
+        token: String,
+        decision: AskDecision,
+    },
     Structure {
         event: String,
         key: String,
@@ -103,6 +129,8 @@ pub struct EntityPage {
 pub struct EntityDetail {
     pub id: String,
     pub slots: BTreeMap<String, SlotEntry>,
+    pub time_zone: String,
+    pub tag_labels: BTreeMap<String, String>,
     pub history: Vec<HistoryEvent>,
     pub next_history_after: Option<String>,
 }
@@ -123,8 +151,17 @@ pub struct HistoryEvent {
     pub at: String,
     /// Memory-store operation (tagged by operation), with original values.
     pub change: Json,
+    pub deltas: Vec<HistoryDelta>,
     pub run: Option<String>,
     pub invocation: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, TS)]
+pub struct HistoryDelta {
+    pub entity: String,
+    pub name: String,
+    pub before: Option<Json>,
+    pub after: Option<Json>,
 }
 
 #[derive(Debug, Serialize, Deserialize, TS)]
@@ -168,6 +205,9 @@ pub fn typescript() -> String {
     emit!(
         Inbox,
         Approval,
+        MessageDraft,
+        Ask,
+        AskDecision,
         Question,
         QuestionKind,
         Choice,
@@ -180,6 +220,7 @@ pub fn typescript() -> String {
         EntityDetail,
         SlotEntry,
         HistoryEvent,
+        HistoryDelta,
         Source,
         Tag,
         TagPage,

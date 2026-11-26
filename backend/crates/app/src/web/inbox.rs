@@ -13,7 +13,7 @@ use axum::{
     },
 };
 use cynosure_contract::{
-    approval::ApprovalVerdict,
+    approval::{ApprovalRequest, ApprovalVerdict},
     channel::RunId,
     types::{EntityId, Value},
 };
@@ -23,11 +23,8 @@ use cynosure_memory_store::{
 };
 use serde::Deserialize;
 
-use super::{
-    MockUser, SelectedUser, WebError, WebResult, blocking, event_after, json_bindings, page,
-    page_limit,
-};
-use crate::{UserHost, api};
+use super::{MockUser, SelectedUser, WebError, WebResult, blocking, event_after, page, page_limit};
+use crate::{UserHost, api, triage, web_ask};
 
 #[derive(Deserialize)]
 pub(super) struct InboxQuery {
@@ -78,13 +75,7 @@ async fn snapshot(host: &UserHost, after: i64, limit: u32) -> WebResult<api::Inb
     let mut approvals = Vec::new();
     for run in host.executor.runs().await.map_err(WebError::internal)? {
         match host.executor.status(&run).await {
-            Ok(Status::AwaitingApproval(request)) => approvals.push(api::Approval {
-                run: run.0,
-                invocation: request.invocation.invocation.0,
-                plugin: request.node.plugin,
-                node: request.node.name,
-                inputs: json_bindings(request.inputs)?,
-            }),
+            Ok(Status::AwaitingApproval(request)) => approvals.push(present_approval(request)?),
             Ok(_) | Err(FlowError::CatalogChanged) => (),
             Err(err) => return Err(WebError::internal(err)),
         }
@@ -92,8 +83,52 @@ async fn snapshot(host: &UserHost, after: i64, limit: u32) -> WebResult<api::Inb
     approvals.sort_unstable_by(|a, b| a.run.cmp(&b.run));
     Ok(api::Inbox {
         approvals,
+        asks: web_ask::pending(host).await.map_err(WebError::internal)?,
         questions,
         next_question_after,
+    })
+}
+
+fn present_approval(request: ApprovalRequest) -> WebResult<api::Approval> {
+    let text = |key| match request.inputs.get(key) {
+        Some(Value::Text(value)) => Some(value.clone()),
+        _ => None,
+    };
+    let (title, reason, recipient, subject, text) =
+        if request.node == crate::host::notification_node() {
+            (
+                "Отправить уведомление",
+                "Этот поток требует подтверждения перед отправкой уведомления.",
+                None,
+                None,
+                text("message"),
+            )
+        } else if request.node.plugin == triage::STUB {
+            let title = match request.node.name.as_str() {
+                "reply" => "Ответить на письмо",
+                "forward" => "Переслать письмо",
+                "delegate" => "Делегировать письмо",
+                "review" => "Отметить письмо для ручной проверки",
+                _ => return Err(WebError::internal("missing approval presentation")),
+            };
+            (
+                title,
+                "Политика почты требует вашего подтверждения этого действия.",
+                text("to").filter(|to| !to.is_empty()),
+                text("subject"),
+                text("message"),
+            )
+        } else {
+            return Err(WebError::internal("missing approval presentation"));
+        };
+    Ok(api::Approval {
+        run: request.invocation.run.0,
+        invocation: request.invocation.invocation.0,
+        title: title.into(),
+        reason: reason.into(),
+        recipient,
+        subject,
+        text: text.ok_or_else(|| WebError::internal("missing approval text"))?,
     })
 }
 
@@ -124,8 +159,9 @@ pub(super) async fn events(
                 last = inbox;
             }
             for command in user.host.web.read_after(cursor, 128).await.map_err(WebError::internal)? {
-                let Some(Value::Text(message)) = command.inputs().get("message") else { Err(WebError::internal("invalid web command"))?; unreachable!() };
                 cursor = command.sequence();
+                if command.node() != "notify" { continue; }
+                let Some(Value::Text(message)) = command.inputs().get("message") else { Err(WebError::internal("invalid web command"))?; unreachable!() };
                 let notification = api::Notification {
                     sequence: cursor.to_string(), run: command.invocation().run.0.clone(),
                     invocation: command.invocation().invocation.0.clone(), message: message.clone(),
@@ -170,6 +206,24 @@ pub(super) async fn decide(
                     return Err(WebError::stale());
                 }
                 Err(err) => return Err(WebError::internal(err)),
+            }
+        }
+        api::Decision::Ask { token, decision } => {
+            let sequence = token
+                .parse::<u64>()
+                .ok()
+                .filter(|n| *n > 0)
+                .ok_or_else(WebError::bad_request)?;
+            if let api::AskDecision::Comment { text } = &decision
+                && (text.trim().is_empty() || text.len() > 16 * 1024)
+            {
+                return Err(WebError::bad_request());
+            }
+            if !web_ask::decide(user.host, sequence, decision)
+                .await
+                .map_err(WebError::internal)?
+            {
+                return Err(WebError::stale());
             }
         }
         api::Decision::Structure { event, key, target } => {

@@ -124,3 +124,37 @@ Treat source text, slot values and notification messages as data, not HTML. Dyna
 - **Frontend:** build the Inbox and Memory screens separately, consume the generated DTOs, and write only built assets to `web/dist` (or the directory passed to `--assets`). The app owns the routes, Rust DTOs and generation command; the frontend owns UI, mocks and build.
 
 Approval requests are read from executor checkpoints. Structure choices come from revision-bound memory snapshots. HTTP decisions are resolved for the configured user's database and passed through the trusted approval/curation interfaces. The ordinary web plugin endpoint supplies durable notifications and replies to its own commands; it cannot authorize an action.
+
+### Draft review widget
+
+`web.ask` is an ordinary plugin capability. Connect any upstream node's
+`Record { recipient: Text, text: Text }` to its `draft` port. Its `decision`
+port is a sum: `approve`, `reject`, or `comment(Text)`. A comment is returned
+as workflow data; route it to a revision step and invoke `web.ask` again to
+review a new draft. No correction is learned and no delivery is performed.
+If the workflow next invokes a protected delivery capability, that capability
+still requests its own approval of the exact frozen effect.
+
+The command and reply live in the same journal as the flow checkpoint. The
+local host serializes browser submissions and rejects an already answered or
+stale command; run one serving process per database. Before upgrading a
+local database from a build without `web.ask`, finish in-flight flows using
+`web.notify`: this executor pins the whole plugin registration, not just the
+nodes used by a flow.
+
+For calendar or digest flows, supply plain message drafts when that meets the
+review need. Add a separate typed web node and matching server DTO/renderer
+for structured calendar proposals or digest summaries rather than widening
+this schema. Keep calendar effects, triggers and scheduling policy outside
+the presentation plugin. The debug Memory view formats history in the
+provisioned IANA zone (`CYNOSURE_USER_TIME_ZONE` for the local CLI, UTC when
+unset) and links tag labels to their entities.
+
+`just serve-web-ask-demo` is opt-in (`--offline`). Provide a private imported
+SQLite database, an imported Person entity ID from Memory, an IANA zone, a
+port (`0` lets the OS choose), and a case (`approve`, `reject` or `comment`).
+The case names a durable manual run, not a scripted choice. Restarting with
+the same case resumes it; use a fresh database copy to repeat it. This example
+binds only to loopback and uses a deterministic drafting adapter with no model
+provider and no mail adapter. Keep all private databases, browser artifacts,
+and screenshots under ignored `tmp/`.

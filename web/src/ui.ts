@@ -47,19 +47,22 @@ export const object = (
 > | null =>
   data && typeof data === "object" && !Array.isArray(data) ? data : null;
 
-export function field(data: Json): VNode | string {
+export function field(
+  data: Json,
+  tags: Partial<Record<string, string>> = {},
+): VNode | string {
   if (Array.isArray(data))
     return h(
       "ul.values",
-      data.map((item) => h("li", [field(item)])),
+      data.map((item) => h("li", [field(item, tags)])),
     );
   const obj = object(data);
   if (obj) {
     if (obj.kind === "entity_ref" && typeof obj.data === "string")
-      return linkEntity(obj.data);
+      return linkEntity(obj.data, tags[obj.data] ?? obj.data);
     if (typeof obj.kind === "string" && Object.hasOwn(obj, "data"))
-      return field(obj.data);
-    return bindings(obj);
+      return field(obj.data, tags);
+    return bindings(obj, tags);
   }
   return typeof data === "boolean"
     ? data
@@ -70,11 +73,14 @@ export function field(data: Json): VNode | string {
       : String(data);
 }
 
-export function bindings(data: Record<string, Json>): VNode {
+export function bindings(
+  data: Record<string, Json>,
+  tags: Partial<Record<string, string>> = {},
+): VNode {
   return h(
     "dl.fields",
     Object.entries(data).map(([name, v]) =>
-      h("div", { key: name }, [h("dt", name), h("dd", [field(v)])]),
+      h("div", { key: name }, [h("dt", name), h("dd", [field(v, tags)])]),
     ),
   );
 }
@@ -107,11 +113,16 @@ export function source(
       : []),
   ]);
 }
-export function moment(at: string): VNode {
-  // Keep the source's offset rather than silently changing its wall-clock time.
+export function moment(at: string, timeZone: string): VNode {
+  const instant = new Date(at);
+  const label = new Intl.DateTimeFormat("ru", {
+    timeZone,
+    dateStyle: "medium",
+    timeStyle: "medium",
+  }).format(instant);
   return h(
     "time",
-    { attrs: { datetime: at } },
-    at.replace("T", " ").replace("Z", " UTC"),
+    { attrs: { datetime: at, title: timeZone } },
+    `${label} · ${timeZone}`,
   );
 }

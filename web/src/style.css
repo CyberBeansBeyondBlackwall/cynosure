@@ -106,6 +106,7 @@ main section {
 }
 button,
 input,
+textarea,
 select {
   font: inherit;
   color: inherit;
@@ -156,6 +157,7 @@ details label {
   margin-block: 0.45rem;
 }
 input,
+textarea,
 select {
   width: 100%;
   min-width: 0;
@@ -215,4 +217,18 @@ dd {
   background: var(--tint);
   border-radius: 0.35rem;
   padding: 0.25rem 0.55rem;
+}
+
+.message-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.message-draft form button {
+  margin-top: 0.55rem;
+}
+.delta-values {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 0.65rem;
+  overflow-wrap: anywhere;
 }

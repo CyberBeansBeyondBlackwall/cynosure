@@ -1,5 +1,5 @@
 import { h } from "snabbdom";
-import type { EntityDetail, HistoryEvent, Tag } from "../generated/api";
+import type { EntityDetail, HistoryEvent } from "../generated/api";
 import { type Model, value } from "./model";
 import {
   bindings,
@@ -14,7 +14,7 @@ import {
   source,
 } from "./ui";
 
-function tagMarks(detail: EntityDetail, tags: Tag[]) {
+function tagMarks(detail: EntityDetail) {
   const marks = object(detail.slots["memory.TagMarks"]?.value);
   const mark =
     marks?.kind === "record" ? object(object(marks.data)?.tags) : null;
@@ -24,19 +24,23 @@ function tagMarks(detail: EntityDetail, tags: Tag[]) {
     if (ref?.kind !== "entity_ref" || typeof ref.data !== "string") return [];
     const id = ref.data;
     return [
-      h("li", { key: id }, [
-        linkEntity(id, tags.find((t) => t.id === id)?.label ?? id),
-      ]),
+      h("li", { key: id }, [linkEntity(id, detail.tag_labels[id] ?? id)]),
     ];
   });
 }
 
-function history(item: HistoryEvent, m: Model, send: Send) {
+function history(
+  item: HistoryEvent,
+  detail: EntityDetail,
+  m: Model,
+  send: Send,
+) {
   const change = object(item.change);
   const operation =
     typeof change?.operation === "string" ? change.operation : "";
   const label =
     new Map([
+      ["create", "Создана сущность"],
       ["set", "Записан компонент"],
       ["remove", "Удалён компонент"],
       ["merge", "Объединены сущности"],
@@ -51,16 +55,44 @@ function history(item: HistoryEvent, m: Model, send: Send) {
       "h3",
       typeof change?.name === "string" ? `${label}: ${change.name}` : label,
     ),
-    h("p.muted", [moment(item.at), ` · Событие ${item.id}`]),
+    h("p.muted", [moment(item.at, detail.time_zone), ` · Событие ${item.id}`]),
     ...(item.run !== null
       ? [muted(`Запуск: ${item.run} · Вызов: ${item.invocation ?? "—"}`)]
       : []),
-    h("details", [
-      h("summary", "Данные изменения"),
-      change
-        ? bindings(fields)
-        : h("pre", JSON.stringify(item.change, null, 2)),
-    ]),
+    ...item.deltas.map((delta) =>
+      h(
+        "div.history-delta",
+        { key: JSON.stringify([delta.entity, delta.name]) },
+        [
+          h(
+            "strong",
+            delta.entity === detail.id
+              ? delta.name
+              : `${delta.entity}: ${delta.name}`,
+          ),
+          h("div.delta-values", [
+            h("div", [field(delta.before, detail.tag_labels)]),
+            h("span", { attrs: { "aria-label": "стало" } }, "→"),
+            h("div", [field(delta.after, detail.tag_labels)]),
+          ]),
+        ],
+      ),
+    ),
+    ...(!item.deltas.length && operation !== "create"
+      ? [
+          bindings(
+            Object.fromEntries(
+              Object.entries(fields).map(([name, data]) => [
+                name,
+                typeof data === "string"
+                  ? (detail.tag_labels[data] ?? data)
+                  : data,
+              ]),
+            ),
+            detail.tag_labels,
+          ),
+        ]
+      : []),
     source(m, send, item.source, `history:${item.id}`),
   ]);
 }
@@ -69,7 +101,7 @@ function entityView(m: Model, send: Send, id: string) {
   const detail = value(m.detail);
   if (!detail)
     return response(m.detail, () => send({ type: "detail", after: null }));
-  const chips = tagMarks(detail, value(m.tags) ?? []);
+  const chips = tagMarks(detail);
   const slots = Object.entries(detail.slots);
   return h("div", [
     h("h2", detail.id),
@@ -86,8 +118,11 @@ function entityView(m: Model, send: Send, id: string) {
           ? [
               h("article.card", { key: name }, [
                 h("h3", `${name}: ${c.type_id}`),
-                h("div", [field(c.value)]),
-                h("p.muted", [moment(c.at), ` · Событие ${c.event}`]),
+                h("div", [field(c.value, detail.tag_labels)]),
+                h("p.muted", [
+                  moment(c.at, detail.time_zone),
+                  ` · Событие ${c.event}`,
+                ]),
                 source(m, send, c.source, `component:${name}`),
               ]),
             ]
@@ -100,7 +135,7 @@ function entityView(m: Model, send: Send, id: string) {
       detail.history.length
         ? h(
             "ol.history",
-            detail.history.map((item) => history(item, m, send)),
+            detail.history.map((item) => history(item, detail, m, send)),
           )
         : muted("Нет изменений на этой странице."),
       ...(detail.next_history_after !== null
