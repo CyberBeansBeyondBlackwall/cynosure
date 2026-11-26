@@ -41,11 +41,11 @@ another endpoint, or initiate login.
 
 ### Sign in and manually verify a subscription
 
-On macOS or Linux, run `just chatgpt-login` from the workspace root.
+On macOS or Linux, run `just chatgpt-login` from the repository root.
 For standalone client testing, the equivalent command is:
 
 ```sh
-cargo run -p cynosure-llm-client --locked --bin cynosure-chatgpt-login
+cargo run --manifest-path backend/Cargo.toml -p cynosure-llm-client --locked --bin cynosure-chatgpt-login
 ```
 
 Open the printed authorization URL in a local browser, sign in with the
@@ -71,8 +71,8 @@ check), then run:
 
 ```sh
 export CYNOSURE_LLM_PROVIDER=chatgpt
-cargo run -p cynosure-llm-client --locked --example think_smoke -- --live
-cargo run -p cynosure-llm-client --locked --example memory_think_smoke -- --live
+cargo run --manifest-path backend/Cargo.toml -p cynosure-llm-client --locked --example think_smoke -- --live
+cargo run --manifest-path backend/Cargo.toml -p cynosure-llm-client --locked --example memory_think_smoke -- --live
 ```
 
 Both send only synthetic data. The first should report a successful
@@ -89,11 +89,11 @@ prompts nor wire payloads are logged by the adapter.
 
 ## Verification
 
-`cargo test -p cynosure-llm-client --locked` uses synthetic replies served on
-loopback. It never reads provider environment variables and does not contact
-an external model.
+`cargo test --manifest-path backend/Cargo.toml -p cynosure-llm-client --locked` uses
+synthetic replies served on loopback. It never reads provider environment
+variables and does not contact an external model.
 
-To make an **opt-in real request** from the workspace root, choose an endpoint
+To make an **opt-in real request** from the repository root, choose an endpoint
 and a model that supports structured outputs, and configure the host process:
 
 ```sh
@@ -101,7 +101,7 @@ export CYNOSURE_LLM_BASE_URL='https://api.openai.com/v1'
 export CYNOSURE_LLM_MODEL='gpt-4o-mini'
 # Inject CYNOSURE_LLM_API_KEY through your secret manager or host environment.
 # Leave it unset for a local endpoint that requires no auth.
-cargo run -p cynosure-llm-client --locked --example think_smoke -- --live
+cargo run --manifest-path backend/Cargo.toml -p cynosure-llm-client --locked --example think_smoke -- --live
 ```
 
 Use the API base path, not the full `/chat/completions` endpoint. Treat the
@@ -181,10 +181,10 @@ checked batches actually dispatched for execution can produce rows.
 ### Opt-in synthetic memory run
 
 Set the same provider variables as above, choosing a model that supports both
-function calling and structured output, then run from the workspace root:
+function calling and structured output, then run from the repository root:
 
 ```sh
-cargo run -p cynosure-llm-client --locked --example memory_think_smoke -- --live
+cargo run --manifest-path backend/Cargo.toml -p cynosure-llm-client --locked --example memory_think_smoke -- --live
 ```
 
 This example only uses a fresh disposable SQLite file with a synthetic roster

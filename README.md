@@ -4,8 +4,13 @@ Cynosure is a manager's assistant designed to run explicit workflows with typed
 plugin inputs and outputs. The local web app exposes Inbox decisions and a
 searchable, source-backed Memory view.
 
+The Rust workspace lives in `backend/` and the Bun frontend lives in `web/`.
+Run the `just` recipes from the repository root; relative paths for local
+databases, archives and assets are resolved there.
+
 Install a Rust toolchain with rustfmt and Clippy, and install `just`. Run `just`
-to build, test, and lint the workspace. Run `cargo doc --workspace --no-deps` to
+to build, test, and lint the workspace. Run
+`cargo doc --manifest-path backend/Cargo.toml --workspace --no-deps` to
 browse the contract documentation.
 
 | Crate | Responsibility |
@@ -15,13 +20,15 @@ browse the contract documentation.
 | `cynosure-plugin-channels` | Durable plugin journal, channels, and registration |
 | `cynosure-flow-executor` | Execution, approval enforcement, and recovery |
 | `cynosure-llm-client` | OpenAI-compatible Think adapter |
-| [`cynosure-memory-store`](crates/memory-store/README.md) | User-scoped memory journal, projection, and read APIs |
+| [`cynosure-memory-store`](backend/crates/memory-store/README.md) | User-scoped memory journal, projection, and read APIs |
 
-See `crates/contract/tests/fixtures` for synthetic JSON examples. Do not commit
-private notes, real datasets, provider responses containing user data, or secrets.
+See `backend/crates/contract/tests/fixtures` for synthetic JSON examples.
+Do not commit private notes, real datasets, provider responses containing user
+data, or secrets.
 
 Install Bun and run `just build-web` to build the browser assets into `web/dist`.
-Then run `just serve` and open the URL it prints. See [the app README](crates/app/README.md)
+Then run `just serve` and open the URL it prints.
+See the [app README](backend/crates/app/README.md)
 for launch options, browser API and importer integration.
 
 ## Import the demo archive

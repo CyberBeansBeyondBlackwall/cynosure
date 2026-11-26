@@ -34,7 +34,7 @@ pub fn fixture(
     EntityId,
     EntityId,
 ) {
-    let scratch = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tmp");
+    let scratch = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tmp");
     std::fs::create_dir_all(&scratch).unwrap();
     let temp = tempfile::tempdir_in(scratch).unwrap();
     let path = temp.path().join("synthetic-user.sqlite");

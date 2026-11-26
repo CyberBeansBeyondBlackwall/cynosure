@@ -16,7 +16,7 @@ use tempfile::{TempDir, tempdir_in};
 use tokio::{net::TcpListener, task::JoinHandle, time::timeout};
 
 fn scratch() -> TempDir {
-    let scratch = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tmp");
+    let scratch = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../tmp");
     std::fs::create_dir_all(&scratch).unwrap();
     tempdir_in(scratch).unwrap()
 }

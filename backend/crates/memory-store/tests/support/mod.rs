@@ -13,7 +13,7 @@ use cynosure_contract::{
 use cynosure_memory_store::{EventId, MemoryStore};
 
 pub fn scratch() -> tempfile::TempDir {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tmp");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tmp");
     std::fs::create_dir_all(&path).unwrap();
     tempfile::tempdir_in(path).unwrap()
 }

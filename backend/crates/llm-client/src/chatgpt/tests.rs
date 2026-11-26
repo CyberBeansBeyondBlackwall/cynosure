@@ -128,7 +128,7 @@ async fn structured_answer_replays_fixture_and_checks_wire_schema() {
 async fn executes_multiple_typed_calls_and_replays_outputs_with_original_call_ids() {
     let (_temp, credentials) = seeded_store();
     let (client, server) = harness(credentials);
-    let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tmp");
+    let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tmp");
     fs::create_dir_all(&scratch).unwrap();
     let temp = tempfile::tempdir_in(scratch).unwrap();
     let db = temp.path().join("synthetic.sqlite");

@@ -30,7 +30,7 @@ async fn main() -> Result<()> {
         .map(|port| port.parse())
         .transpose()?
         .unwrap_or(0);
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let scratch = root.join("tmp");
     std::fs::create_dir_all(&scratch)?;
     let temp = tempfile::Builder::new()

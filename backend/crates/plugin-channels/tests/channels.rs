@@ -15,7 +15,7 @@ use futures_executor::block_on;
 use serde_json::json;
 
 fn database() -> (tempfile::TempDir, PathBuf) {
-    let tmp = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tmp");
+    let tmp = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tmp");
     std::fs::create_dir_all(&tmp).unwrap();
     let dir = tempfile::tempdir_in(tmp).unwrap();
     let path = dir.path().join("journal.sqlite");
