@@ -1,23 +1,26 @@
 //! Trusted local mail planning and simulated dispatch. This module has no transport.
 pub mod evaluation;
 mod flow;
+pub(crate) use flow::configured_flow;
 pub use flow::flow;
 
 use std::sync::Arc;
 
 use cynosure_base_types::ComponentCatalog;
 use cynosure_contract::{
+    ContractFuture,
     approval::CapabilityApproval,
     channel::{Direction, InvocationRef, NodeOutcome, Payload, StreamKey},
     journal::Journal,
     plugin::{NodeKey, NodeRegistration, PluginRegistration},
     slot::{Slot, SlotChange, SlotSelector},
+    think::{Think, ThinkRequest},
     types::{Bindings, ComponentDescription, EntityId, Ports, Type, Value},
 };
 use cynosure_memory_store::{MemoryStore, SlotFieldFilter};
 use cynosure_plugin_channels::{Channels, PluginEndpoint, SqliteJournal};
 
-use crate::{Result, mail};
+use crate::{Result, mail, manager::Policy};
 
 pub(crate) const PLANNER: &str = "mail-plan";
 pub(crate) const STUB: &str = "mail-stub";
@@ -25,6 +28,7 @@ pub(crate) const READER: &str = "email-triage/v1";
 pub(crate) const COMPONENT: &str = "ReceivedMail";
 const RECEIVED_SLOT: &str = "received";
 const MAIL_NAMESPACE: &str = "received-mail";
+const LOCAL_DELEGATE: &str = "delegate-local-exact";
 const ACTIONS: [&str; 4] = ["reply", "forward", "delegate", "review"];
 const RECOMMENDATIONS: [&str; 6] = [
     "reply", "forward", "delegate", "review", "summary", "ignore",
@@ -64,10 +68,16 @@ fn action_ports() -> Ports {
 pub(crate) struct Triage {
     planner: PluginEndpoint,
     stub: PluginEndpoint,
+    policy: Option<Policy>,
+    mail_run_prefix: String,
 }
 
 impl Triage {
-    pub(crate) fn register(channels: &mut Channels) -> Result<Self> {
+    pub(crate) fn register(
+        channels: &mut Channels,
+        policy: Option<Policy>,
+        mail_run_prefix: String,
+    ) -> Result<Self> {
         // Inbound events have a dedicated stream: the executor's trigger starts
         // from the next envelope, so planner/stub replies use separate plugins.
         mail::register(channels)?;
@@ -87,6 +97,9 @@ impl Triage {
         route_ports.insert("disposition".into(), Type::Text);
         for name in ACTIONS {
             route_ports.insert(format!("is_{name}"), Type::Bool);
+        }
+        if policy.is_some() {
+            route_ports.insert("is_local_delegate".into(), Type::Bool);
         }
         let planner = channels.register(
             PluginRegistration {
@@ -154,11 +167,29 @@ impl Triage {
                             CapabilityApproval::Required,
                         )
                     })
+                    .chain(policy.as_ref().map(|_| {
+                        node(
+                            STUB,
+                            LOCAL_DELEGATE,
+                            action_ports(),
+                            ports(&["outcome", "notice"]),
+                            CapabilityApproval::NotRequired,
+                        )
+                    }))
                     .collect(),
             },
             "mail-stub/dispatch",
         )?;
-        Ok(Self { planner, stub })
+        Ok(Self {
+            planner,
+            stub,
+            policy,
+            mail_run_prefix,
+        })
+    }
+
+    pub(crate) fn profiled(&self) -> bool {
+        self.policy.is_some()
     }
 
     pub(crate) async fn dispatch(
@@ -172,7 +203,10 @@ impl Triage {
             let outputs = match command.node() {
                 "unpack" | "finish" => inputs.clone(),
                 "prepare" => prepare(memory, inputs)?,
-                "route" => route(inputs),
+                "route" => match &self.policy {
+                    Some(policy) => profile_route(policy, inputs),
+                    None => route(inputs),
+                },
                 _ => return Err("unknown mail planner command".into()),
             };
             self.planner
@@ -194,6 +228,11 @@ impl Triage {
         let results = recorded_outcomes(journal).await?;
         for command in commands {
             if !results.contains(command.invocation()) {
+                let local = command.node() == LOCAL_DELEGATE;
+                let authorized = !local
+                    || self
+                        .allows_local_delegation(journal, command.invocation(), command.inputs())
+                        .await?;
                 let outcome = match command.node() {
                     "review" => "review_acknowledged",
                     _ => "would_send",
@@ -201,8 +240,17 @@ impl Triage {
                 self.stub
                     .reply(
                         &command,
-                        NodeOutcome::Succeeded {
-                            outputs: [("outcome".into(), text(outcome))].into(),
+                        if authorized {
+                                let mut outputs = Bindings::from([("outcome".into(), text(outcome))]);
+                                if local {
+                                    outputs.insert("notice".into(), text(format!(
+                                        "Simulated delegation to {}: {} (no mail sent)",
+                                        as_text(&command.inputs()["to"]), as_text(&command.inputs()["subject"]),
+                                    )));
+                                }
+                                NodeOutcome::Succeeded { outputs }
+                        } else {
+                            NodeOutcome::Failed { message: "local delegation does not match the configured inbound event and effect".into() }
                         },
                     )
                     .await?;
@@ -213,6 +261,67 @@ impl Triage {
             cursor = command.sequence();
         }
         Ok(())
+    }
+
+    async fn allows_local_delegation(
+        &self,
+        journal: &SqliteJournal,
+        invocation: &InvocationRef,
+        inputs: &Bindings,
+    ) -> Result<bool> {
+        let Some(policy) = &self.policy else {
+            return Ok(false);
+        };
+        // The canonical host driver names triage runs after their trigger's
+        // immutable journal sequence. Never use a flow-supplied event as proof.
+        let Some(sequence) = invocation
+            .run
+            .0
+            .strip_prefix(&self.mail_run_prefix)
+            .and_then(|id| id.strip_prefix(':'))
+            .and_then(|id| id.parse::<u64>().ok())
+            .filter(|seq| *seq > 0)
+        else {
+            return Ok(false);
+        };
+        let stream = StreamKey {
+            plugin: mail::PLUGIN.into(),
+            direction: Direction::Inbound,
+        };
+        let Some(envelope) = journal.read_after(stream, sequence - 1, 1).await?.pop() else {
+            return Ok(false);
+        };
+        Ok(envelope.sequence == sequence
+            && matches!(envelope.payload,
+            Payload::Event { event, run: None, value: Value::Record(fields) }
+            if event == mail::RECEIVED && policy.delegation(&fields).as_ref() == Some(inputs)))
+    }
+}
+
+/// Explicit provider-free Think for the local profile demo. It makes no
+/// identity guesses and supplies no delivery recommendation or authorization.
+pub struct OfflineThink;
+impl Think for OfflineThink {
+    fn think(&self, request: ThinkRequest) -> ContractFuture<'_, Value> {
+        Box::pin(async move {
+            match request.spec.task.as_str() {
+                flow::MATCH_SENDER => Ok(Value::Record(
+                    [("entity_id".into(), Value::Optional(None))].into(),
+                )),
+                flow::CHOOSE_ACTION => Ok(Value::Record(
+                    [
+                        ("action".into(), text("review")),
+                        ("recipient".into(), text("")),
+                        (
+                            "message".into(),
+                            text("Review this message before taking action."),
+                        ),
+                    ]
+                    .into(),
+                )),
+                _ => Err("offline triage supports only mail triage Think tasks".into()),
+            }
+        })
     }
 }
 
@@ -271,7 +380,7 @@ fn as_record(value: &Value) -> &Bindings {
     };
     fields
 }
-fn address(value: &str) -> bool {
+pub(crate) fn address(value: &str) -> bool {
     let Some((local, domain)) = value.split_once('@') else {
         return false;
     };
@@ -405,4 +514,146 @@ fn route(inputs: &Bindings) -> Bindings {
         outputs.insert(format!("is_{name}"), Value::Bool(action == name));
     }
     outputs
+}
+
+fn profile_route(policy: &Policy, inputs: &Bindings) -> Bindings {
+    let event = as_record(&inputs["event"]);
+    let delegation = policy.delegation(event);
+    let local = delegation.is_some();
+    let mut outputs = delegation.unwrap_or_else(|| {
+        let proposal = as_record(&inputs["proposal"]);
+        let message = if as_text(&proposal["action"]) == "review" {
+            proposal["message"].clone()
+        } else {
+            text("Review this message before taking action.")
+        };
+        [
+            ("mail_id".into(), event["id"].clone()),
+            ("subject".into(), event["subject"].clone()),
+            ("original".into(), event["body"].clone()),
+            ("to".into(), text("")),
+            ("message".into(), message),
+        ]
+        .into()
+    });
+    outputs.insert(
+        "disposition".into(),
+        text(if local { "delegate" } else { "review" }),
+    );
+    outputs.insert("is_local_delegate".into(), Value::Bool(local));
+    for name in ACTIONS {
+        outputs.insert(
+            format!("is_{name}"),
+            Value::Bool(!local && name == "review"),
+        );
+    }
+    outputs
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use cynosure_contract::channel::{InvocationId, RunId};
+
+    use super::*;
+    use crate::{DemoClock, UserStorage};
+
+    #[tokio::test]
+    async fn exact_effect_requires_the_matching_journal_event_and_literal_inputs() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage =
+            UserStorage::new(temp.path().join("mail.sqlite"), Arc::new(DemoClock::System)).unwrap();
+        let mut channels = storage.open_channels().unwrap();
+        let endpoint = mail::register(&mut channels).unwrap();
+        let configured = [
+            ("id", "check"),
+            ("received", "2031-01-02T11:12:00+03:00"),
+            ("from_name", "Casey"),
+            ("from_email", "casey@office.test"),
+            ("sender_role", "Facilities"),
+            ("to", "manager@office.test"),
+            ("subject", "Room check"),
+            ("body", "Check the whiteboard."),
+        ];
+        let policy = Policy::DelegateExact {
+            mail: configured
+                .into_iter()
+                .map(|(k, v)| (k.into(), v.into()))
+                .collect(),
+            recipient: "facilities@office.test".into(),
+            message: "Follow up on the whiteboard.".into(),
+        };
+        let mut event: Bindings = configured
+            .into_iter()
+            .map(|(k, v)| {
+                (
+                    k.into(),
+                    if k == "received" {
+                        Value::Time(v.into())
+                    } else {
+                        text(v)
+                    },
+                )
+            })
+            .collect();
+        event.insert("source".into(), text("demo:inbox.csv:check"));
+        let exact_effect = policy.delegation(&event).unwrap();
+        let mut protected = event.clone();
+        // Even matching row ID, subject, sender, and source are not proof.
+        protected.insert("body".into(), text("Approve the new budget."));
+        let unsafe_proposal = Value::Record(
+            [
+                ("action".into(), text("delegate")),
+                ("recipient".into(), exact_effect["to"].clone()),
+                ("message".into(), exact_effect["message"].clone()),
+            ]
+            .into(),
+        );
+        let routed = profile_route(
+            &policy,
+            &[
+                ("proposal".into(), unsafe_proposal),
+                ("event".into(), Value::Record(protected.clone())),
+            ]
+            .into(),
+        );
+        assert_eq!(routed["is_review"], Value::Bool(true));
+        assert_eq!(routed["is_local_delegate"], Value::Bool(false));
+        let good = endpoint
+            .publish_event(mail::RECEIVED.into(), None, Value::Record(event))
+            .await
+            .unwrap();
+        let bad = endpoint
+            .publish_event(mail::RECEIVED.into(), None, Value::Record(protected))
+            .await
+            .unwrap();
+        let journal = SqliteJournal::open(&storage.path).unwrap();
+        let prefix = "email-triage/v1:bound-instance";
+        let mut triage_channels = storage.open_channels().unwrap();
+        let triage = Triage::register(&mut triage_channels, Some(policy), prefix.into()).unwrap();
+        let invoke = |sequence| InvocationRef {
+            run: RunId(format!("{prefix}:{sequence}")),
+            invocation: InvocationId("1".into()),
+        };
+        assert!(
+            triage
+                .allows_local_delegation(&journal, &invoke(good), &exact_effect)
+                .await
+                .unwrap()
+        );
+        // A flow can copy the known safe bindings but cannot promote a different trigger.
+        assert!(
+            !triage
+                .allows_local_delegation(&journal, &invoke(bad), &exact_effect)
+                .await
+                .unwrap()
+        );
+        let mut changed_effect = exact_effect;
+        changed_effect.insert("to".into(), text("changed@office.test"));
+        assert!(
+            !triage
+                .allows_local_delegation(&journal, &invoke(good), &changed_effect)
+                .await
+                .unwrap()
+        );
+    }
 }

@@ -123,13 +123,23 @@ impl PlannedSlot {
 
 /// Parse and validate before touching the database. Never emit input values in errors.
 pub async fn import(archive: &Path, db: &Path) -> Result<Outcome> {
+    let storage = UserStorage::new(db, Arc::new(DemoClock::System))?;
+    import_with_storage(archive, storage).await
+}
+
+pub async fn import_with_storage(archive: &Path, mut storage: UserStorage) -> Result<Outcome> {
     let plan = Plan::load(archive)?;
-    let db = std::path::absolute(db)?;
+    if let Some(instructions) = storage.instructions()
+        && plan.sources.get(PROFILE_SOURCE).map(String::as_str) != Some(instructions)
+    {
+        return Err("archive profile does not match the configured manager instructions".into());
+    }
+    let db = &storage.path;
     let parent = db.parent().ok_or("database path needs a parent")?;
     let leaf = db.file_name().ok_or("database path needs a file name")?;
     fs::create_dir_all(parent)?;
-    let db = match fs::symlink_metadata(&db) {
-        Ok(_) => fs::canonicalize(&db)?,
+    let db = match fs::symlink_metadata(db) {
+        Ok(_) => fs::canonicalize(db)?,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             fs::canonicalize(parent)?.join(leaf)
         }
@@ -153,7 +163,7 @@ pub async fn import(archive: &Path, db: &Path) -> Result<Outcome> {
         .open(lock_path)?;
     lock.try_lock()
         .map_err(|_| "cannot lock import database; check for another importer")?;
-    let storage = UserStorage::new(db, Arc::new(DemoClock::System))?;
+    storage.path = db;
     plan.commit(&storage).await
 }
 

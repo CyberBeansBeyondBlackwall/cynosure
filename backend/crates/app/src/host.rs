@@ -25,7 +25,9 @@ use cynosure_plugin_channels::{Channels, PluginEndpoint, SqliteJournal, Validato
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use crate::{
-    Result, calendar_reschedule, mail, morning_digest, scheduler,
+    Result, calendar_reschedule, mail,
+    manager::{self, Policy},
+    morning_digest, scheduler,
     triage::{self, Triage},
 };
 
@@ -67,10 +69,17 @@ impl Think for NoModel {
 
 /// Trusted local provisioning. The resolver never derives this path from HTTP.
 pub struct UserStorage {
-    path: PathBuf,
+    pub(crate) path: PathBuf,
+    profile: Option<ProfileBinding>,
     clock: Arc<dyn Clock>,
     scheduler: Option<scheduler::Config>,
     calendar_reschedule: bool,
+}
+
+struct ProfileBinding {
+    instructions: String,
+    policy: Policy,
+    fingerprint: String,
 }
 
 impl UserStorage {
@@ -78,10 +87,38 @@ impl UserStorage {
         let path = std::path::absolute(path)?;
         Ok(Self {
             path,
+            profile: None,
             clock,
             scheduler: None,
             calendar_reschedule: false,
         })
+    }
+
+    pub(crate) fn profiled(
+        path: PathBuf,
+        clock: Arc<dyn Clock>,
+        instructions: String,
+        policy: Policy,
+        fingerprint: String,
+    ) -> Result<Self> {
+        let mut storage = Self::new(path, clock)?;
+        storage.profile = Some(ProfileBinding {
+            instructions,
+            policy,
+            fingerprint,
+        });
+        Ok(storage)
+    }
+
+    pub(crate) fn instructions(&self) -> Option<&str> {
+        self.profile.as_ref().map(|p| p.instructions.as_str())
+    }
+
+    fn check_binding(&self) -> Result<Option<String>> {
+        manager::check_database(
+            &self.path,
+            self.profile.as_ref().map(|p| p.fingerprint.as_str()),
+        )
     }
 
     /// Install the scheduler for this user without creating any schedules.
@@ -103,6 +140,7 @@ impl UserStorage {
     }
 
     fn open_memory_with_catalog(&self) -> Result<(Arc<MemoryStore>, ComponentCatalog)> {
+        self.check_binding()?;
         let mut catalog = ComponentCatalog::starter();
         crate::demo_import::register_components(&mut catalog)?;
         triage::register_component(&mut catalog)?;
@@ -111,10 +149,14 @@ impl UserStorage {
         register_structure_components(&mut catalog)?;
         let store =
             MemoryStore::open_with_clock(&self.path, catalog.clone(), allowed, self.clock.clone())?;
+        if let Some(instructions) = self.instructions() {
+            store.put_source(crate::demo_import::PROFILE_SOURCE, instructions)?;
+        }
         Ok((Arc::new(store), catalog))
     }
 
     pub fn open_channels(&self) -> Result<Channels> {
+        self.check_binding()?;
         Ok(Channels::new(
             Arc::new(SqliteJournal::open(&self.path)?),
             Arc::new(Values),
@@ -240,6 +282,7 @@ pub struct UserHost {
     pub(crate) web: PluginEndpoint,
     pub(crate) journal: Arc<SqliteJournal>,
     triage: Option<Triage>,
+    mail_run_prefix: String,
     pub(crate) meeting_protocol: Option<crate::meeting_protocol::Installed>,
     scheduler: Option<scheduler::Installed>,
     calendar: Option<calendar_reschedule::Installed>,
@@ -289,6 +332,11 @@ impl UserHost {
         enable_triage: bool,
         install_meeting: Option<fn(&mut Channels) -> Result<crate::meeting_protocol::Installed>>,
     ) -> Result<Arc<Self>> {
+        let instance = storage.check_binding()?;
+        let mail_run_prefix = match instance {
+            Some(instance) => format!("{}:{instance}", triage::READER),
+            None => triage::READER.to_owned(),
+        };
         let (memory, catalog) = storage.open_memory_with_catalog()?;
         let reader = memory.reader();
         let think = build_think(reader.clone())?;
@@ -327,7 +375,13 @@ impl UserHost {
             .map(|install| install(&mut channels))
             .transpose()?;
         let triage = enable_triage
-            .then(|| Triage::register(&mut channels))
+            .then(|| {
+                Triage::register(
+                    &mut channels,
+                    storage.profile.as_ref().map(|p| p.policy.clone()),
+                    mail_run_prefix.clone(),
+                )
+            })
             .transpose()?;
         let digest = digest_zone
             .map(|zone| morning_digest::Installed::register(zone, &mut channels))
@@ -359,6 +413,7 @@ impl UserHost {
             web,
             journal,
             triage,
+            mail_run_prefix,
             meeting_protocol,
             scheduler,
             calendar,
@@ -409,10 +464,10 @@ impl UserHost {
         let Some(Value::Text(id)) = fields.get("id").filter(|_| event == mail::RECEIVED) else {
             return Err("missing inbound mail ID".into());
         };
-        let run = RunId(format!("{}:{}", triage::READER, envelope.sequence));
+        let run = RunId(format!("{}:{}", self.mail_run_prefix, envelope.sequence));
         self.start(
             run.clone(),
-            triage::flow(),
+            triage::configured_flow(self.triage.as_ref().is_some_and(Triage::profiled)),
             Start::PluginEvent {
                 reader: triage::READER.into(),
             },

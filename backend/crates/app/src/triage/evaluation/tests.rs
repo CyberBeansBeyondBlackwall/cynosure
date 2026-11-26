@@ -364,7 +364,7 @@ async fn inbox_approval_survives_restart_and_only_exact_action_is_recorded() {
     // Simulate termination after reply publication but before cursor ack.
     let mut channels = storage.open_channels().unwrap();
     let crate::triage::Triage { stub, .. } =
-        crate::triage::Triage::register(&mut channels).unwrap();
+        crate::triage::Triage::register(&mut channels, None, crate::triage::READER.into()).unwrap();
     let commands = stub
         .read_after(stub.cursor().await.unwrap(), 10)
         .await

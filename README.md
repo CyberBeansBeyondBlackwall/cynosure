@@ -31,6 +31,84 @@ Then run `just serve` and open the URL it prints.
 See the [app README](backend/crates/app/README.md)
 for launch options, browser API and importer integration.
 
+## Run two local manager profiles
+
+Create one JSON config per manager under `tmp/`. Give each a distinct `id`, a
+fresh SQLite path (relative to its config file, or absolute), and its own
+`instructions` for priorities, decisions, and style. For example, save this
+as `tmp/one.json`:
+
+```json
+{
+  "id": "one",
+  "database": "one.sqlite",
+  "instructions": "Review internal facilities requests before assigning them.",
+  "triage": {"mode": "review"}
+}
+```
+
+A second config, `tmp/two.json`, can authorize one exact synthetic event for
+simulated delegation. This example matches a mail CSV row for `check` on
+`2031-01-02 11:12` (the importer adds seconds and UTC+03:00):
+
+```json
+{
+  "id": "two",
+  "database": "two.sqlite",
+  "instructions": "Let Facilities handle the whiteboard room check.",
+  "triage": {
+    "mode": "delegate_exact",
+    "mail": {
+      "id": "check",
+      "received": "2031-01-02T11:12:00+03:00",
+      "from_name": "Casey",
+      "from_email": "casey@office.test",
+      "sender_role": "Facilities",
+      "to": "manager@office.test",
+      "subject": "Room check",
+      "body": "Please check whether the whiteboard is in room B."
+    },
+    "recipient": "facilities@office.test",
+    "message": "Check the whiteboard in room B."
+  }
+}
+```
+
+Prepare separate synthetic archives following the format below. Each
+`leader_profile.md` must match that manager's `instructions` exactly, including
+newlines. To compare decisions, include the same mail row in both archives.
+Import each archive before starting its server:
+
+```sh
+umask 077
+cargo run --manifest-path backend/Cargo.toml --locked -p cynosure-app -- import-demo tmp/one.zip --profile tmp/one.json
+cargo run --manifest-path backend/Cargo.toml --locked -p cynosure-app -- import-demo tmp/two.zip --profile tmp/two.json
+just build-web
+# Run in separate terminals and open the respective printed loopback URLs.
+just serve --profile tmp/one.json --offline-triage
+just serve --profile tmp/two.json --offline-triage
+```
+
+The first Inbox asks for review. The second shows a simulated delegation
+notification; no mail is sent. `--offline-triage` never initializes a provider.
+`--profile` replaces `--db` and `--user`. The app locks the database to its
+manager ID, instructions and triage configuration on first use. A different
+configuration (including a changed policy), a missing profile, or a previously
+initialized unbound database is rejected; use a new DB if changing the config.
+Keep the configs, archives, databases and sidecars private. Run one server per
+DB and stop it before importing. Without `--profile`, existing commands and
+triage behavior are unchanged for unbound databases.
+
+The operator must review the entire synthetic event and literal delegation
+before configuring `delegate_exact`; this is not automatic risk classification.
+All addresses in the grant must end in `.test`. The dispatcher checks the actual
+inbound journal event and exact effect, not profile prose, model output, or CSV
+classification labels. Any change to the event requires review. Ordinary
+capability approval gates remain intact for financial, HR, client commitment,
+leadership and uncertain mail. This is loopback-only demo provisioning, not
+production authentication, OS-user isolation, or a way to transfer data between
+managers.
+
 ## Import the demo archive
 
 With the app and any other readers or writers stopped, run from the repository root:

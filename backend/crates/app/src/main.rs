@@ -1,10 +1,11 @@
 use std::{net::Ipv4Addr, path::PathBuf, sync::Arc};
 
 use cynosure_app::{DemoClock, MockUser, NoModel, Result, UserHost, UserStorage, api, router};
+use cynosure_app::{manager::ManagerProfile, triage::OfflineThink};
 use cynosure_llm_client::{ConfiguredThink, MemoryThink, chatgpt_login};
 use tokio::net::TcpListener;
 
-const USAGE: &str = "Usage: cynosure-app [--port PORT] [--db PATH] [--user ID] [--today RFC3339] [--assets DIR] [--triage]\n       cynosure-app api-types [--check PATH | --write PATH]\n       cynosure-app chatgpt-login [--help]\n       cynosure-app import-demo ARCHIVE --db PATH\n       cynosure-app eval-email-triage --live-chatgpt ARCHIVE";
+const USAGE: &str = "Usage: cynosure-app [--port PORT] [--profile FILE | [--db PATH] [--user ID]] [--today RFC3339] [--assets DIR] [--triage | --offline-triage]\n       cynosure-app api-types [--check PATH | --write PATH]\n       cynosure-app chatgpt-login [--help]\n       cynosure-app import-demo ARCHIVE (--db PATH | --profile FILE)\n       cynosure-app eval-email-triage --live-chatgpt ARCHIVE";
 const LOGIN_USAGE: &str = "Usage: cynosure-app chatgpt-login [--help]";
 const MEMORY_THINK_MAX_STEPS: u32 = 4;
 
@@ -54,20 +55,29 @@ async fn main() -> Result<()> {
         }
         Some("import-demo") => {
             args.next();
-            let usage = "Usage: cynosure-app import-demo ARCHIVE --db PATH";
+            let usage = "Usage: cynosure-app import-demo ARCHIVE (--db PATH | --profile FILE)";
             let archive = args.next().ok_or(usage)?;
             if matches!(archive.as_str(), "--help" | "-h") && args.peek().is_none() {
                 println!("{usage}");
                 return Ok(());
             }
-            if args.next().as_deref() != Some("--db") {
+            let flag = args.next().ok_or(usage)?;
+            let path = args.next().ok_or(usage)?;
+            if path.trim().is_empty() || args.next().is_some() {
                 return Err(usage.into());
             }
-            let db = args.next().ok_or(usage)?;
-            if db.trim().is_empty() || args.next().is_some() {
-                return Err(usage.into());
-            }
-            let outcome = cynosure_app::demo_import::import(archive.as_ref(), db.as_ref()).await?;
+            let outcome = match flag.as_str() {
+                "--db" => {
+                    cynosure_app::demo_import::import(archive.as_ref(), path.as_ref()).await?
+                }
+                "--profile" => {
+                    let storage = ManagerProfile::load(path.as_ref())?
+                        .storage(Arc::new(DemoClock::System))?;
+                    cynosure_app::demo_import::import_with_storage(archive.as_ref(), storage)
+                        .await?
+                }
+                _ => return Err(usage.into()),
+            };
             let counts = outcome.counts;
             println!(
                 "{}: {} people ({} email contacts), {} tasks, {} meetings, {} inbound mail events",
@@ -123,14 +133,20 @@ async fn main() -> Result<()> {
         _ => (),
     }
     let mut port = 0;
-    let mut db = PathBuf::from("tmp/local.sqlite");
-    let mut user = String::from("local");
+    let mut db = None;
+    let mut user = None;
+    let mut profile = None;
     let mut assets = PathBuf::from("web/dist");
     let mut clock = DemoClock::System;
     let mut triage = false;
+    let mut offline = false;
     while let Some(flag) = args.next() {
         if flag == "--triage" {
             triage = true;
+            continue;
+        }
+        if flag == "--offline-triage" {
+            offline = true;
             continue;
         }
         let Some(value) = args.next() else {
@@ -138,27 +154,49 @@ async fn main() -> Result<()> {
         };
         match flag.as_str() {
             "--port" => port = value.parse()?,
-            "--db" => db = value.into(),
-            "--user" if !value.trim().is_empty() => user = value,
+            "--db" => db = Some(PathBuf::from(value)),
+            "--user" if !value.trim().is_empty() => user = Some(value),
+            "--profile" if profile.is_none() => profile = Some(value),
             "--today" => clock = DemoClock::fixed_rfc3339(&value)?,
             "--assets" => assets = value.into(),
             _ => return Err(format!("invalid argument: {flag}\n{USAGE}").into()),
         }
     }
-    let model = std::env::var_os("CYNOSURE_LLM_PROVIDER")
-        .map(|_| ConfiguredThink::from_env())
-        .transpose()?;
+    if profile.is_some() && (db.is_some() || user.is_some()) {
+        return Err("--profile cannot be combined with --db or --user".into());
+    }
+    if offline && (profile.is_none() || triage) {
+        return Err(
+            "--offline-triage requires --profile and cannot be combined with --triage".into(),
+        );
+    }
+    let model = if offline {
+        None
+    } else {
+        std::env::var_os("CYNOSURE_LLM_PROVIDER")
+            .map(|_| ConfiguredThink::from_env())
+            .transpose()?
+    };
     if triage && model.is_none() {
         return Err("--triage requires a configured Think provider".into());
     }
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
         .await
         .map_err(|err| format!("cannot bind 127.0.0.1:{port}: {err}"))?;
-    let db = std::path::absolute(db)?;
-    if let Some(parent) = db.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let storage = UserStorage::new(db, Arc::new(clock))?;
+    let (storage, user) = if let Some(path) = profile {
+        let profile = ManagerProfile::load(path.as_ref())?;
+        let user = profile.id().to_owned();
+        (profile.storage(Arc::new(clock))?, user)
+    } else {
+        let db = std::path::absolute(db.unwrap_or_else(|| "tmp/local.sqlite".into()))?;
+        if let Some(parent) = db.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        (
+            UserStorage::new(db, Arc::new(clock))?,
+            user.unwrap_or_else(|| "local".into()),
+        )
+    };
     let build_think = |reader| -> Result<Arc<dyn cynosure_contract::think::Think>> {
         match model {
             Some(model) => Ok(Arc::new(MemoryThink::open(
@@ -166,10 +204,11 @@ async fn main() -> Result<()> {
                 reader,
                 MEMORY_THINK_MAX_STEPS,
             )?)),
+            None if offline => Ok(Arc::new(OfflineThink)),
             None => Ok(Arc::new(NoModel)),
         }
     };
-    let host = if triage {
+    let host = if triage || offline {
         UserHost::open_triage(&storage, build_think)?
     } else {
         UserHost::open_with_think(&storage, build_think, |channels| {

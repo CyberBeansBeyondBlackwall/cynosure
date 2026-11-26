@@ -32,7 +32,7 @@ endpoint, set `CYNOSURE_LLM_PROVIDER=openai`, `CYNOSURE_LLM_BASE_URL`, and
 `CYNOSURE_LLM_API_KEY` if the endpoint requires it.
 
 Both providers run Think with bounded, read-only tools against the configured
-user's `--db`. Tool results, including source text if requested, go to the
+user's database. Tool results, including source text if requested, go to the
 provider. Select only a provider trusted with that database's contents.
 
 ## Local email triage
@@ -43,6 +43,8 @@ Import the demo into a **fresh** app database, build the UI with `just build-web
 CYNOSURE_LLM_PROVIDER=chatgpt CYNOSURE_LLM_MODEL=YOUR_MODEL \
   just serve --triage --db tmp/triage.sqlite --today 2026-12-08T12:00:00+03:00
 ```
+
+For a provider-free comparison of two manager profiles, see the [local profile setup](../../../README.md#run-two-local-manager-profiles). The behavior below describes the unprofiled flow.
 
 Run only one server per database. Without the explicit `--triage` flag the
 server does not consume mail. Use the flag again when resuming triage runs.

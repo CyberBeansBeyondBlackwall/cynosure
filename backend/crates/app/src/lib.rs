@@ -6,6 +6,7 @@ pub mod calendar_reschedule;
 pub mod demo_import;
 mod host;
 pub mod mail;
+pub mod manager;
 pub mod meeting_protocol;
 pub mod morning_digest;
 pub mod scheduler;
