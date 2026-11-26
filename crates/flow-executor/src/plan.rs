@@ -69,6 +69,7 @@ impl Plan {
         let one = |name: &str, schema| Ports::from([(name.into(), schema)]);
         Ok(match node {
             Node::Think { spec } => (spec.inputs.clone(), one("result", spec.response.clone())),
+            Node::MemoryWrite { spec } => (spec.inputs(), one("event", Type::Number)),
             Node::Branch => (one("condition", Type::Bool), empty()),
             Node::Timer { .. } => (empty(), empty()),
             Node::WaitForEvent { plugin, event } => {

@@ -5,6 +5,7 @@ members = [
     "crates/contract",
     "crates/flow-executor",
     "crates/llm-client",
+    "crates/memory-store",
     "crates/plugin-channels",
 ]
 

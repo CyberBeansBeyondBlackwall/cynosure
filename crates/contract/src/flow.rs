@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    memory::MemoryWriteSpec,
     plugin::{EventName, NodeKey, PluginId},
     think::ThinkSpec,
     types::{DurationValue, PortName},
@@ -44,6 +45,8 @@ pub enum Trigger {
 pub enum Node {
     /// Uses the declared input ports and emits a single `result` port.
     Think { spec: ThinkSpec },
+    /// Source-backed core write. Emits the durable sequence on `event`.
+    MemoryWrite { spec: MemoryWriteSpec },
     /// Reads a Bool from `condition` and selects a true or false control edge.
     Branch,
     /// Waits for a matching registered event and emits it on `event`.

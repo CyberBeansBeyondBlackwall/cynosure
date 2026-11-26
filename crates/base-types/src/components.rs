@@ -103,6 +103,10 @@ impl ComponentCatalog {
         }
     }
 
+    pub fn descriptions(&self) -> impl Iterator<Item = &ComponentDescription> {
+        self.descriptions.values()
+    }
+
     pub fn description(&self, component: &str) -> Result<&ComponentDescription, ComponentError> {
         self.descriptions
             .get(component)

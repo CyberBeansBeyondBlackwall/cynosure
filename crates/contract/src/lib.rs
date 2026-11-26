@@ -6,6 +6,7 @@ pub mod approval;
 pub mod channel;
 pub mod flow;
 pub mod journal;
+pub mod memory;
 pub mod plugin;
 pub mod think;
 pub mod types;

@@ -15,6 +15,7 @@ use cynosure_contract::{
     channel::{Direction, Envelope, NodeOutcome, Payload, RunId, StreamKey},
     flow::{ControlRoute, Flow, Node, NodeId, Trigger},
     journal::{CommitOutcome, CursorAdvance, CursorKey, Journal, OutboundCommand, Transition},
+    memory::MemoryWriter,
     plugin::{NodeRegistration, PluginRegistration},
     think::{Think, ThinkRequest},
     types::{Bindings, DurationValue, Ports, Type, Value},
@@ -34,6 +35,7 @@ pub enum Error {
     CatalogChanged,
     Journal(AdapterError),
     Think(AdapterError),
+    Memory(AdapterError),
     Checkpoint(serde_json::Error),
     Invariant(&'static str),
 }
@@ -49,6 +51,7 @@ impl fmt::Display for Error {
             }
             Self::Journal(err) => write!(f, "journal: {err}"),
             Self::Think(err) => write!(f, "think: {err}"),
+            Self::Memory(err) => write!(f, "memory: {err}"),
             Self::Checkpoint(err) => write!(f, "checkpoint: {err}"),
             Self::Invariant(reason) => write!(f, "executor invariant: {reason}"),
         }
@@ -58,7 +61,7 @@ impl fmt::Display for Error {
 impl StdError for Error {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
         match self {
-            Self::Journal(err) | Self::Think(err) => Some(err.as_ref()),
+            Self::Journal(err) | Self::Think(err) | Self::Memory(err) => Some(err.as_ref()),
             Self::Checkpoint(err) => Some(err),
             _ => None,
         }
@@ -146,6 +149,7 @@ struct Host {
 pub struct Executor {
     host: Arc<Host>,
     think: Arc<dyn Think>,
+    memory: Option<Arc<dyn MemoryWriter>>,
 }
 
 /// An in-process capability, not a network API. Keep this exclusively in the
@@ -192,17 +196,38 @@ impl Executor {
             Self {
                 host: host.clone(),
                 think,
+                memory: None,
             },
             ApprovalIngress { host },
         ))
     }
 
+    /// Install a writer scoped by the host to the same user as the journal.
+    pub fn with_memory_writer(mut self, writer: Arc<dyn MemoryWriter>) -> Self {
+        self.memory = Some(writer);
+        self
+    }
+
+    fn check_memory_wiring(&self, flow: &Flow) -> Result<()> {
+        if self.memory.is_none()
+            && flow
+                .nodes
+                .values()
+                .any(|n| matches!(n, Node::MemoryWrite { .. }))
+        {
+            return Err(invalid("flow requires a memory writer"));
+        }
+        Ok(())
+    }
+
     pub fn validate_flow(&self, flow: Flow) -> Result<()> {
+        self.check_memory_wiring(&flow)?;
         Plan::compile(flow, &self.host.catalog, self.host.semantics.as_ref()).map(|_| ())
     }
 
     /// Create a run; never reuse its ID, including after terminal completion.
     pub async fn start(&self, run: RunId, flow: Flow, start: Start) -> Result<Status> {
+        self.check_memory_wiring(&flow)?;
         let plan = Plan::compile(flow, &self.host.catalog, self.host.semantics.as_ref())?;
         let (inputs, cursors) = match (&plan.flow.trigger, start) {
             (Trigger::Manual, Start::Manual(inputs)) => (inputs, vec![]),
@@ -369,6 +394,24 @@ impl Executor {
                 state.complete(
                     ControlRoute::Next,
                     Bindings::from([("result".into(), value)]),
+                )?;
+            }
+            Node::MemoryWrite { spec } => {
+                let writer = self
+                    .memory
+                    .as_ref()
+                    .ok_or_else(|| invalid("flow requires a memory writer"))?;
+                let request = spec
+                    .bind(inputs)
+                    .ok_or(Error::Invariant("validated memory inputs"))?;
+                let event = writer
+                    .write(state.invocation(run), request)
+                    .await
+                    .map_err(Error::Memory)?;
+                // If checkpoint commit fails, the same activation can be replayed.
+                state.complete(
+                    ControlRoute::Next,
+                    Bindings::from([("event".into(), Value::Number(event.into()))]),
                 )?;
             }
             Node::Branch => {

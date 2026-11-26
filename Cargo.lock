@@ -135,6 +135,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "cynosure-memory-store"
+version = "0.1.0"
+dependencies = [
+ "cynosure-base-types",
+ "cynosure-contract",
+ "cynosure-flow-executor",
+ "cynosure-plugin-channels",
+ "futures-channel",
+ "futures-executor",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "cynosure-plugin-channels"
 version = "0.1.0"
 dependencies = [

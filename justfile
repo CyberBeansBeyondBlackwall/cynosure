@@ -17,3 +17,6 @@ fmt:
 fix:
     cargo clippy --fix --workspace --all-targets --locked --allow-dirty
     cargo fmt --all
+
+rebuild-memory db:
+    cargo run --locked -p cynosure-memory-store -- rebuild {{quote(db)}}
