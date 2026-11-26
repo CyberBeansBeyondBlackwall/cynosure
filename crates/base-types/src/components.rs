@@ -8,7 +8,7 @@ use cynosure_contract::types::{
     Bindings, ComponentDescription, ComponentName, ComponentRequirement, Ports, Type, Value,
 };
 
-use crate::{compatibility::fields_match, value_matches_type};
+use crate::{compatibility::fields_match, slots::builtin_slot_schema, value_matches_type};
 
 /// Component data for one entity, supplied by the host. Identity and storage
 /// are deliberately separate from this view.
@@ -56,7 +56,7 @@ impl fmt::Display for ComponentError {
 impl Error for ComponentError {}
 
 /// Trusted component definitions. Extending the catalog does not change
-/// the compatibility rules. `default()` constructs an empty catalog.
+/// the compatibility rules. `default()` has no record definitions.
 #[derive(Clone, Debug, Default)]
 pub struct ComponentCatalog {
     descriptions: BTreeMap<ComponentName, ComponentDescription>,
@@ -94,6 +94,9 @@ impl ComponentCatalog {
 
     /// Add a definition without silently replacing an existing one.
     pub fn register(&mut self, description: ComponentDescription) -> Result<(), ComponentError> {
+        if builtin_slot_schema(&description.name).is_some() {
+            return Err(ComponentError::DuplicateComponent(description.name));
+        }
         match self.descriptions.entry(description.name.clone()) {
             Entry::Vacant(slot) => {
                 slot.insert(description);

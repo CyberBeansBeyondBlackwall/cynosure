@@ -9,6 +9,7 @@ pub mod flow;
 pub mod journal;
 pub mod memory;
 pub mod plugin;
+pub mod slot;
 pub mod think;
 pub mod types;
 
