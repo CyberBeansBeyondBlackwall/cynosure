@@ -1,7 +1,9 @@
 #![doc = include_str!("../README.md")]
 
 mod plan;
+mod slots;
 mod state;
+pub use slots::{CheckedSlot, SlotLookupError};
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -16,11 +18,12 @@ use cynosure_contract::{
     flow::{ControlRoute, Flow, Node, NodeId, Trigger},
     journal::{CommitOutcome, CursorAdvance, CursorKey, Journal, OutboundCommand, Transition},
     memory::MemoryWriter,
-    plugin::{NodeRegistration, PluginRegistration},
+    plugin::{NodeRegistration, NodeSlotRequirements, PluginRegistration},
+    slot::{Slot, SlotName, SlotSelector, SlotTypeId, SlotWriter},
     think::{Think, ThinkRequest},
-    types::{Bindings, DurationValue, Ports, Type, Value},
+    types::{Bindings, DurationValue, EntityId, Ports, Type, Value},
 };
-use plan::{Catalog, Plan};
+use plan::{Catalog, Plan, Requirements};
 use state::{Phase, State, Wait};
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -36,6 +39,8 @@ pub enum Error {
     Journal(AdapterError),
     Think(AdapterError),
     Memory(AdapterError),
+    SlotWrite(AdapterError),
+    Slot(SlotLookupError),
     Checkpoint(serde_json::Error),
     Invariant(&'static str),
 }
@@ -52,6 +57,8 @@ impl fmt::Display for Error {
             Self::Journal(err) => write!(f, "journal: {err}"),
             Self::Think(err) => write!(f, "think: {err}"),
             Self::Memory(err) => write!(f, "memory: {err}"),
+            Self::SlotWrite(err) => write!(f, "slot write: {err}"),
+            Self::Slot(err) => write!(f, "{err}"),
             Self::Checkpoint(err) => write!(f, "checkpoint: {err}"),
             Self::Invariant(reason) => write!(f, "executor invariant: {reason}"),
         }
@@ -61,7 +68,10 @@ impl fmt::Display for Error {
 impl StdError for Error {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
         match self {
-            Self::Journal(err) | Self::Think(err) | Self::Memory(err) => Some(err.as_ref()),
+            Self::Journal(err) | Self::Think(err) | Self::Memory(err) | Self::SlotWrite(err) => {
+                Some(err.as_ref())
+            }
+            Self::Slot(err) => Some(err),
             Self::Checkpoint(err) => Some(err),
             _ => None,
         }
@@ -88,6 +98,33 @@ pub trait Semantics: Send + Sync {
         node: &NodeRegistration,
         inputs: &Bindings,
     ) -> std::result::Result<(), String>;
+    /// Resolve a nominal ID using the trusted catalog, not the flow schema.
+    fn slot_schema(&self, id: &SlotTypeId) -> std::result::Result<Type, SlotLookupError> {
+        Err(SlotLookupError::Invalid(format!("no slot schema for {id}")))
+    }
+    /// Take a fresh user-scoped snapshot and resolve by nominal ID and exact name.
+    /// Only a valid lookup with no matching slot returns None.
+    fn resolve_slot(
+        &self,
+        _entity: &EntityId,
+        _selector: &SlotSelector,
+    ) -> std::result::Result<Option<(SlotName, Slot)>, SlotLookupError> {
+        Err(SlotLookupError::Invalid(
+            "slot lookup is not installed".into(),
+        ))
+    }
+    /// Prepare the exact command for a slot-requiring capability, whether or not
+    /// it requires approval. Use the checked values, never resolve them again.
+    /// Reject unless the dispatcher consumes the returned literals or immutable
+    /// versioned references without looking up a mutable effective destination.
+    fn freeze_slot_command(
+        &self,
+        _node: &NodeRegistration,
+        _inputs: &Bindings,
+        _slots: &[CheckedSlot],
+    ) -> std::result::Result<Bindings, String> {
+        Err("no freeze policy for slot-backed command".into())
+    }
     /// Both times are UTC Unix milliseconds. Reject unsupported units, negative delays and overflow.
     fn timer_deadline(
         &self,
@@ -144,12 +181,14 @@ struct Host {
     journal: Arc<dyn Journal>,
     semantics: Arc<dyn Semantics>,
     catalog: Catalog,
+    requirements: Requirements,
 }
 
 pub struct Executor {
     host: Arc<Host>,
     think: Arc<dyn Think>,
     memory: Option<Arc<dyn MemoryWriter>>,
+    slot_writer: Option<Arc<dyn SlotWriter>>,
 }
 
 /// An in-process capability, not a network API. Keep this exclusively in the
@@ -166,6 +205,17 @@ impl Executor {
         think: Arc<dyn Think>,
         semantics: Arc<dyn Semantics>,
         registrations: impl IntoIterator<Item = PluginRegistration>,
+    ) -> Result<(Self, ApprovalIngress)> {
+        Self::wire_with_slot_requirements(journal, think, semantics, registrations, [])
+    }
+
+    /// Stage trusted slot requirements alongside accepted registrations.
+    pub fn wire_with_slot_requirements(
+        journal: Arc<dyn Journal>,
+        think: Arc<dyn Think>,
+        semantics: Arc<dyn Semantics>,
+        registrations: impl IntoIterator<Item = PluginRegistration>,
+        slot_requirements: impl IntoIterator<Item = NodeSlotRequirements>,
     ) -> Result<(Self, ApprovalIngress)> {
         let mut catalog = Catalog::new();
         for plugin in registrations {
@@ -187,16 +237,20 @@ impl Executor {
                 return Err(invalid("duplicate plugin registration"));
             }
         }
+        let requirements =
+            slots::register_requirements(&catalog, semantics.as_ref(), slot_requirements)?;
         let host = Arc::new(Host {
             journal,
             semantics,
             catalog,
+            requirements,
         });
         Ok((
             Self {
                 host: host.clone(),
                 think,
                 memory: None,
+                slot_writer: None,
             },
             ApprovalIngress { host },
         ))
@@ -208,7 +262,13 @@ impl Executor {
         self
     }
 
-    fn check_memory_wiring(&self, flow: &Flow) -> Result<()> {
+    /// Install a slot writer scoped to the same user as the journal and reader.
+    pub fn with_slot_writer(mut self, writer: Arc<dyn SlotWriter>) -> Self {
+        self.slot_writer = Some(writer);
+        self
+    }
+
+    fn check_writer_wiring(&self, flow: &Flow) -> Result<()> {
         if self.memory.is_none()
             && flow
                 .nodes
@@ -217,18 +277,34 @@ impl Executor {
         {
             return Err(invalid("flow requires a memory writer"));
         }
+        if self.slot_writer.is_none()
+            && flow
+                .nodes
+                .values()
+                .any(|n| matches!(n, Node::SlotWrite { .. }))
+        {
+            return Err(invalid("flow requires a slot writer"));
+        }
         Ok(())
     }
 
     pub fn validate_flow(&self, flow: Flow) -> Result<()> {
-        self.check_memory_wiring(&flow)?;
-        Plan::compile(flow, &self.host.catalog, self.host.semantics.as_ref()).map(|_| ())
+        self.compile(flow).map(|_| ())
+    }
+
+    fn compile(&self, flow: Flow) -> Result<Plan> {
+        self.check_writer_wiring(&flow)?;
+        Plan::compile(
+            flow,
+            &self.host.catalog,
+            &self.host.requirements,
+            self.host.semantics.as_ref(),
+        )
     }
 
     /// Create a run; never reuse its ID, including after terminal completion.
     pub async fn start(&self, run: RunId, flow: Flow, start: Start) -> Result<Status> {
-        self.check_memory_wiring(&flow)?;
-        let plan = Plan::compile(flow, &self.host.catalog, self.host.semantics.as_ref())?;
+        let plan = self.compile(flow)?;
         let (inputs, cursors) = match (&plan.flow.trigger, start) {
             (Trigger::Manual, Start::Manual(inputs)) => (inputs, vec![]),
             (Trigger::Schedule { .. }, Start::Schedule) => (Bindings::new(), vec![]),
@@ -255,6 +331,8 @@ impl Executor {
         let node = plan.flow.entry.clone();
         self.host
             .validate_bindings(&plan.ports(&plan.flow.nodes[&node])?.0, &inputs)?;
+        self.host
+            .required_slots(&plan, &plan.flow.nodes[&node], &inputs)?;
         let state = State::new(plan, node, inputs);
         self.host.commit(run, None, &state, vec![], cursors).await?;
         Ok(state.status())
@@ -292,7 +370,7 @@ impl Executor {
                     .await?;
                 true
             }
-            Wait::Approval(_) => false,
+            Wait::Approval(_) | Wait::SlotApproval { .. } => false,
             Wait::Timer { deadline_ms } if now_ms >= *deadline_ms => {
                 state.complete(ControlRoute::Next, Bindings::new())?;
                 true
@@ -374,8 +452,8 @@ impl Executor {
         outbox: &mut Vec<OutboundCommand>,
     ) -> Result<()> {
         let node = &state.plan.flow.nodes[&id];
-        self.host
-            .validate_bindings(&state.plan.ports(node)?.0, &inputs)?;
+        let (input_ports, output_ports) = state.plan.ports(node)?;
+        self.host.validate_bindings(&input_ports, &inputs)?;
         match node {
             Node::Think { spec } => {
                 let value = self
@@ -414,6 +492,36 @@ impl Executor {
                     Bindings::from([("event".into(), Value::Number(event.into()))]),
                 )?;
             }
+            Node::SlotRead { spec } => {
+                let Value::EntityRef(entity) = &inputs["entity"] else {
+                    return Err(Error::Invariant("validated slot read inputs"));
+                };
+                let slot = self
+                    .host
+                    .resolve_slot(&state.plan, entity, &spec.selector)?;
+                let outputs = Bindings::from([(
+                    "value".into(),
+                    Value::Optional(slot.map(|(_, slot)| Box::new(slot.value))),
+                )]);
+                self.host.validate_bindings(&output_ports, &outputs)?;
+                state.complete(ControlRoute::Next, outputs)?;
+            }
+            Node::SlotWrite { spec } => {
+                let writer = self
+                    .slot_writer
+                    .as_ref()
+                    .ok_or_else(|| invalid("flow requires a slot writer"))?;
+                let request = spec
+                    .bind(inputs)
+                    .ok_or(Error::Invariant("validated slot write inputs"))?;
+                let outputs = writer
+                    .write(state.invocation(run), request)
+                    .await
+                    .map_err(Error::SlotWrite)?
+                    .into_bindings();
+                self.host.validate_bindings(&output_ports, &outputs)?;
+                state.complete(ControlRoute::Next, outputs)?;
+            }
             Node::Branch => {
                 let route = match inputs.get("condition") {
                     Some(Value::Bool(true)) => ControlRoute::True,
@@ -437,23 +545,50 @@ impl Executor {
                 plugin: plugin.clone(),
                 event: event.clone(),
             }),
-            Node::Plugin { node, add_approval } => {
-                let reg = state.plan.registration(node)?;
+            Node::Plugin {
+                node: key,
+                add_approval,
+            }
+            | Node::PluginWithSlots {
+                node: key,
+                add_approval,
+                ..
+            } => {
+                let reg = state.plan.registration(key)?;
                 self.host.components(reg, &inputs)?;
+                let slots = self.host.required_slots(&state.plan, node, &inputs)?;
                 let mut request = ApprovalRequest {
                     invocation: state.invocation(run),
-                    node: node.clone(),
+                    node: key.clone(),
                     inputs,
                 };
-                if reg.approval.requires_approval(*add_approval) {
+                let needs_approval = reg.approval.requires_approval(*add_approval);
+                if !slots.is_empty() {
+                    request.inputs = self
+                        .host
+                        .semantics
+                        .freeze_slot_command(reg, &request.inputs, &slots)
+                        .map_err(Error::Validation)?;
+                } else if needs_approval {
                     request.inputs = self
                         .host
                         .semantics
                         .freeze_for_approval(reg, &request.inputs)
                         .map_err(Error::Validation)?;
+                }
+                if needs_approval || !slots.is_empty() {
                     self.host.validate_bindings(&reg.inputs, &request.inputs)?;
                     self.host.components(reg, &request.inputs)?;
-                    state.set_wait(Wait::Approval(request));
+                }
+                if needs_approval {
+                    state.set_wait(if slots.is_empty() {
+                        Wait::Approval(request)
+                    } else {
+                        Wait::SlotApproval {
+                            request,
+                            names: slots.into_iter().map(|s| s.name).collect(),
+                        }
+                    });
                 } else {
                     outbox.push(command(&request));
                     state.set_wait(Wait::Reply(request));
@@ -477,12 +612,13 @@ impl ApprovalIngress {
         let Some((rev, mut state)) = self.host.load(run).await? else {
             return Ok(ApprovalOutcome::Ignored);
         };
-        let Phase::Active {
-            wait: Wait::Approval(request),
-            ..
-        } = &state.phase
-        else {
+        let Phase::Active { node, inputs, wait } = &state.phase else {
             return Ok(ApprovalOutcome::Ignored);
+        };
+        let (request, expected_names) = match wait {
+            Wait::Approval(request) => (request, &[][..]),
+            Wait::SlotApproval { request, names } => (request, names.as_slice()),
+            _ => return Ok(ApprovalOutcome::Ignored),
         };
         if request != presented {
             return Ok(ApprovalOutcome::Ignored);
@@ -496,6 +632,19 @@ impl ApprovalIngress {
                 let reg = state.plan.registration(&request.node)?;
                 self.host.validate_bindings(&reg.inputs, &request.inputs)?;
                 self.host.components(reg, &request.inputs)?;
+                let slots =
+                    self.host
+                        .required_slots(&state.plan, &state.plan.flow.nodes[node], inputs)?;
+                if !slots
+                    .iter()
+                    .map(|slot| &slot.name)
+                    .eq(expected_names.iter())
+                {
+                    return Err(Error::Slot(SlotLookupError::Invalid(
+                        "required slot selection changed since approval was requested".into(),
+                    )));
+                }
+                // Revalidation is a gate only: dispatch the original frozen bindings.
                 let outbox = vec![command(request)];
                 state.set_wait(Wait::Reply(request.clone()));
                 outbox
@@ -559,6 +708,19 @@ impl Host {
             .any(|(plugin, pinned)| self.catalog.get(plugin) != Some(pinned))
         {
             return Err(Error::CatalogChanged);
+        }
+        if state
+            .plan
+            .catalog
+            .keys()
+            .any(|plugin| self.requirements.get(plugin) != state.plan.requirements.get(plugin))
+        {
+            return Err(Error::CatalogChanged);
+        }
+        for (id, schema) in &state.plan.slot_schemas {
+            if &self.semantics.slot_schema(id).map_err(Error::Slot)? != schema {
+                return Err(Error::CatalogChanged);
+            }
         }
         Ok(Some((cp.revision, state)))
     }

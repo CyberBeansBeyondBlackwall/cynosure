@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     approval::CapabilityApproval,
+    slot::SlotRequirement,
     types::{ComponentRequirement, Ports, Type},
 };
 
@@ -27,6 +28,13 @@ pub struct NodeRegistration {
     pub component_requirements: Vec<ComponentRequirement>,
     /// Authoritative capability policy, never taken from flow data.
     pub approval: CapabilityApproval,
+}
+
+/// Trusted staging companion to `NodeRegistration`; not supplied by a flow.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NodeSlotRequirements {
+    pub key: NodeKey,
+    pub requirements: Vec<SlotRequirement>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

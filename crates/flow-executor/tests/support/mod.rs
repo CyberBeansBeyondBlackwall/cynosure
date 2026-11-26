@@ -13,10 +13,13 @@ use cynosure_contract::{
     flow::Flow,
     journal::{Checkpoint, CommitOutcome, CursorAdvance, CursorKey, Journal, Transition},
     plugin::{NodeKey, NodeRegistration, PluginRegistration},
+    slot::{Slot, SlotName, SlotSelector, SlotTypeId, Slots},
     think::{Think, ThinkRequest},
     types::{Bindings, DurationValue, EntityId, Ports, Type, Value},
 };
-use cynosure_flow_executor::{ApprovalIngress, Executor, Semantics, Status};
+use cynosure_flow_executor::{
+    ApprovalIngress, CheckedSlot, Executor, Semantics, SlotLookupError, Status,
+};
 
 pub fn run<T>(future: impl Future<Output = T>) -> T {
     match pin!(future).poll(&mut std::task::Context::from_waker(Waker::noop())) {
@@ -223,12 +226,16 @@ impl Think for Model {
 
 pub struct Domain {
     pub recipient: Mutex<Option<EntityId>>,
+    pub slots: Mutex<Slots>,
+    pub allow_slot_dispatch: Mutex<bool>,
 }
 
 impl Default for Domain {
     fn default() -> Self {
         Self {
             recipient: Mutex::new(Some(EntityId("fixed:committee@example.invalid".into()))),
+            slots: Mutex::default(),
+            allow_slot_dispatch: Mutex::default(),
         }
     }
 }
@@ -248,7 +255,12 @@ impl Semantics for Domain {
         match (schema, value) {
             (Type::Text, Value::Text(_))
             | (Type::Bool, Value::Bool(_))
+            | (Type::Number, Value::Number(_))
             | (Type::EntityRef, Value::EntityRef(_)) => Ok(()),
+            (Type::Optional(_), Value::Optional(None)) => Ok(()),
+            (Type::Optional(inner), Value::Optional(Some(value))) => {
+                self.validate_value(inner, value)
+            }
             (Type::Duration, Value::Duration(delay))
                 if delay.unit == "milliseconds"
                     && delay.amount.as_i64().is_some_and(|n| n >= 0) =>
@@ -257,6 +269,58 @@ impl Semantics for Domain {
             }
             _ => Err("unsupported or wrong value".into()),
         }
+    }
+    fn slot_schema(&self, id: &SlotTypeId) -> Result<Type, SlotLookupError> {
+        match id.0.as_str() {
+            "Text" | "Endpoint" => Ok(Type::Text),
+            _ => Err(SlotLookupError::Invalid("unknown type".into())),
+        }
+    }
+    fn resolve_slot(
+        &self,
+        entity: &EntityId,
+        selector: &SlotSelector,
+    ) -> Result<Option<(SlotName, Slot)>, SlotLookupError> {
+        if entity.0 != "committee" {
+            return Err(SlotLookupError::Invalid("unknown entity".into()));
+        }
+        let slots = self.slots.lock().unwrap();
+        let found: Vec<_> = slots
+            .iter()
+            .filter(|(name, slot)| {
+                slot.type_id == selector.type_id
+                    && selector.name.as_ref().is_none_or(|wanted| wanted == *name)
+            })
+            .collect();
+        match found.as_slice() {
+            [] => Ok(None),
+            [(name, slot)] => Ok(Some(((*name).clone(), (*slot).clone()))),
+            many => Err(SlotLookupError::Ambiguous(
+                many.iter().map(|(name, _)| (*name).clone()).collect(),
+            )),
+        }
+    }
+    fn freeze_slot_command(
+        &self,
+        _: &NodeRegistration,
+        inputs: &Bindings,
+        slots: &[CheckedSlot],
+    ) -> Result<Bindings, String> {
+        if !*self.allow_slot_dispatch.lock().unwrap() {
+            return Err("dispatcher cannot honor literal destination".into());
+        }
+        let [checked] = slots else {
+            return Err("unsupported requirements".into());
+        };
+        let Value::Text(address) = &checked.slot.value else {
+            return Err("invalid destination".into());
+        };
+        let mut frozen = inputs.clone();
+        frozen.insert(
+            checked.input.clone(),
+            Value::EntityRef(EntityId(format!("fixed:{address}"))),
+        );
+        Ok(frozen)
     }
     fn validate_components(
         &self,

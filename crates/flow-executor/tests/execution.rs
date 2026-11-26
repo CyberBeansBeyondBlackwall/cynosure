@@ -462,3 +462,6 @@ fn unavailable_contact_and_changed_registration_fail_closed() {
     ));
     assert!(h.journal.outbound("mail").is_empty());
 }
+
+#[path = "support/slots.rs"]
+mod slots;

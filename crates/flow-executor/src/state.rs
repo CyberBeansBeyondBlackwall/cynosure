@@ -4,6 +4,7 @@ use cynosure_contract::{
     approval::{ApprovalDecision, ApprovalRequest},
     channel::{InvocationId, InvocationRef, RunId},
     flow::{ControlRoute, NodeId},
+    slot::SlotName,
     types::Bindings,
 };
 use serde::{Deserialize, Serialize};
@@ -36,10 +37,19 @@ pub(crate) enum Phase {
 #[derive(Deserialize, Serialize)]
 pub(crate) enum Wait {
     Ready,
-    Event { plugin: String, event: String },
-    Timer { deadline_ms: i64 },
+    Event {
+        plugin: String,
+        event: String,
+    },
+    Timer {
+        deadline_ms: i64,
+    },
     Reply(ApprovalRequest),
     Approval(ApprovalRequest),
+    SlotApproval {
+        request: ApprovalRequest,
+        names: Vec<SlotName>,
+    },
 }
 
 impl State {
@@ -129,7 +139,9 @@ impl State {
                 Wait::Reply(request) => Status::AwaitingReply {
                     request: request.clone(),
                 },
-                Wait::Approval(request) => Status::AwaitingApproval(request.clone()),
+                Wait::Approval(request) | Wait::SlotApproval { request, .. } => {
+                    Status::AwaitingApproval(request.clone())
+                }
             },
             Phase::Completed(outputs) => Status::Completed {
                 outputs: outputs.clone(),

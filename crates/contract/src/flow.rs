@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     memory::MemoryWriteSpec,
     plugin::{EventName, NodeKey, PluginId},
+    slot::{SlotName, SlotReadSpec, SlotTypeId, SlotWriteSpec},
     think::ThinkSpec,
     types::{DurationValue, PortName},
 };
@@ -47,6 +48,10 @@ pub enum Node {
     Think { spec: ThinkSpec },
     /// Source-backed core write. Emits the durable sequence on `event`.
     MemoryWrite { spec: MemoryWriteSpec },
+    /// Read a fresh slot and emit its typed Optional value.
+    SlotRead { spec: SlotReadSpec },
+    /// Source-backed named-slot write with a durable invocation receipt.
+    SlotWrite { spec: SlotWriteSpec },
     /// Reads a Bool from `condition` and selects a true or false control edge.
     Branch,
     /// Waits for a matching registered event and emits it on `event`.
@@ -61,6 +66,22 @@ pub enum Node {
         #[serde(default)]
         add_approval: bool,
     },
+    /// Staging form for attaching name overrides without changing `Plugin` literals.
+    /// Both forms use the same trusted capability and requirements.
+    PluginWithSlots {
+        node: NodeKey,
+        #[serde(default)]
+        add_approval: bool,
+        overrides: Vec<SlotNameOverride>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SlotNameOverride {
+    pub input: PortName,
+    pub type_id: SlotTypeId,
+    pub name: SlotName,
 }
 
 /// Advances control after a node completes successfully; carries no values.
