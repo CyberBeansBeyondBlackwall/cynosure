@@ -9,6 +9,7 @@ use crate::{Step, ThinkError, ToolCall, ToolMode, ToolTurn, model, schema, sse, 
 
 pub(super) fn request(
     model: &str,
+    reasoning_effort: Option<&str>,
     request: &ThinkRequest,
     history: &[ToolTurn],
     mode: ToolMode,
@@ -50,7 +51,7 @@ pub(super) fn request(
     } else {
         Vec::new()
     };
-    Ok(json!({
+    let mut body = json!({
         "model": model,
         "instructions": if mode == ToolMode::Allow || !history.is_empty() {
             tools::INSTRUCTIONS
@@ -61,7 +62,11 @@ pub(super) fn request(
         "parallel_tool_calls": true,
         "tools": tools, "tool_choice": "auto",
         "text": {"format": {"type": "json_schema", "name": "cynosure_think", "strict": true, "schema": schema}},
-    }))
+    });
+    if let Some(effort) = reasoning_effort {
+        body["reasoning"] = json!({"effort": effort});
+    }
+    Ok(body)
 }
 
 #[derive(Deserialize)]

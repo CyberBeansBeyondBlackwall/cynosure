@@ -23,6 +23,7 @@ const RESPONSES_URL: &str = "https://chatgpt.com/backend-api/codex/responses";
 pub struct ChatGptThink {
     http: reqwest::Client,
     model: String,
+    reasoning_effort: Option<&'static str>,
     store: Store,
     refresh: Mutex<()>,
     responses_url: String,
@@ -30,10 +31,19 @@ pub struct ChatGptThink {
 }
 
 impl ChatGptThink {
-    /// Reads `CYNOSURE_LLM_MODEL`; no network or token lookup at construction.
+    /// Reads model and optional reasoning effort; no network or token lookup.
     pub fn from_env() -> Result<Self, ThinkError> {
         const MODEL: &str = "CYNOSURE_LLM_MODEL";
-        Self::new(&std::env::var(MODEL).map_err(|_| ThinkError::Configuration(MODEL))?)
+        const EFFORT: &str = "CYNOSURE_LLM_REASONING_EFFORT";
+        let reasoning_effort = match std::env::var(EFFORT).as_deref() {
+            Err(std::env::VarError::NotPresent) => None,
+            Ok("medium") => Some("medium"),
+            _ => return Err(ThinkError::Configuration(EFFORT)),
+        };
+        let mut client =
+            Self::new(&std::env::var(MODEL).map_err(|_| ThinkError::Configuration(MODEL))?)?;
+        client.reasoning_effort = reasoning_effort;
+        Ok(client)
     }
 
     pub fn new(model: &str) -> Result<Self, ThinkError> {
@@ -43,6 +53,7 @@ impl ChatGptThink {
         Ok(Self {
             http: transport::client()?,
             model: model.to_owned(),
+            reasoning_effort: None,
             store: Store::app()?,
             refresh: Mutex::new(()),
             responses_url: RESPONSES_URL.into(),
@@ -95,7 +106,14 @@ impl ChatGptThink {
         mode: ToolMode,
         replay: &mut Vec<Vec<Json>>,
     ) -> Result<Step, ThinkError> {
-        let body = responses::request(&self.model, request, history, mode, replay)?;
+        let body = responses::request(
+            &self.model,
+            self.reasoning_effort,
+            request,
+            history,
+            mode,
+            replay,
+        )?;
         let items = responses::completed(&self.send(&body).await?)?;
         let step = responses::decode(&request.spec.response, &items, mode)?;
         if matches!(&step, Step::Calls(_)) {

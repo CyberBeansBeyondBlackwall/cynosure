@@ -35,6 +35,10 @@ Use `ConfiguredThink::from_env()` in trusted host code. For the local applicatio
 | `openai` (default if unset) | `CYNOSURE_LLM_BASE_URL` and optional `CYNOSURE_LLM_API_KEY`; for OpenAI-compatible hosts such as local models or OpenRouter |
 | `chatgpt` | Fixed ChatGPT subscription Responses endpoint and Cynosure's own OAuth credentials; ignores the API URL and key variables |
 
+For ChatGPT, set `CYNOSURE_LLM_REASONING_EFFORT=medium` to explicitly request
+medium reasoning effort. Unset it to omit the reasoning setting. Other values
+are rejected by the ChatGPT adapter; the `openai` adapter ignores this variable.
+
 Use `chatgpt` for local development only, not a shared deployment or cost
 measurements. Nothing in a flow can select a provider, send credentials to
 another endpoint, or initiate login.

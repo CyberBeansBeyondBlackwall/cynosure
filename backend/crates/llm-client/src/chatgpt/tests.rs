@@ -56,6 +56,7 @@ fn harness(store: Store) -> (ChatGptThink, tiny_http::Server) {
         ChatGptThink {
             http: transport::client().unwrap(),
             model: "synthetic-model".into(),
+            reasoning_effort: None,
             store,
             refresh: Mutex::new(()),
             responses_url: format!("{base}/responses"),
@@ -106,9 +107,26 @@ fn reply(request: tiny_http::Request, status: u16, media_type: &str, body: &str)
 #[tokio::test]
 async fn structured_answer_replays_fixture_and_checks_wire_schema() {
     let (_temp, store) = seeded_store();
-    let (client, server) = harness(store);
+    let (mut client, server) = harness(store);
+    client.model = "gpt-6.2-sol".into();
+    client.reasoning_effort = Some("medium");
     let worker = std::thread::spawn(move || {
         let (req, body) = incoming(&server, "/responses", Some("fixture-access"));
+        let header = |name: &'static str| {
+            req.headers()
+                .iter()
+                .find(|h| h.field.equiv(name))
+                .map(|h| h.value.as_str())
+        };
+        assert_eq!(body["model"], "gpt-6.2-sol");
+        assert_eq!(body["reasoning"], json!({"effort":"medium"}));
+        assert_eq!(header("Originator"), Some("cynosure"));
+        assert_eq!(
+            header("User-Agent"),
+            Some(concat!("cynosure/", env!("CARGO_PKG_VERSION")))
+        );
+        assert_eq!(header("client_version"), None);
+        assert!(body.get("client_version").is_none());
         assert_eq!(
             body["text"]["format"]["schema"]["properties"]["result"],
             json!({"type":"boolean"})
@@ -143,6 +161,7 @@ async fn executes_multiple_typed_calls_and_replays_outputs_with_original_call_id
     .unwrap();
     let worker = std::thread::spawn(move || {
         let (req, body) = incoming(&server, "/responses", Some("fixture-access"));
+        assert!(body.get("reasoning").is_none());
         assert!(body["tools"].as_array().unwrap().iter().any(|tool| {
             tool["type"] == "function"
                 && tool["name"] == "read_source"
