@@ -1,6 +1,7 @@
 //! Opt-in, post-meeting protocol flow. The mail capability has no transport.
 mod archive;
 mod flow;
+mod grounding;
 mod model;
 mod tasks;
 
@@ -77,7 +78,7 @@ impl Installed {
                 "render",
                 ports(&[
                     ("event", model::event_type()),
-                    ("protocol", model::output_type()),
+                    ("protocol", model::grounded_type()),
                 ]),
                 ports(&[
                     ("draft", web_ask::draft_type()),
@@ -217,7 +218,11 @@ impl Installed {
 
 /// Dedicated composition. No scheduling, mail adapter or network tools.
 pub fn open(storage: &UserStorage, think: Arc<dyn Think>) -> Result<Arc<UserHost>> {
-    UserHost::open_meeting_protocol(storage, think, Installed::register)
+    UserHost::open_meeting_protocol(
+        storage,
+        Arc::new(grounding::GroundedThink(think)),
+        Installed::register,
+    )
 }
 
 fn run_id(sequence: u64) -> RunId {
@@ -249,9 +254,8 @@ async fn dispatch_command(host: &UserHost, command: &ReceivedCommand) -> Result<
                 let fields = as_record(row)?;
                 writeln!(
                     transcript,
-                    "[{} {}] {}",
+                    "[S{}] {}",
                     as_text(&fields["ref"])?,
-                    as_text(&fields["time"])?,
                     as_text(&fields["text"])?
                 )?;
             }
@@ -262,7 +266,10 @@ async fn dispatch_command(host: &UserHost, command: &ReceivedCommand) -> Result<
             .into()
         }
         "render" => {
-            let protocol = model::decode(&input["protocol"])?;
+            let Value::Optional(Some(grounded)) = &input["protocol"] else {
+                return Err("no grounded meeting draft".into());
+            };
+            let protocol = model::decode(grounded)?;
             let sources = evidence(&input["event"])?;
             protocol.validate(&sources)?;
             let message = render(&protocol, &sources)?;
@@ -272,7 +279,7 @@ async fn dispatch_command(host: &UserHost, command: &ReceivedCommand) -> Result<
             });
             [
                 ("draft".into(), draft),
-                ("protocol".into(), input["protocol"].clone()),
+                ("protocol".into(), grounded.as_ref().clone()),
                 ("message".into(), text(message)),
             ]
             .into()

@@ -27,7 +27,7 @@ pub(super) fn flow() -> Flow {
                 .iter()
                 .map(|(s, t)| ((*s).into(), t.clone()))
                 .collect(),
-            response: model::output_type(),
+            response: model::grounded_type(),
         },
     };
     let mut flow = Flow {
@@ -40,7 +40,10 @@ pub(super) fn flow() -> Flow {
             ("prepare", plugin("prepare")),
             (
                 "extract",
-                think(EXTRACT.into(), &[("transcript", Type::Text)]),
+                think(
+                    EXTRACT.into(),
+                    &[("transcript", Type::Text), ("event", model::event_type())],
+                ),
             ),
             ("render", plugin("render")),
             (
@@ -60,6 +63,7 @@ pub(super) fn flow() -> Flow {
                     &[
                         ("transcript", Type::Text),
                         ("previous", model::output_type()),
+                        ("event", model::event_type()),
                         ("comment", Type::Text),
                     ],
                 ),
@@ -99,6 +103,8 @@ pub(super) fn flow() -> Flow {
     }
     for (from, out, to, input) in [
         ("prepare", "transcript", "extract", "transcript"),
+        ("prepare", "event", "extract", "event"),
+        ("prepare", "event", "revise", "event"),
         ("prepare", "event", "render", "event"),
         ("render", "draft", "ask", "draft"),
         ("ask", "decision", "review", "decision"),

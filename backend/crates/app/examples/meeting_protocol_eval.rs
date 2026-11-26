@@ -3,7 +3,10 @@ use std::{
     env,
     net::Ipv4Addr,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -26,10 +29,14 @@ use tokio::net::TcpListener;
 struct ReportModel {
     model: Arc<ChatGptThink>,
     error: Mutex<Option<String>>,
+    repairs: AtomicUsize,
 }
 impl Think for ReportModel {
     fn think(&self, request: ThinkRequest) -> ContractFuture<'_, Value> {
         Box::pin(async move {
+            if request.inputs.contains_key("feedback") {
+                self.repairs.fetch_add(1, Ordering::Relaxed);
+            }
             let result = self.model.think(request).await;
             if let Err(err) = &result {
                 let message = err
@@ -84,13 +91,17 @@ async fn execute() -> Result<()> {
         let model = Arc::new(ReportModel {
             model: model.clone(),
             error: Mutex::new(None),
+            repairs: AtomicUsize::new(0),
         });
+        let start = Instant::now();
         let result = run_case(&out, i, transcript, model.clone()).await;
         if let Err(err) = result {
             let reason = model.error.lock().expect("model failure lock");
             eprintln!(
-                "meeting={i} segments={} failed={}",
+                "meeting={i} segments={} case_elapsed_ms={} repairs={} failed={}",
                 transcript.segment_count(),
+                start.elapsed().as_millis(),
+                model.repairs.load(Ordering::Relaxed),
                 reason.as_deref().unwrap_or(err)
             );
             failed = true;
@@ -110,7 +121,7 @@ async fn run_case(
 ) -> std::result::Result<(), &'static str> {
     let db = out.join(format!("{i}.db"));
     let storage = UserStorage::new(db, Arc::new(DemoClock::System)).map_err(|_| "storage setup")?;
-    let host = meeting_protocol::open(&storage, model).map_err(|_| "host setup")?;
+    let host = meeting_protocol::open(&storage, model.clone()).map_err(|_| "host setup")?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
         .map_err(|_| "loopback bind")?;
@@ -135,7 +146,8 @@ async fn run_case(
         let (draft, inbox) = wait_draft(&host, &client, &base, &run, None).await?;
         let elapsed = published.elapsed().as_millis();
         save(out, i, "draft", &draft)?;
-        println!("meeting={i} segments={} trigger_to_draft_ms={elapsed} decisions={} tasks={} questions={} unknown_owners={} unknown_deadlines={} conditional_deadlines={} condition_only_deadlines={}", transcript.segment_count(), draft.decisions.len(), draft.tasks.len(), draft.questions.len(), draft.tasks.iter().filter(|t| t.owner.is_none()).count(), draft.tasks.iter().filter(|t| t.date.is_none() && t.timing.is_none()).count(), draft.tasks.iter().filter(|t| t.condition.is_some()).count(), draft.tasks.iter().filter(|t| t.condition.is_some() && t.timing.is_none() && t.date.is_none()).count());
+        let draft_repairs = model.repairs.load(Ordering::Relaxed);
+        println!("meeting={i} segments={} trigger_to_draft_ms={elapsed} repairs={draft_repairs} decisions={} tasks={} questions={} unknown_owners={} unknown_deadlines={} conditional_deadlines={} condition_only_deadlines={}", transcript.segment_count(), draft.decisions.len(), draft.tasks.len(), draft.questions.len(), draft.tasks.iter().filter(|t| t.owner.is_none()).count(), draft.tasks.iter().filter(|t| t.date.is_none() && t.timing.is_none()).count(), draft.tasks.iter().filter(|t| t.condition.is_some()).count(), draft.tasks.iter().filter(|t| t.condition.is_some() && t.timing.is_none() && t.date.is_none()).count());
         // Deterministic evaluation comment, independent of ground truth. No
         // automated content or mail acceptance in the private evaluation.
         if i == 3 {
@@ -145,7 +157,7 @@ async fn run_case(
             let (revised, next) = wait_draft(&host, &client, &base, &run, Some(&card.token)).await?;
             let ms = start.elapsed().as_millis();
             save(out, i, "revised", &revised)?;
-            println!("meeting={i} comment_to_new_draft_ms={ms} new_token=true text_changed={} revised_decisions={} revised_tasks={} revised_questions={} mail_approvals={}", card.draft.text != next.asks[0].draft.text, revised.decisions.len(), revised.tasks.len(), revised.questions.len(), next.approvals.len());
+            println!("meeting={i} comment_to_new_draft_ms={ms} repairs={} new_token=true text_changed={} revised_decisions={} revised_tasks={} revised_questions={} mail_approvals={}", model.repairs.load(Ordering::Relaxed) - draft_repairs, card.draft.text != next.asks[0].draft.text, revised.decisions.len(), revised.tasks.len(), revised.questions.len(), next.approvals.len());
         }
         Ok(())
     }.await;
@@ -176,14 +188,16 @@ async fn wait_draft(
     run: &RunId,
     previous: Option<&str>,
 ) -> std::result::Result<(Protocol, Inbox), &'static str> {
-    tokio::time::timeout(Duration::from_secs(180), async {
+    tokio::time::timeout(Duration::from_secs(300), async {
         loop {
             // The subscription loop may not have created the run on the first poll.
             if let Ok(Status::Failed { message }) = host.status(run).await {
                 // The workflow journal can carry failure detail. Emit only fixed stage labels.
                 return Err(match message.as_str() {
                     "meeting protocol step failed: prepare" => "prepare stage failed",
-                    "meeting protocol step failed: render" => "render stage failed",
+                    "meeting protocol step failed: render" => {
+                        "grounded draft rejected before review"
+                    }
                     _ => "workflow failed before draft",
                 });
             }

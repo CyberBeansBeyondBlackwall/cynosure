@@ -25,19 +25,46 @@ use cynosure_contract::slot::SlotChange;
 use cynosure_contract::{ContractFuture, approval::ApprovalVerdict, think::ThinkRequest};
 use cynosure_flow_executor::Status;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fault {
+    None,
+    Recover,
+    Unresolvable,
+    DropsItem,
+}
+
 struct Fake {
-    bad_ref: bool,
+    fault: Fault,
+    calls: Arc<std::sync::atomic::AtomicUsize>,
     timing: Option<&'static str>,
 }
 impl Think for Fake {
     fn think(&self, req: ThinkRequest) -> ContractFuture<'_, Value> {
         Box::pin(async move {
+            self.calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            assert!(!req.inputs.contains_key("event"));
+            assert!(!req.spec.inputs.contains_key("event"));
+            let repair = req.inputs.contains_key("feedback");
+            if repair {
+                let feedback = as_text(&req.inputs["feedback"])?;
+                assert!(feedback.contains("tasks[0].refs"));
+                assert!(feedback.contains("tasks[0].condition"));
+                assert!(!feedback.contains("after delivery"));
+                assert!(req.inputs.contains_key("candidate"));
+            }
+            let broken =
+                self.fault != Fault::None && (!repair || self.fault == Fault::Unresolvable);
             let revision = req.inputs.contains_key("previous");
             let transcript = as_text(&req.inputs["transcript"])?;
-            assert!(transcript.contains("after the specs arrive"));
+            assert!(transcript.contains("[S2] Prepare the brief"));
             assert!(!transcript.contains("meeting:"));
             if revision {
                 assert_eq!(as_text(&req.inputs["comment"])?, "Shorten the task");
+                assert_eq!(
+                    model::decode(&req.inputs["previous"])?.tasks[0].refs,
+                    ["S2"]
+                );
             }
             let optional = |s: Option<&str>| Value::Optional(s.map(|s| Box::new(text(s))));
             Ok(model::record([
@@ -45,24 +72,35 @@ impl Think for Fake {
                 ("questions", Value::List(vec![])),
                 (
                     "tasks",
-                    Value::List(vec![model::record([
-                        (
-                            "statement",
-                            text(if revision {
-                                "Prepare brief"
-                            } else {
-                                "Prepare illustrated brief"
-                            }),
-                        ),
-                        ("owner", optional(None)),
-                        ("date", optional(None)),
-                        ("timing", optional(self.timing)),
-                        ("condition", optional(Some("after the specs arrive"))),
-                        (
-                            "refs",
-                            Value::List(vec![text(if self.bad_ref { "99" } else { "2" })]),
-                        ),
-                    ])]),
+                    Value::List(if repair && self.fault == Fault::DropsItem {
+                        vec![]
+                    } else {
+                        vec![model::record([
+                            (
+                                "statement",
+                                text(if revision {
+                                    "Prepare brief"
+                                } else {
+                                    "Prepare illustrated brief"
+                                }),
+                            ),
+                            ("owner", optional(None)),
+                            ("date", optional(None)),
+                            ("timing", optional(self.timing)),
+                            (
+                                "condition",
+                                optional(Some(if broken {
+                                    "after delivery"
+                                } else {
+                                    "after the specs arrive"
+                                })),
+                            ),
+                            (
+                                "refs",
+                                Value::List(vec![text(if broken { "2" } else { "S2" })]),
+                            ),
+                        ])]
+                    }),
                 ),
             ]))
         })
@@ -91,11 +129,19 @@ const WORKING_DAYS: Option<&str> = Some("3–4 business days");
 
 async fn setup(
     dir: &tempfile::TempDir,
-    bad_ref: bool,
+    fault: Fault,
     timing: Option<&'static str>,
-) -> Result<(Arc<UserHost>, RunId)> {
+) -> Result<(Arc<UserHost>, RunId, Arc<std::sync::atomic::AtomicUsize>)> {
     let storage = UserStorage::new(dir.path().join("meeting.db"), Arc::new(DemoClock::System))?;
-    let host = open(&storage, Arc::new(Fake { bad_ref, timing }))?;
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let host = open(
+        &storage,
+        Arc::new(Fake {
+            fault,
+            timing,
+            calls: calls.clone(),
+        }),
+    )?;
     let transcript = Transcript::parse(
         "synthetic/july.txt",
         &format!(
@@ -109,7 +155,7 @@ async fn setup(
         .unwrap()
         .start_next(&host)
         .await?;
-    Ok((host, run))
+    Ok((host, run, calls))
 }
 
 fn asks(s: &Status) -> bool {
@@ -155,7 +201,7 @@ async fn assert_deadline_through_revision_and_approval(
     rendered: &str,
 ) -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let (host, run) = setup(&dir, false, timing).await?;
+    let (host, run, calls) = setup(&dir, Fault::Recover, timing).await?;
     reach(&host, &run, asks).await?;
     let first = web_ask::pending(&host).await?.remove(0);
     assert!(first.draft.text.contains(rendered));
@@ -175,6 +221,7 @@ async fn assert_deadline_through_revision_and_approval(
     );
     host.poll_run(&run).await?;
     reach(&host, &run, asks).await?;
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 4);
     let second = web_ask::pending(&host).await?.remove(0);
     assert_ne!(first.token, second.token);
     assert!(second.draft.text.contains("Prepare brief"));
@@ -240,7 +287,7 @@ async fn assert_deadline_through_revision_and_approval(
 async fn rejection_and_independent_denial_have_no_effects() -> Result<()> {
     for decision in [AskDecision::Reject, AskDecision::Approve] {
         let dir = tempfile::tempdir()?;
-        let (host, run) = setup(&dir, false, WORKING_DAYS).await?;
+        let (host, run, _) = setup(&dir, Fault::None, WORKING_DAYS).await?;
         reach(&host, &run, asks).await?;
         let card = web_ask::pending(&host).await?.remove(0);
         let reject = matches!(decision, AskDecision::Reject);
@@ -269,12 +316,15 @@ async fn rejection_and_independent_denial_have_no_effects() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn citation_must_resolve_to_this_transcript() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let (host, run) = setup(&dir, true, None).await?;
-    reach(&host, &run, |s| matches!(s, Status::Failed { .. })).await?;
-    assert!(web_ask::pending(&host).await?.is_empty());
-    assert_no_mail(&host).await?;
+async fn unrecoverable_or_deleted_item_never_reaches_review() -> Result<()> {
+    for fault in [Fault::Unresolvable, Fault::DropsItem] {
+        let dir = tempfile::tempdir()?;
+        let (host, run, calls) = setup(&dir, fault, None).await?;
+        reach(&host, &run, |s| matches!(s, Status::Failed { .. })).await?;
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 2);
+        assert!(web_ask::pending(&host).await?.is_empty());
+        assert_no_mail(&host).await?;
+    }
     Ok(())
 }
 
@@ -344,6 +394,8 @@ fn rejects_conflicting_or_unsupported_deadline_fields() -> Result<()> {
         protocol(Some("2028-02-30"), None, None),
         protocol(Some("2028-03-01"), None, None),
         protocol(None, None, Some("after approval")),
+        protocol(None, Some("3 weeks"), Some("after the specs arrive")),
+        protocol(None, Some("by 2028-02-29"), Some("after approval")),
         protocol(None, None, Some("after the specs arriv")),
         protocol(None, None, Some(" ")),
         protocol(None, Some(" "), Some("after the specs arrive")),
