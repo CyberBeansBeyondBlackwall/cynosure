@@ -5,40 +5,50 @@ use std::process::Command;
 use cynosure_base_types::ComponentCatalog;
 use cynosure_contract::{
     channel::{InvocationId, InvocationRef, RunId},
-    memory::{MemoryChange, MemoryWrite, MemoryWriter},
-    types::{Bindings, Type, Value},
+    slot::{SlotChange, SlotWrite, SlotWriter},
+    types::{EntityId, Value},
 };
-use cynosure_memory_store::{AttributeFilter, EventKind, MemoryStore, SearchHit};
+use cynosure_memory_store::{
+    MemoryStore, SlotEventKind, SlotFieldFilter, SlotFilter, SlotSearchHit,
+};
 use futures_executor::block_on;
-use support::{contact, contact_schema, fixture, id, set};
+use support::{contact, create, fixture, remove_slot, reserve, selector, set, set_slot, written};
 
 #[test]
 fn deadline_history_preserves_field_changes_with_sources() {
     let (_tmp, _, store) = fixture();
     store.put_source("mail-2", "Synthetic reschedule").unwrap();
+    let task = reserve(&store, "task");
+    let owner = reserve(&store, "owner");
     let deadlines = ["2026-06-01T09:00:00Z", "2026-06-11T09:00:00Z"];
     for (i, due) in deadlines.iter().enumerate() {
         set(
             &store,
             ["mail-1", "mail-2"][i],
+            &task,
             "task",
             "Assignment",
-            [
-                ("owner".into(), Value::EntityRef(id("owner"))),
-                ("due".into(), Value::Time((*due).into())),
-            ]
-            .into(),
+            Value::Record(
+                [
+                    ("owner".into(), Value::EntityRef(owner.clone())),
+                    ("due".into(), Value::Time((*due).into())),
+                ]
+                .into(),
+            ),
         );
     }
     let reader = store.reader();
-    let events = reader.history(&id("task"), 0, 10).unwrap();
+    let events = reader.slot_history(&task, 0, 10).unwrap();
     let history: Vec<_> = events
         .iter()
         .map(|event| {
-            let EventKind::Set { data, .. } = &event.kind else {
+            let SlotEventKind::Set { slot, .. } = &event.kind else {
                 panic!("expected set")
             };
             assert!(cynosure_base_types::timestamp_is_valid(&event.at));
+            let Value::Record(data) = &slot.value else {
+                panic!("expected assignment record")
+            };
             (event.source.as_str(), data["due"].clone())
         })
         .collect();
@@ -49,11 +59,11 @@ fn deadline_history_preserves_field_changes_with_sources() {
             ("mail-2", Value::Time(deadlines[1].into()))
         ]
     );
-    let current = reader.entity(&id("task")).unwrap().unwrap();
-    assert_eq!(current.components["Assignment"].event, events[1].id);
-    assert_eq!(current.components["Assignment"].source, "mail-2");
+    let current = reader.slot_entity(&task).unwrap().unwrap();
+    assert_eq!(current.slots["task"].event, events[1].id);
+    assert_eq!(current.slots["task"].source, "mail-2");
     assert_eq!(
-        reader.history(&id("task"), events[0].id, 1).unwrap(),
+        reader.slot_history(&task, events[0].id, 1).unwrap(),
         events[1..]
     );
 }
@@ -61,111 +71,142 @@ fn deadline_history_preserves_field_changes_with_sources() {
 #[test]
 fn chained_undo_updates_canonical_links_without_replaying_unrelated_history() {
     let (_tmp, path, store) = fixture();
-    for (name, email) in [
-        ("a", "alpha-token"),
-        ("b", "bravo-token"),
-        ("c", "charlie-token"),
-        ("d", "delta-token"),
+    let [a, b, c, d, outside] = ["a", "b", "c", "d", "outside"].map(|key| reserve(&store, key));
+    for (entity, email) in [
+        (&a, "alpha-token"),
+        (&b, "bravo-token"),
+        (&c, "charlie-token"),
+        (&d, "delta-token"),
     ] {
-        set(&store, "mail-1", name, "Contact", contact(email));
+        set(
+            &store,
+            "mail-1",
+            entity,
+            "primary",
+            "Contact",
+            contact(email),
+        );
     }
     set(
         &store,
         "mail-1",
-        "outside",
+        &outside,
+        "task",
         "Assignment",
-        [
-            ("owner".into(), Value::EntityRef(id("a"))),
-            ("due".into(), Value::Time("2026-06-01T00:00:00Z".into())),
-        ]
-        .into(),
+        Value::Record(
+            [
+                ("owner".into(), Value::EntityRef(a.clone())),
+                ("due".into(), Value::Time("2026-06-01T00:00:00Z".into())),
+            ]
+            .into(),
+        ),
     );
-    let merge = |from, into| {
-        store
-            .apply_trusted(
-                "mail-1",
-                EventKind::Merge {
-                    from: id(from),
-                    into: id(into),
-                },
-            )
-            .unwrap()
+    let merge = |from: &EntityId, into: &EntityId| {
+        written(
+            store
+                .apply_trusted_slot(
+                    "mail-1",
+                    SlotChange::Merge {
+                        from: from.clone(),
+                        into: into.clone(),
+                    },
+                )
+                .unwrap(),
+        )
     };
-    let undo = |merge| store.apply_trusted("mail-1", EventKind::UndoMerge { merge });
-    let ad = merge("a", "d");
+    let undo = |merge| store.undo_merge("mail-1", merge);
+    let ad = merge(&a, &d);
     undo(ad).unwrap();
-    let ab = merge("a", "b");
-    let ac = merge("a", "c");
+    let ab = merge(&a, &b);
+    let ac = merge(&a, &c);
     let reader = store.reader();
     assert_eq!(
-        reader.entity(&id("b")).unwrap().unwrap().components["Contact"].data,
+        reader.slot_entity(&b).unwrap().unwrap().slots["primary"]
+            .slot
+            .value,
         contact("charlie-token")
     );
-    set(&store, "mail-1", "a", "Contact", contact("update-token"));
-    let at = |name: &str| AttributeFilter {
-        component: "Assignment".into(),
-        field: "owner".into(),
-        value: Value::EntityRef(id(name)),
+    set(
+        &store,
+        "mail-1",
+        &a,
+        "primary",
+        "Contact",
+        contact("update-token"),
+    );
+    let at = |entity: &EntityId| SlotFieldFilter {
+        selector: selector("task", "Assignment"),
+        fields: [("owner".into(), Value::EntityRef(entity.clone()))].into(),
     };
     assert_eq!(
-        reader.find(&[], &[at("c")], None, 10).unwrap(),
-        [id("outside")]
+        reader
+            .find_slots_with_fields(&[], &[at(&c)], None, 10)
+            .unwrap(),
+        std::slice::from_ref(&outside)
     );
-    assert_eq!(reader.links(&id("outside"), 10).unwrap()[0].target, id("c"));
-    assert_eq!(
-        reader.backlinks(&id("a"), 10).unwrap()[0].from,
-        id("outside")
-    );
-    assert_eq!(reader.backlinks(&id("c"), 10).unwrap()[0].target, id("c"));
+    assert_eq!(reader.slot_links(&outside, 10).unwrap()[0].target, c);
+    assert_eq!(reader.slot_backlinks(&a, 10).unwrap()[0].from, outside);
+    assert_eq!(reader.slot_backlinks(&c, 10).unwrap()[0].target, c);
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("CREATE TRIGGER no_unrelated_delete BEFORE DELETE ON memory_slot WHEN old.entity IN ('outside', 'd') BEGIN SELECT RAISE(ABORT, 'unrelated replay'); END;").unwrap();
+    db.execute_batch(&format!("CREATE TRIGGER no_unrelated_delete BEFORE DELETE ON memory_slot WHEN old.entity IN ('{}', '{}') BEGIN SELECT RAISE(ABORT, 'unrelated replay'); END;", outside.0, d.0)).unwrap();
     undo(ab).unwrap();
     assert_eq!(
-        reader.entity(&id("b")).unwrap().unwrap().components["Contact"].data,
+        reader.slot_entity(&b).unwrap().unwrap().slots["primary"]
+            .slot
+            .value,
         contact("bravo-token")
     );
-    assert_eq!(reader.entity(&id("a")).unwrap().unwrap().id, id("c"));
+    assert_eq!(reader.slot_entity(&a).unwrap().unwrap().id, c);
     assert!(
         reader
-            .history(&id("b"), ab, 10)
+            .slot_history(&b, ab, 10)
             .unwrap()
             .iter()
-            .any(|e| e.kind == EventKind::UndoMerge { merge: ab })
+            .any(|e| e.kind == SlotEventKind::UndoMerge { merge: ab })
     );
     undo(ac).unwrap();
     assert!(undo(ac).is_err());
     assert_eq!(
-        reader.entity(&id("a")).unwrap().unwrap().components["Contact"].data,
+        reader.slot_entity(&a).unwrap().unwrap().slots["primary"]
+            .slot
+            .value,
         contact("update-token")
     );
-    assert_eq!(reader.links(&id("outside"), 10).unwrap()[0].target, id("a"));
-    assert!(reader.backlinks(&id("c"), 10).unwrap().is_empty());
+    assert_eq!(reader.slot_links(&outside, 10).unwrap()[0].target, a);
+    assert!(reader.slot_backlinks(&c, 10).unwrap().is_empty());
     assert_eq!(
-        reader.find(&[], &[at("a")], None, 10).unwrap(),
-        [id("outside")]
+        reader
+            .find_slots_with_fields(&[], &[at(&a)], None, 10)
+            .unwrap(),
+        [outside]
     );
-    assert!(reader.find(&[], &[at("c")], None, 10).unwrap().is_empty());
+    assert!(
+        reader
+            .find_slots_with_fields(&[], &[at(&c)], None, 10)
+            .unwrap()
+            .is_empty()
+    );
     db.execute_batch("DROP TRIGGER no_unrelated_delete")
         .unwrap();
 
-    merge("d", "b");
+    merge(&d, &b);
     let snapshot = || {
-        let entities = reader.find(&[], &[], None, 20).unwrap();
+        let entities = reader.find_slots(&[], None, 20).unwrap();
         let views: Vec<_> = entities
             .iter()
             .map(|id| {
                 (
-                    reader.entity(id).unwrap(),
-                    reader.links(id, 20).unwrap(),
-                    reader.backlinks(id, 20).unwrap(),
-                    reader.history(id, 0, 20).unwrap(),
+                    reader.slot_entity(id).unwrap(),
+                    reader.slot_links(id, 20).unwrap(),
+                    reader.slot_backlinks(id, 20).unwrap(),
+                    reader.slot_history(id, 0, 20).unwrap(),
                 )
             })
             .collect();
         (
             views,
-            reader.search("bravo", 20).unwrap(),
-            reader.search("compass", 20).unwrap(),
+            reader.search_slots("bravo", 20).unwrap(),
+            reader.search_slots("compass", 20).unwrap(),
         )
     };
     let before = snapshot();
@@ -187,69 +228,75 @@ fn chained_undo_updates_canonical_links_without_replaying_unrelated_history() {
 }
 
 #[test]
-fn full_text_indexes_current_components_and_immutable_source_bodies() {
+fn full_text_indexes_current_slots_and_immutable_source_bodies() {
     let (_tmp, _, store) = fixture();
+    let person = reserve(&store, "p");
     let reader = store.reader();
     let body = "Synthetic mailbox: the compass arrived.\nBody continues.";
     assert_eq!(reader.source("mail-1").unwrap().as_deref(), Some(body));
     store.put_source("mail-1", body).unwrap();
     assert!(store.put_source("mail-1", "rewritten").is_err());
     assert_eq!(
-        reader.search("COMPASS", 10).unwrap(),
-        [SearchHit::Source {
+        reader.search_slots("COMPASS", 10).unwrap(),
+        [SlotSearchHit::Source {
             id: "mail-1".into()
         }]
     );
-    set(
+    let first = set(
         &store,
         "mail-1",
-        "p",
+        &person,
+        "primary",
         "Contact",
         contact("lantern@example.invalid"),
     );
     assert_eq!(
-        reader.search("lantern", 10).unwrap(),
-        [SearchHit::Component {
-            entity: id("p"),
-            component: "Contact".into(),
+        reader.search_slots("lantern", 10).unwrap(),
+        [SlotSearchHit::Slot {
+            entity: person.clone(),
+            name: "primary".try_into().unwrap(),
+            type_id: "Contact".into(),
+            event: first,
             source: "mail-1".into()
         }]
     );
     set(
         &store,
         "mail-1",
-        "p",
+        &person,
+        "primary",
         "Contact",
         contact("beacon@example.invalid"),
     );
-    assert!(reader.search("lantern", 10).unwrap().is_empty());
-    let filter = AttributeFilter {
-        component: "Contact".into(),
-        field: "email".into(),
-        value: Value::Text("beacon@example.invalid".into()),
+    assert!(reader.search_slots("lantern", 10).unwrap().is_empty());
+    let filter = SlotFieldFilter {
+        selector: selector("primary", "Contact"),
+        fields: [("email".into(), Value::Text("beacon@example.invalid".into()))].into(),
     };
     assert_eq!(
         reader
-            .find(&["Contact".into()], &[filter], None, 10)
+            .find_slots_with_fields(
+                &[SlotFilter {
+                    selector: selector("primary", "Contact"),
+                    value: None
+                }],
+                &[filter],
+                None,
+                10,
+            )
             .unwrap(),
-        [id("p")]
+        std::slice::from_ref(&person)
     );
     store
-        .apply_trusted(
-            "mail-1",
-            EventKind::Remove {
-                entity: id("p"),
-                component: "Contact".into(),
-            },
-        )
+        .apply_trusted_slot("mail-1", remove_slot(&person, "primary", "Contact"))
         .unwrap();
-    assert!(reader.search("beacon", 10).unwrap().is_empty());
+    assert!(reader.search_slots("beacon", 10).unwrap().is_empty());
     assert!(
         reader
-            .entity(&id("p"))
+            .slot_entity(&person)
             .unwrap()
             .unwrap()
-            .components
+            .slots
             .is_empty()
     );
 }
@@ -257,44 +304,57 @@ fn full_text_indexes_current_components_and_immutable_source_bodies() {
 #[test]
 fn failed_projection_rolls_back_event_and_invocation_receipt() {
     let (_tmp, path, store) = fixture();
+    let (person, creation) = create(&store, "mail-1");
     let db = rusqlite::Connection::open(path).unwrap();
     db.execute_batch("CREATE TRIGGER fail_projection BEFORE INSERT ON memory_slot BEGIN SELECT RAISE(ABORT, 'projection failed'); END;").unwrap();
-    let writer = store.flow_writer().unwrap();
+    let writer = store.slot_writer().unwrap();
     let invocation = InvocationRef {
         run: RunId("test".into()),
         invocation: InvocationId("1".into()),
     };
-    let request = MemoryWrite {
+    let request = SlotWrite {
         source: "mail-1".into(),
-        change: MemoryChange::Set {
-            entity: id("person"),
-            component: "Contact".into(),
-            schema: contact_schema(),
-            data: contact("first@example.invalid"),
-        },
+        change: set_slot(
+            &person,
+            "primary",
+            "Contact",
+            contact("first@example.invalid"),
+        ),
     };
     assert!(block_on(writer.write(invocation.clone(), request.clone())).is_err());
     let reader = store.reader();
-    assert!(reader.entity(&id("person")).unwrap().is_none());
-    assert!(reader.history(&id("person"), 0, 10).unwrap().is_empty());
+    assert!(
+        reader
+            .slot_entity(&person)
+            .unwrap()
+            .unwrap()
+            .slots
+            .is_empty()
+    );
+    assert!(
+        reader
+            .slot_history(&person, creation, 10)
+            .unwrap()
+            .is_empty()
+    );
     db.execute_batch("DROP TRIGGER fail_projection").unwrap();
-    let seq = block_on(writer.write(invocation.clone(), request.clone())).unwrap();
+    let receipt = block_on(writer.write(invocation.clone(), request.clone())).unwrap();
     assert_eq!(
         block_on(writer.write(invocation.clone(), request.clone())).unwrap(),
-        seq
+        receipt
     );
     store.put_source("other", "different evidence").unwrap();
     assert!(
         block_on(writer.write(
             invocation,
-            MemoryWrite {
+            SlotWrite {
                 source: "other".into(),
                 ..request
             }
         ))
         .is_err()
     );
-    assert_eq!(reader.history(&id("person"), 0, 10).unwrap().len(), 1);
+    assert_eq!(reader.slot_history(&person, creation, 10).unwrap().len(), 1);
 }
 
 #[test]
@@ -308,34 +368,49 @@ fn generic_writer_cannot_mutate_protected_state_or_merge_around_it() {
         )
         .is_err()
     );
-    let writer = store.flow_writer().unwrap();
+    let writer = store.slot_writer().unwrap();
     let apply = |n: &str, source: &str, change| {
         block_on(writer.write(
             InvocationRef {
                 run: RunId("test".into()),
                 invocation: InvocationId(n.into()),
             },
-            MemoryWrite {
+            SlotWrite {
                 source: source.into(),
                 change,
             },
         ))
     };
-    for name in ["protected", "alias", "ordinary"] {
-        set(&store, "mail-1", name, "Contact", contact(name));
+    let [protected, alias, ordinary] =
+        ["protected", "alias", "ordinary"].map(|key| reserve(&store, key));
+    for (entity, label) in [
+        (&protected, "protected"),
+        (&alias, "alias"),
+        (&ordinary, "ordinary"),
+    ] {
+        set(
+            &store,
+            "mail-1",
+            entity,
+            "primary",
+            "Contact",
+            contact(label),
+        );
     }
-    let field = || Bindings::from([("id".into(), Value::Text("synthetic".into()))]);
-    set(&store, "mail-1", "protected", "Telegram", field());
+    let telegram = || Value::Record([("id".into(), Value::Text("synthetic".into()))].into());
+    set(
+        &store,
+        "mail-1",
+        &protected,
+        "destination",
+        "Telegram",
+        telegram(),
+    );
     assert!(
         apply(
             "1",
             "mail-1",
-            MemoryChange::Set {
-                entity: id("protected"),
-                component: "Telegram".into(),
-                schema: [("id".into(), Type::Text)].into(),
-                data: field()
-            }
+            set_slot(&protected, "destination", "Telegram", telegram())
         )
         .is_err()
     );
@@ -343,43 +418,34 @@ fn generic_writer_cannot_mutate_protected_state_or_merge_around_it() {
         apply(
             "2",
             "mail-1",
-            MemoryChange::Remove {
-                entity: id("protected"),
-                component: "Telegram".into()
-            }
+            remove_slot(&protected, "destination", "Telegram")
         )
         .is_err()
     );
     store
-        .apply_trusted(
+        .apply_trusted_slot(
             "mail-1",
-            EventKind::Merge {
-                from: id("protected"),
-                into: id("alias"),
+            SlotChange::Merge {
+                from: protected.clone(),
+                into: alias.clone(),
             },
         )
         .unwrap();
     store
-        .apply_trusted(
-            "mail-1",
-            EventKind::Remove {
-                entity: id("alias"),
-                component: "Telegram".into(),
-            },
-        )
+        .apply_trusted_slot("mail-1", remove_slot(&alias, "destination", "Telegram"))
         .unwrap();
     for (seq, from, into) in [
-        ("3", "alias", "ordinary"),
-        ("4", "ordinary", "alias"),
-        ("5", "ordinary", "protected"),
+        ("3", &alias, &ordinary),
+        ("4", &ordinary, &alias),
+        ("5", &ordinary, &protected),
     ] {
         assert!(
             apply(
                 seq,
                 "mail-1",
-                MemoryChange::Merge {
-                    from: id(from),
-                    into: id(into)
+                SlotChange::Merge {
+                    from: from.clone(),
+                    into: into.clone()
                 }
             )
             .is_err()
@@ -389,10 +455,7 @@ fn generic_writer_cannot_mutate_protected_state_or_merge_around_it() {
         apply(
             "6",
             "missing-source",
-            MemoryChange::Remove {
-                entity: id("ordinary"),
-                component: "Contact".into()
-            }
+            remove_slot(&ordinary, "primary", "Contact")
         )
         .is_err()
     );
@@ -400,12 +463,12 @@ fn generic_writer_cannot_mutate_protected_state_or_merge_around_it() {
         apply(
             "7",
             "mail-1",
-            MemoryChange::Set {
-                entity: id("ordinary"),
-                component: "Contact".into(),
-                schema: [("email".into(), Type::Bool)].into(),
-                data: contact("ordinary")
-            }
+            set_slot(
+                &ordinary,
+                "primary",
+                "Contact",
+                Value::Record([("email".into(), Value::Bool(true))].into())
+            )
         )
         .is_err()
     );
@@ -413,41 +476,22 @@ fn generic_writer_cannot_mutate_protected_state_or_merge_around_it() {
         apply(
             "8",
             "mail-1",
-            MemoryChange::Set {
-                entity: id("ordinary"),
-                component: "Contact".into(),
-                schema: contact_schema(),
-                data: field()
-            }
+            set_slot(&ordinary, "primary", "Contact", telegram())
         )
         .is_err()
     );
     assert_eq!(
-        store
-            .reader()
-            .history(&id("ordinary"), 0, 10)
-            .unwrap()
-            .len(),
+        store.reader().slot_history(&ordinary, 0, 10).unwrap().len(),
         1
     );
-    assert!(
-        apply(
-            "9",
-            "mail-1",
-            MemoryChange::Remove {
-                entity: id("ordinary"),
-                component: "Contact".into()
-            }
-        )
-        .is_ok()
-    );
+    assert!(apply("9", "mail-1", remove_slot(&ordinary, "primary", "Contact")).is_ok());
     assert!(
         store
             .reader()
-            .entity(&id("ordinary"))
+            .slot_entity(&ordinary)
             .unwrap()
             .unwrap()
-            .components
+            .slots
             .is_empty()
     );
 }
@@ -465,6 +509,7 @@ fn channel_and_memory_tables_share_one_file_per_user() {
     let a_channels = SqliteJournal::open(&path_a).unwrap();
     let b_channels = SqliteJournal::open(&path_b).unwrap();
     let b = support::open(&path_b);
+    let contact_a = reserve(&a, "contact");
     let stream = StreamKey {
         plugin: "synthetic-mail".into(),
         direction: Direction::Inbound,
@@ -481,7 +526,8 @@ fn channel_and_memory_tables_share_one_file_per_user() {
     set(
         &a,
         "mail-1",
-        "contact",
+        &contact_a,
+        "primary",
         "Contact",
         contact("user-a@example.invalid"),
     );
@@ -495,9 +541,9 @@ fn channel_and_memory_tables_share_one_file_per_user() {
         .unwrap(),
         (1, 1)
     );
-    assert!(b.reader().entity(&id("contact")).unwrap().is_none());
+    assert!(b.reader().slot_entity(&contact_a).unwrap().is_none());
     assert!(b.reader().source("mail-1").unwrap().is_none());
-    assert!(b.reader().search("compass", 10).unwrap().is_empty());
+    assert!(b.reader().search_slots("compass", 10).unwrap().is_empty());
     assert!(
         block_on(b_channels.read_after(stream.clone(), 0, 10))
             .unwrap()
@@ -505,10 +551,12 @@ fn channel_and_memory_tables_share_one_file_per_user() {
     );
     b.put_source("mail-1", "Different user's synthetic letter")
         .unwrap();
+    let contact_b = reserve(&b, "contact");
     set(
         &b,
         "mail-1",
-        "contact",
+        &contact_b,
+        "primary",
         "Contact",
         contact("user-b@example.invalid"),
     );
@@ -518,21 +566,15 @@ fn channel_and_memory_tables_share_one_file_per_user() {
         [event]
     );
     assert_eq!(
-        a.reader()
-            .entity(&id("contact"))
-            .unwrap()
-            .unwrap()
-            .components["Contact"]
-            .data,
+        a.reader().slot_entity(&contact_a).unwrap().unwrap().slots["primary"]
+            .slot
+            .value,
         contact("user-a@example.invalid")
     );
     assert_eq!(
-        b.reader()
-            .entity(&id("contact"))
-            .unwrap()
-            .unwrap()
-            .components["Contact"]
-            .data,
+        b.reader().slot_entity(&contact_b).unwrap().unwrap().slots["primary"]
+            .slot
+            .value,
         contact("user-b@example.invalid")
     );
 }

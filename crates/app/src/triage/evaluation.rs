@@ -282,7 +282,7 @@ async fn drive_one(host: &UserHost, run: &RunId) -> Result<End> {
             Err(
                 cynosure_flow_executor::Error::Think(_)
                 | cynosure_flow_executor::Error::Validation(_)
-                | cynosure_flow_executor::Error::Memory(_),
+                | cynosure_flow_executor::Error::SlotWrite(_),
             ) => return Ok(End::Failed),
             Err(err) => return Err(err.into()),
         };

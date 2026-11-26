@@ -133,15 +133,8 @@ impl Semantics for HostSemantics {
     fn validate_flow(
         &self,
         _: &Flow,
-        registrations: &BTreeMap<String, PluginRegistration>,
+        _: &BTreeMap<String, PluginRegistration>,
     ) -> std::result::Result<(), String> {
-        if registrations
-            .values()
-            .flat_map(|p| &p.nodes)
-            .any(|node| !node.component_requirements.is_empty())
-        {
-            return Err("legacy component requirements are not supported by this host".into());
-        }
         Ok(())
     }
 
@@ -149,17 +142,6 @@ impl Semantics for HostSemantics {
         value_matches_type(value, schema)
             .then_some(())
             .ok_or_else(|| "invalid typed value".into())
-    }
-
-    fn validate_components(
-        &self,
-        node: &NodeRegistration,
-        _: &Bindings,
-    ) -> std::result::Result<(), String> {
-        if !node.component_requirements.is_empty() {
-            return Err("legacy component requirements are not supported by this host".into());
-        }
-        Ok(())
     }
 
     fn slot_schema(&self, id: &SlotTypeId) -> std::result::Result<Type, SlotLookupError> {
@@ -284,7 +266,7 @@ impl UserHost {
                     key: notification_node(),
                     inputs: [("message".into(), Type::Text)].into(),
                     outputs: BTreeMap::new(),
-                    component_requirements: vec![],
+                    slot_requirements: vec![],
                     approval: CapabilityApproval::NotRequired,
                 }],
                 events: BTreeMap::new(),

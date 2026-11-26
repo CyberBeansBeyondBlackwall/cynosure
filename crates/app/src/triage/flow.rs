@@ -26,6 +26,7 @@ pub fn flow() -> Flow {
             name: name.into(),
         },
         add_approval: false,
+        overrides: vec![],
     };
     let sender_type = Type::Optional(Box::new(Type::Text));
     let mut flow = Flow {

@@ -5,14 +5,14 @@ use std::{path::Path, sync::Arc};
 use cynosure_base_types::ComponentCatalog;
 use cynosure_contract::{
     channel::{InvocationId, InvocationRef, RunId},
-    memory::{MemoryChange, MemoryWrite, MemoryWriter},
+    slot::{SlotChange, SlotWrite, SlotWriter},
     types::{EntityId, Value},
 };
 use cynosure_memory_store::{
-    ChoiceKind, CurationChoice, EventKind, MemoryReader, MemoryStore, QuestionKind, rebuild,
+    ChoiceKind, CurationChoice, MemoryReader, MemoryStore, QuestionKind, SlotEventKind, rebuild,
     register_structure_components,
 };
-use support::{contact, contact_schema, id, scratch, set};
+use support::{contact, remove_slot, reserve, scratch, set, set_slot, written};
 
 const EVIDENCE: &str = "mail-1";
 const USER: &str = "user-action";
@@ -30,7 +30,7 @@ fn open(path: &Path) -> Arc<MemoryStore> {
     Arc::new(MemoryStore::open(path, catalog(), ["Contact".into()].into()).unwrap())
 }
 
-fn fixture(path: &Path) -> Arc<MemoryStore> {
+fn fixture(path: &Path) -> (Arc<MemoryStore>, [EntityId; 4]) {
     let db = open(path);
     db.put_source(
         EVIDENCE,
@@ -39,16 +39,19 @@ fn fixture(path: &Path) -> Arc<MemoryStore> {
     .unwrap();
     db.put_source(USER, "Authenticated user answered the structure question.")
         .unwrap();
-    for entity in ["a", "b", "c", "d"] {
+    let mut ids = ["a", "b", "c", "d"].map(|key| reserve(&db, key));
+    ids.sort(); // Tests assert ID order, not the order of UUID allocation.
+    for entity in &ids {
         set(
             &db,
             EVIDENCE,
             entity,
+            "primary",
             "Contact",
             contact("synthetic@example.test"),
         );
     }
-    db
+    (db, ids)
 }
 
 fn choice(read: &MemoryReader, question: &EntityId, kind: ChoiceKind) -> CurationChoice {
@@ -63,43 +66,45 @@ fn choice(read: &MemoryReader, question: &EntityId, kind: ChoiceKind) -> Curatio
         .unwrap()
 }
 
-fn merge(from: &str, into: &str) -> EventKind {
-    EventKind::Merge {
-        from: id(from),
-        into: id(into),
-    }
+fn merge(db: &MemoryStore, from: &EntityId, into: &EntityId) -> i64 {
+    written(
+        db.apply_trusted_slot(
+            USER,
+            SlotChange::Merge {
+                from: from.clone(),
+                into: into.clone(),
+            },
+        )
+        .unwrap(),
+    )
 }
 
 #[test]
 fn phantom_approval_rejection_and_typed_evidence_questions() {
     let temp = scratch();
     let path = temp.path().join("memory.sqlite");
-    let db = fixture(&path);
+    let (db, [a, b, c, d]) = fixture(&path);
     let agent = db.proposal_writer().unwrap();
     let curator = db.curator().unwrap();
     let read = db.reader();
-    let tag = id("tag");
-    let spare = id("spare");
-    let possible = id("possible-match");
+    let tag = reserve(&db, "tag");
+    let spare = reserve(&db, "spare");
+    let possible = reserve(&db, "possible-match");
+    let invalid = reserve(&db, "invalid-match");
+    let missing = reserve(&db, "missing-tag");
 
     let tag_event = agent.propose_tag(EVIDENCE, &tag, "Field team").unwrap();
-    agent.associate(EVIDENCE, &id("b"), &tag).unwrap();
-    agent.associate(EVIDENCE, &id("a"), &tag).unwrap();
-    let match_event = agent
-        .propose_match(EVIDENCE, &possible, &id("a"), &id("b"))
-        .unwrap();
+    agent.associate(EVIDENCE, &b, &tag).unwrap();
+    agent.associate(EVIDENCE, &a, &tag).unwrap();
+    let match_event = agent.propose_match(EVIDENCE, &possible, &a, &b).unwrap();
     agent
         .propose_tag(EVIDENCE, &spare, "Other field team")
         .unwrap();
-    agent.associate(EVIDENCE, &id("c"), &spare).unwrap();
+    agent.associate(EVIDENCE, &c, &spare).unwrap();
     assert!(agent.propose_tag(EVIDENCE, &tag, "Overwritten").is_err());
-    assert!(agent.associate(EVIDENCE, &id("a"), &id("missing")).is_err());
-    assert!(agent.associate(EVIDENCE, &id("a"), &id("b")).is_err());
-    assert!(
-        agent
-            .propose_match(EVIDENCE, &id("invalid"), &tag, &id("b"))
-            .is_err()
-    );
+    assert!(agent.associate(EVIDENCE, &a, &missing).is_err());
+    assert!(agent.associate(EVIDENCE, &a, &b).is_err());
+    assert!(agent.propose_match(EVIDENCE, &invalid, &tag, &b).is_err());
 
     let questions = read.open_questions(0, 2).unwrap();
     assert_eq!(questions[0].event, tag_event);
@@ -117,18 +122,15 @@ fn phantom_approval_rejection_and_typed_evidence_questions() {
     assert_eq!(
         questions[1].kind,
         QuestionKind::UncertainMatch {
-            from: id("a"),
-            into: id("b")
+            from: a.clone(),
+            into: b.clone()
         }
     );
     assert_eq!(
         questions[1].choices.each_ref().map(CurationChoice::kind),
         [ChoiceKind::ConfirmMatch, ChoiceKind::KeepSeparate]
     );
-    assert_eq!(
-        questions[1].choices[0].endpoints(),
-        Some((&id("a"), &id("b")))
-    );
+    assert_eq!(questions[1].choices[0].endpoints(), Some((&a, &b)));
     assert_eq!(questions[1].evidence, EVIDENCE);
     assert!(
         read.source(&questions[1].evidence)
@@ -140,7 +142,7 @@ fn phantom_approval_rejection_and_typed_evidence_questions() {
 
     assert_eq!(
         read.find_tagged(&tag, false, None, 10).unwrap(),
-        [id("a"), id("b")]
+        [a.clone(), b.clone()]
     );
     assert!(read.find_tagged(&tag, true, None, 10).unwrap().is_empty());
     let approve = &questions[0].choices[0];
@@ -154,12 +156,15 @@ fn phantom_approval_rejection_and_typed_evidence_questions() {
     );
     let approval = curator.decide(USER, approve).unwrap();
     assert!(curator.decide(USER, reject).is_err());
-    assert_eq!(read.find_tagged(&tag, true, None, 1).unwrap(), [id("a")]);
     assert_eq!(
-        read.find_tagged(&tag, true, Some(&id("a")), 1).unwrap(),
-        [id("b")]
+        read.find_tagged(&tag, true, None, 1).unwrap(),
+        std::slice::from_ref(&a)
     );
-    let history = read.history(&tag, 0, 99).unwrap();
+    assert_eq!(
+        read.find_tagged(&tag, true, Some(&a), 1).unwrap(),
+        std::slice::from_ref(&b)
+    );
+    let history = read.slot_history(&tag, 0, 99).unwrap();
     assert_eq!(
         history.iter().map(|event| event.id).collect::<Vec<_>>(),
         [tag_event, approval]
@@ -169,18 +174,18 @@ fn phantom_approval_rejection_and_typed_evidence_questions() {
     curator
         .decide(USER, &choice(&read, &spare, ChoiceKind::RejectTag))
         .unwrap();
-    assert!(agent.associate(EVIDENCE, &id("d"), &spare).is_err());
+    assert!(agent.associate(EVIDENCE, &d, &spare).is_err());
     assert!(
         read.find_tagged(&spare, false, None, 99)
             .unwrap()
             .is_empty()
     );
     assert_eq!(read.open_questions(0, 99).unwrap().len(), 1);
-    assert_eq!(read.links(&id("c"), 10).unwrap()[0].target, spare); // retained evidence
+    assert_eq!(read.slot_links(&c, 10).unwrap()[0].target, spare); // retained evidence
     rebuild(&path).unwrap();
     assert_eq!(
         read.find_tagged(&tag, true, None, 99).unwrap(),
-        [id("a"), id("b")]
+        [a.clone(), b.clone()]
     );
     assert!(
         read.find_tagged(&spare, false, None, 99)
@@ -193,21 +198,21 @@ fn phantom_approval_rejection_and_typed_evidence_questions() {
 fn synonyms_retarget_marks_and_undo_restores_raw_refs_after_rebuild() {
     let temp = scratch();
     let path = temp.path().join("memory.sqlite");
-    let db = fixture(&path);
+    let (db, [a, b, c, d]) = fixture(&path);
     let read = db.reader();
     let agent = db.proposal_writer().unwrap();
     let curator = db.curator().unwrap();
-    let tag = id("tag");
-    let alias = id("alias");
-    let other = id("other");
+    let tag = reserve(&db, "tag");
+    let alias = reserve(&db, "alias");
+    let other = reserve(&db, "other");
     for (id, label) in [(&tag, "Atlas"), (&alias, "Map book"), (&other, "Gazetteer")] {
         agent.propose_tag(EVIDENCE, id, label).unwrap();
     }
     curator
         .decide(USER, &choice(&read, &tag, ChoiceKind::ApproveTag))
         .unwrap();
-    for (entity, target) in [("a", &tag), ("b", &alias), ("c", &alias), ("c", &tag)] {
-        agent.associate(EVIDENCE, &id(entity), target).unwrap();
+    for (entity, target) in [(&a, &tag), (&b, &alias), (&c, &alias), (&c, &tag)] {
+        agent.associate(EVIDENCE, entity, target).unwrap();
     }
     let approve_alias = choice(&read, &alias, ChoiceKind::ApproveTag);
     let merge_alias = read.synonym_choice(&approve_alias, &tag).unwrap();
@@ -217,61 +222,57 @@ fn synonyms_retarget_marks_and_undo_restores_raw_refs_after_rebuild() {
     let merged = curator.decide(USER, &merge_alias).unwrap();
     assert!(curator.decide(USER, &approve_alias).is_err());
     assert!(curator.decide(USER, &merge_other).is_err()); // target changed
-    assert!(
-        db.apply_trusted(USER, EventKind::UndoMerge { merge: merged })
-            .is_err()
-    );
-    assert_eq!(read.entity(&alias).unwrap().unwrap().id, tag);
-    assert_eq!(read.links(&id("b"), 10).unwrap()[0].target, tag);
+    assert!(db.undo_merge(USER, merged).is_err());
+    assert_eq!(read.slot_entity(&alias).unwrap().unwrap().id, tag);
+    assert_eq!(read.slot_links(&b, 10).unwrap()[0].target, tag);
     assert_eq!(
         read.find_tagged(&alias, true, None, 99).unwrap(),
-        [id("a"), id("b"), id("c")]
+        [a.clone(), b.clone(), c.clone()]
     );
 
-    agent.associate(EVIDENCE, &id("d"), &alias).unwrap();
-    let related = db.apply_trusted(USER, merge("a", "b")).unwrap();
-    let snapshot = read.entity(&id("a")).unwrap().unwrap();
+    agent.associate(EVIDENCE, &d, &alias).unwrap();
+    let related = merge(&db, &a, &b);
+    let snapshot = read.slot_entity(&a).unwrap().unwrap();
     rebuild(&path).unwrap();
-    assert_eq!(read.entity(&id("a")).unwrap().unwrap(), snapshot);
+    assert_eq!(read.slot_entity(&a).unwrap().unwrap(), snapshot);
     assert_eq!(
         read.find_tagged(&tag, true, None, 99).unwrap(),
-        [id("b"), id("c"), id("d")]
+        [b.clone(), c.clone(), d.clone()]
     );
     assert!(curator.undo_tag_merge(USER, related).is_err());
 
     curator.undo_tag_merge(USER, merged).unwrap();
     assert!(curator.undo_tag_merge(USER, merged).is_err());
     assert!(curator.decide(USER, &approve_alias).is_err()); // merge/undo must not revive an old choice
-    assert_eq!(read.entity(&alias).unwrap().unwrap().id, alias);
+    assert_eq!(read.slot_entity(&alias).unwrap().unwrap().id, alias);
     assert_eq!(
         read.find_tagged(&tag, true, None, 99).unwrap(),
-        [id("b"), id("c")]
+        [b.clone(), c.clone()]
     );
     assert_eq!(
         read.find_tagged(&alias, false, None, 99).unwrap(),
-        [id("b"), id("c"), id("d")]
+        [b.clone(), c.clone(), d.clone()]
     );
     assert!(read.find_tagged(&alias, true, None, 99).unwrap().is_empty());
-    db.apply_trusted(USER, EventKind::UndoMerge { merge: related })
-        .unwrap();
+    db.undo_merge(USER, related).unwrap();
     for rebuild_now in [false, true] {
         if rebuild_now {
             rebuild(&path).unwrap();
         }
         assert_eq!(
             read.find_tagged(&tag, true, None, 99).unwrap(),
-            [id("a"), id("c")]
+            [a.clone(), c.clone()]
         );
         assert_eq!(
             read.find_tagged(&alias, false, None, 99).unwrap(),
-            [id("b"), id("c"), id("d")]
+            [b.clone(), c.clone(), d.clone()]
         );
-        assert_eq!(read.links(&id("d"), 10).unwrap()[0].target, alias);
+        assert_eq!(read.slot_links(&d, 10).unwrap()[0].target, alias);
         assert!(
-            read.history(&alias, 0, 99)
+            read.slot_history(&alias, 0, 99)
                 .unwrap()
                 .iter()
-                .any(|e| matches!(e.kind, EventKind::UndoMerge { merge } if merge == merged))
+                .any(|e| matches!(e.kind, SlotEventKind::UndoMerge { merge } if merge == merged))
         );
     }
 }
@@ -280,61 +281,55 @@ fn synonyms_retarget_marks_and_undo_restores_raw_refs_after_rebuild() {
 fn match_choices_check_both_current_endpoints_under_the_write_transaction() {
     let temp = scratch();
     let path = temp.path().join("memory.sqlite");
-    let db = fixture(&path);
+    let (db, [a, b, c, _]) = fixture(&path);
     let agent = db.proposal_writer().unwrap();
     let curator = db.curator().unwrap();
     let read = db.reader();
-    let question = id("match");
-    agent
-        .propose_match(EVIDENCE, &question, &id("a"), &id("b"))
-        .unwrap();
+    let question = reserve(&db, "match");
+    agent.propose_match(EVIDENCE, &question, &a, &b).unwrap();
     let confirm = choice(&read, &question, ChoiceKind::ConfirmMatch);
     let keep = choice(&read, &question, ChoiceKind::KeepSeparate);
 
     // Write with a separately opened store while the displayed choice exists.
     let other = open(&path);
-    let m = other.apply_trusted(USER, merge("b", "c")).unwrap();
+    let m = merge(&other, &b, &c);
     assert!(curator.decide(USER, &confirm).is_err());
     assert!(curator.decide(USER, &keep).is_err());
     assert_eq!(
         choice(&read, &question, ChoiceKind::ConfirmMatch).endpoints(),
-        Some((&id("a"), &id("c")))
+        Some((&a, &c))
     );
-    other
-        .apply_trusted(USER, EventKind::UndoMerge { merge: m })
-        .unwrap();
+    other.undo_merge(USER, m).unwrap();
     rebuild(&path).unwrap();
     assert!(curator.decide(USER, &confirm).is_err()); // same IDs, different revisions
-    assert_eq!(read.history(&question, 0, 99).unwrap().len(), 1);
+    assert_eq!(read.slot_history(&question, 0, 99).unwrap().len(), 1);
     let confirm = choice(&read, &question, ChoiceKind::ConfirmMatch);
     assert!(curator.decide("unknown-decision-source", &confirm).is_err());
-    assert_eq!(read.entity(&id("a")).unwrap().unwrap().id, id("a"));
+    assert_eq!(read.slot_entity(&a).unwrap().unwrap().id, a.clone());
     curator.decide(USER, &confirm).unwrap();
     assert!(curator.decide(USER, &confirm).is_err());
-    assert_eq!(read.entity(&id("a")).unwrap().unwrap().id, id("b"));
+    assert_eq!(read.slot_entity(&a).unwrap().unwrap().id, b.clone());
     assert!(read.open_questions(0, 99).unwrap().is_empty());
     rebuild(&path).unwrap();
-    assert_eq!(read.entity(&id("a")).unwrap().unwrap().id, id("b"));
+    assert_eq!(read.slot_entity(&a).unwrap().unwrap().id, b.clone());
     assert!(read.open_questions(0, 99).unwrap().is_empty());
 }
 
 #[test]
-fn generic_flow_cannot_edit_curated_components_or_merge_protected_aliases() {
+fn generic_flow_cannot_edit_curated_slots_or_merge_protected_aliases() {
     let temp = scratch();
-    let db = fixture(&temp.path().join("memory.sqlite"));
+    let (db, [a, b, c, _]) = fixture(&temp.path().join("memory.sqlite"));
     let agent = db.proposal_writer().unwrap();
     let curator = db.curator().unwrap();
     let read = db.reader();
-    let flow = db.flow_writer().unwrap();
-    let tag = id("tag");
-    let alias = id("alias");
-    let question = id("match");
+    let flow = db.slot_writer().unwrap();
+    let tag = reserve(&db, "tag");
+    let alias = reserve(&db, "alias");
+    let question = reserve(&db, "match");
     agent.propose_tag(EVIDENCE, &tag, "Atlas").unwrap();
     agent.propose_tag(EVIDENCE, &alias, "Map book").unwrap();
-    agent.associate(EVIDENCE, &id("a"), &alias).unwrap();
-    agent
-        .propose_match(EVIDENCE, &question, &id("a"), &id("b"))
-        .unwrap();
+    agent.associate(EVIDENCE, &a, &alias).unwrap();
+    agent.propose_match(EVIDENCE, &question, &a, &b).unwrap();
     curator
         .decide(USER, &choice(&read, &tag, ChoiceKind::ApproveTag))
         .unwrap();
@@ -352,17 +347,18 @@ fn generic_flow_cannot_edit_curated_components_or_merge_protected_aliases() {
                     run: RunId("flow".into()),
                     invocation: InvocationId(invocation.to_string()),
                 },
-                MemoryWrite {
+                SlotWrite {
                     source: EVIDENCE.into(),
                     change: $change,
                 },
             ))
         }};
     }
-    let catalog = catalog();
-    for (entity, kind) in [(tag, TAG), (question.clone(), MATCH), (id("a"), MARKS)] {
-        let component = &read.entity(&entity).unwrap().unwrap().components[kind];
-        let mut forged = component.data.clone();
+    for (entity, kind) in [(&tag, TAG), (&question, MATCH), (&a, MARKS)] {
+        let view = read.slot_entity(entity).unwrap().unwrap();
+        let Value::Record(mut forged) = view.slots[kind].slot.value.clone() else {
+            panic!("expected structure record");
+        };
         if kind != MARKS {
             forged.insert(
                 "status".into(),
@@ -372,63 +368,40 @@ fn generic_flow_cannot_edit_curated_components_or_merge_protected_aliases() {
                 },
             );
         }
-        assert!(
-            write!(MemoryChange::Set {
-                entity: entity.clone(),
-                component: kind.into(),
-                schema: catalog.description(kind).unwrap().fields.clone(),
-                data: forged.clone()
-            })
-            .is_err()
-        );
-        assert!(
-            write!(MemoryChange::Remove {
-                entity: entity.clone(),
-                component: kind.into()
-            })
-            .is_err()
-        );
-        assert!(
-            db.apply_trusted(
-                USER,
-                EventKind::Set {
-                    entity,
-                    component: kind.into(),
-                    data: forged
-                }
-            )
-            .is_err()
-        );
+        let change = set_slot(entity, kind, kind, Value::Record(forged));
+        assert!(write!(change.clone()).is_err());
+        assert!(write!(remove_slot(entity, kind, kind)).is_err());
+        assert!(db.apply_trusted_slot(USER, change).is_err());
     }
     assert!(
-        write!(MemoryChange::Set {
-            entity: alias.clone(),
-            component: "Contact".into(),
-            schema: contact_schema(),
-            data: contact("new@example.test")
-        })
+        write!(set_slot(
+            &alias,
+            "primary",
+            "Contact",
+            contact("new@example.test")
+        ))
         .is_err()
     );
-    for (from, into) in [("a", "alias"), ("alias", "a"), ("a", "match"), ("a", "b")] {
+    for (from, into) in [(&a, &alias), (&alias, &a), (&a, &question), (&a, &b)] {
         assert!(
-            write!(MemoryChange::Merge {
-                from: id(from),
-                into: id(into)
+            write!(SlotChange::Merge {
+                from: from.clone(),
+                into: into.clone()
             })
             .is_err()
         );
     }
     assert!(
-        write!(MemoryChange::Merge {
-            from: id("c"),
-            into: id("a")
+        write!(SlotChange::Merge {
+            from: c.clone(),
+            into: a.clone()
         })
         .is_ok()
     );
     assert!(
-        write!(MemoryChange::Merge {
-            from: id("b"),
-            into: id("c")
+        write!(SlotChange::Merge {
+            from: b.clone(),
+            into: c.clone()
         })
         .is_err()
     );
@@ -436,25 +409,31 @@ fn generic_flow_cannot_edit_curated_components_or_merge_protected_aliases() {
         .decide(USER, &choice(&read, &question, ChoiceKind::KeepSeparate))
         .unwrap();
     assert!(
-        write!(MemoryChange::Merge {
-            from: id("c"),
-            into: id("b")
+        write!(SlotChange::Merge {
+            from: c.clone(),
+            into: b.clone()
         })
         .is_err()
     );
     assert!(read.open_questions(0, 99).unwrap().is_empty());
-    assert_eq!(read.find_tagged(&alias, true, None, 99).unwrap(), [id("a")]);
+    assert_eq!(
+        read.find_tagged(&alias, true, None, 99).unwrap(),
+        std::slice::from_ref(&a)
+    );
 }
 
 #[test]
-fn legacy_catalog_reopens_but_opt_in_cannot_rewrite_it_or_allowlist_reserved_kinds() {
+fn catalog_without_structure_reopens_but_cannot_be_rewritten_or_allowlist_reserved_kinds() {
     let (_temp, path, db) = support::fixture();
+    let a = reserve(&db, "a");
+    let tag = reserve(&db, "tag");
     set(
         &db,
         EVIDENCE,
-        "a",
+        &a,
+        "primary",
         "Contact",
-        contact("legacy@example.test"),
+        contact("synthetic@example.test"),
     );
     drop(db);
     let db = support::open(&path);
@@ -462,7 +441,7 @@ fn legacy_catalog_reopens_but_opt_in_cannot_rewrite_it_or_allowlist_reserved_kin
     assert!(db.curator().is_err());
     assert!(
         db.reader()
-            .find_tagged(&id("tag"), true, None, 10)
+            .find_tagged(&tag, true, None, 10)
             .unwrap()
             .is_empty()
     );
@@ -478,7 +457,7 @@ fn legacy_catalog_reopens_but_opt_in_cannot_rewrite_it_or_allowlist_reserved_kin
     assert!(
         support::open(&path)
             .reader()
-            .entity(&id("a"))
+            .slot_entity(&a)
             .unwrap()
             .is_some()
     );
@@ -492,4 +471,25 @@ fn legacy_catalog_reopens_but_opt_in_cannot_rewrite_it_or_allowlist_reserved_kin
             .is_err()
         );
     }
+}
+
+#[test]
+fn proposals_reject_caller_chosen_uuids_without_a_reservation() {
+    let temp = scratch();
+    let (db, [a, b, ..]) = fixture(&temp.path().join("memory.sqlite"));
+    let writer = db.proposal_writer().unwrap();
+    let tag = EntityId("f7c7882b-f5c7-4b85-b57d-2c061598e85c".into());
+    let pair = EntityId("0e3c33b8-8509-4c38-bdca-f398363163e1".into());
+    assert!(
+        writer
+            .propose_tag(EVIDENCE, &tag, "Synthetic group")
+            .is_err()
+    );
+    assert!(writer.propose_match(EVIDENCE, &pair, &a, &b).is_err());
+    let read = db.reader();
+    for id in [&tag, &pair] {
+        assert!(read.slot_entity(id).unwrap().is_none());
+        assert!(read.slot_history(id, 0, 10).unwrap().is_empty());
+    }
+    assert!(read.open_questions(0, 10).unwrap().is_empty());
 }

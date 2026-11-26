@@ -322,19 +322,6 @@ impl Semantics for Domain {
         );
         Ok(frozen)
     }
-    fn validate_components(
-        &self,
-        node: &NodeRegistration,
-        inputs: &Bindings,
-    ) -> Result<(), String> {
-        if node.component_requirements.is_empty()
-            || matches!(&inputs["recipient"], Value::EntityRef(entity) if entity.0.starts_with("fixed:") || self.recipient.lock().unwrap().is_some())
-        {
-            Ok(())
-        } else {
-            Err("missing Contact".into())
-        }
-    }
     fn timer_deadline(&self, now_ms: i64, delay: &DurationValue) -> Result<i64, String> {
         now_ms
             .checked_add(delay.amount.as_i64().ok_or("invalid delay")?)
@@ -395,7 +382,7 @@ pub fn plugin(
             inputs,
             outputs,
             approval,
-            component_requirements: vec![],
+            slot_requirements: vec![],
         }],
         events: BTreeMap::new(),
     }

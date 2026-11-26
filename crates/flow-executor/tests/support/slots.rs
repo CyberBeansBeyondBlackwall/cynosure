@@ -3,7 +3,6 @@ use cynosure_contract::{
     ContractFuture,
     channel::InvocationRef,
     flow::{DataEdge, PortRef, SlotNameOverride},
-    plugin::NodeSlotRequirements,
     slot::{
         Slot, SlotChange, SlotName, SlotReadSpec, SlotRequirement, SlotSelector, SlotWrite,
         SlotWriteReceipt, SlotWriteSpec, SlotWriter,
@@ -69,6 +68,7 @@ fn named_read_checkpoints_a_fresh_value_for_literal_dispatch() {
         Node::Plugin {
             node: plugins[0].nodes[0].key.clone(),
             add_approval: false,
+            overrides: vec![],
         },
     );
     flow.control_edges.insert(
@@ -165,7 +165,7 @@ fn sender(
     ApprovalIngress,
     cynosure_contract::plugin::NodeKey,
 ) {
-    let mail = plugin(
+    let mut mail = plugin(
         "mail",
         "send",
         Ports::from([("recipient".into(), Type::EntityRef)]),
@@ -173,20 +173,11 @@ fn sender(
         approval,
     );
     let key = mail.nodes[0].key.clone();
-    let (exec, ingress) = Executor::wire_with_slot_requirements(
-        h.journal.clone(),
-        h.model.clone(),
-        h.domain.clone(),
-        [mail],
-        [NodeSlotRequirements {
-            key: key.clone(),
-            requirements: vec![SlotRequirement {
-                input: "recipient".into(),
-                type_id: "Text".into(),
-            }],
-        }],
-    )
-    .unwrap();
+    mail.nodes[0].slot_requirements.push(SlotRequirement {
+        input: "recipient".into(),
+        type_id: "Text".into(),
+    });
+    let (exec, ingress) = h.wire(vec![mail]);
     (exec, ingress, key)
 }
 
@@ -198,7 +189,7 @@ fn overrides_can_only_narrow_declared_requirements_and_do_not_waive_approval() {
     *h.domain.allow_slot_dispatch.lock().unwrap() = true;
     let (exec, ingress, key) = sender(&h, CapabilityApproval::Required);
     let flow = |input: &str, type_id: &str| {
-        one(Node::PluginWithSlots {
+        one(Node::Plugin {
             node: key.clone(),
             add_approval: false,
             overrides: vec![SlotNameOverride {
@@ -251,6 +242,7 @@ fn unnamed_requirements_recheck_fresh_slots_and_unsupported_dispatch_fails_close
         one(Node::Plugin {
             node,
             add_approval: false,
+            overrides: vec![],
         }),
         Start::Manual(Bindings::from([(
             "recipient".into(),
@@ -433,6 +425,7 @@ fn approval_does_not_follow_an_unnamed_requirement_to_a_different_slot() {
         one(Node::Plugin {
             node,
             add_approval: false,
+            overrides: vec![],
         }),
         Start::Manual(Bindings::from([(
             "recipient".into(),

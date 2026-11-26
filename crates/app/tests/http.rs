@@ -154,6 +154,7 @@ async fn pending_approval_survives_restart_then_http_resumes_run() {
                         name: "notify".into(),
                     },
                     add_approval: true,
+                    overrides: vec![],
                 },
             )]
             .into(),

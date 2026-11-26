@@ -2,15 +2,12 @@ use std::{collections::BTreeSet, fmt};
 
 use cynosure_contract::{
     flow::Node,
-    plugin::NodeSlotRequirements,
+    plugin::NodeRegistration,
     slot::{Slot, SlotName, SlotSelector},
     types::{Bindings, EntityId, PortName, Type, Value},
 };
 
-use crate::{
-    Error, Host, Result, Semantics, invalid,
-    plan::{Catalog, Plan, Requirements},
-};
+use crate::{Error, Host, Result, Semantics, invalid, plan::Plan};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SlotLookupError {
@@ -39,40 +36,25 @@ pub struct CheckedSlot {
     pub slot: Slot,
 }
 
-pub(crate) fn register_requirements(
-    catalog: &Catalog,
+pub(crate) fn validate_requirements(
+    reg: &NodeRegistration,
     semantics: &dyn Semantics,
-    declarations: impl IntoIterator<Item = NodeSlotRequirements>,
-) -> Result<Requirements> {
-    let mut by_plugin = Requirements::new();
-    for NodeSlotRequirements { key, requirements } in declarations {
-        let reg = catalog
-            .get(&key.plugin)
-            .and_then(|plugin| plugin.nodes.iter().find(|reg| reg.key == key))
-            .ok_or_else(|| invalid(format!("slot requirements on unknown capability {key:?}")))?;
-        let mut keys = BTreeSet::new();
-        for req in &requirements {
-            if reg.inputs.get(&req.input) != Some(&Type::EntityRef) {
-                return Err(invalid(format!(
-                    "slot requirement on non-entity input: {key:?}/{}",
-                    req.input
-                )));
-            }
-            if !keys.insert((&req.input, &req.type_id)) {
-                return Err(invalid(format!("duplicate slot requirement for {key:?}")));
-            }
-            semantics.slot_schema(&req.type_id).map_err(Error::Slot)?;
+) -> Result<()> {
+    let key = &reg.key;
+    let mut keys = BTreeSet::new();
+    for req in &reg.slot_requirements {
+        if reg.inputs.get(&req.input) != Some(&Type::EntityRef) {
+            return Err(invalid(format!(
+                "slot requirement on non-entity input: {key:?}/{}",
+                req.input
+            )));
         }
-        if by_plugin
-            .entry(key.plugin)
-            .or_default()
-            .insert(key.name, requirements)
-            .is_some()
-        {
-            return Err(invalid("duplicate slot requirement declaration"));
+        if !keys.insert((&req.input, &req.type_id)) {
+            return Err(invalid(format!("duplicate slot requirement for {key:?}")));
         }
+        semantics.slot_schema(&req.type_id).map_err(Error::Slot)?;
     }
-    Ok(by_plugin)
+    Ok(())
 }
 
 impl Host {

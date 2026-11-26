@@ -8,7 +8,6 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    memory::MemoryWriteSpec,
     plugin::{EventName, NodeKey, PluginId},
     slot::{SlotName, SlotReadSpec, SlotTypeId, SlotWriteSpec},
     think::ThinkSpec,
@@ -46,8 +45,6 @@ pub enum Trigger {
 pub enum Node {
     /// Uses the declared input ports and emits a single `result` port.
     Think { spec: ThinkSpec },
-    /// Source-backed core write. Emits the durable sequence on `event`.
-    MemoryWrite { spec: MemoryWriteSpec },
     /// Read a fresh slot and emit its typed Optional value.
     SlotRead { spec: SlotReadSpec },
     /// Source-backed named-slot write with a durable invocation receipt.
@@ -58,20 +55,15 @@ pub enum Node {
     WaitForEvent { plugin: PluginId, event: EventName },
     /// Waits for at least this duration; the executor persists the deadline.
     Timer { delay: DurationValue },
-    /// Uses ports, component requirements, and mandatory approval from the
+    /// Uses ports, slot requirements, and mandatory approval from the
     /// registration, never from fields supplied by the flow.
     Plugin {
         node: NodeKey,
         /// An extra invocation gate; false does not disable mandatory approval.
         #[serde(default)]
         add_approval: bool,
-    },
-    /// Staging form for attaching name overrides without changing `Plugin` literals.
-    /// Both forms use the same trusted capability and requirements.
-    PluginWithSlots {
-        node: NodeKey,
-        #[serde(default)]
-        add_approval: bool,
+        /// Optional exact names for trusted slot requirements.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         overrides: Vec<SlotNameOverride>,
     },
 }

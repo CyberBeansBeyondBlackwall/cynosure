@@ -1,11 +1,16 @@
+#![allow(dead_code)]
+
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 use cynosure_base_types::ComponentCatalog;
-use cynosure_contract::types::{Bindings, EntityId, Ports, Value};
-use cynosure_memory_store::{EventId, EventKind, MemoryStore};
+use cynosure_contract::{
+    slot::{Slot, SlotChange, SlotSelector, SlotWriteReceipt},
+    types::{EntityId, Value},
+};
+use cynosure_memory_store::{EventId, MemoryStore};
 
 pub fn scratch() -> tempfile::TempDir {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tmp");
@@ -37,37 +42,68 @@ pub fn fixture() -> (tempfile::TempDir, PathBuf, Arc<MemoryStore>) {
     (temp, path, store)
 }
 
-pub fn id(name: &str) -> EntityId {
-    EntityId(name.into())
+pub fn contact(email: &str) -> Value {
+    Value::Record([("email".into(), Value::Text(email.into()))].into())
 }
 
-pub fn contact(email: &str) -> Bindings {
-    [("email".into(), Value::Text(email.into()))].into()
+pub fn reserve(store: &MemoryStore, key: &str) -> EntityId {
+    store.reserve_entity("test-fixture", key).unwrap()
 }
 
-pub fn contact_schema() -> Ports {
-    ComponentCatalog::starter()
-        .description("Contact")
+pub fn create(store: &MemoryStore, source: &str) -> (EntityId, EventId) {
+    let SlotWriteReceipt::Created { entity, event } = store
+        .apply_trusted_slot(source, SlotChange::Create {})
         .unwrap()
-        .fields
-        .clone()
+    else {
+        panic!("expected entity creation receipt")
+    };
+    (entity, event)
+}
+
+pub fn selector(name: &str, type_id: &str) -> SlotSelector {
+    SlotSelector {
+        name: Some(name.try_into().unwrap()),
+        type_id: type_id.into(),
+    }
+}
+
+pub fn set_slot(entity: &EntityId, name: &str, type_id: &str, value: Value) -> SlotChange {
+    SlotChange::Set {
+        entity: entity.clone(),
+        name: name.try_into().unwrap(),
+        slot: Slot {
+            type_id: type_id.into(),
+            value,
+        },
+    }
+}
+
+pub fn remove_slot(entity: &EntityId, name: &str, type_id: &str) -> SlotChange {
+    SlotChange::Remove {
+        entity: entity.clone(),
+        name: name.try_into().unwrap(),
+        type_id: type_id.into(),
+    }
+}
+
+pub fn written(receipt: SlotWriteReceipt) -> EventId {
+    let SlotWriteReceipt::Written { event } = receipt else {
+        panic!("expected slot write receipt")
+    };
+    event
 }
 
 pub fn set(
     store: &MemoryStore,
     source: &str,
-    entity: &str,
-    component: &str,
-    data: Bindings,
+    entity: &EntityId,
+    name: &str,
+    type_id: &str,
+    value: Value,
 ) -> EventId {
-    store
-        .apply_trusted(
-            source,
-            EventKind::Set {
-                entity: id(entity),
-                component: component.into(),
-                data,
-            },
-        )
-        .unwrap()
+    written(
+        store
+            .apply_trusted_slot(source, set_slot(entity, name, type_id, value))
+            .unwrap(),
+    )
 }

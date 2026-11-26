@@ -2,27 +2,12 @@
 //! Deserialization validates names and wire shape, not catalog membership,
 //! value compatibility, existence of entity references, or permission to write.
 //!
-//! # Integration
-//!
-//! - Storage supplies `Slots` snapshots keyed by exact name. Implement
-//!   `SlotWriter` with transaction-time type and permission checks. On Create,
-//!   persist the allocated UUID with the event so retries return the same
-//!   receipt. Trusted import/triage identity reservation is a separate store
-//!   operation keyed by `(namespace, key)`, not a flow write variant.
-//! - Wire `SlotWriteSpec` and `SlotReadSpec` into flow nodes. Resolve write
-//!   input types and check read output schemas against the trusted catalog
-//!   before checking data edges. Bind writes and validate the receipt's output
-//!   ports; read a fresh snapshot and propagate ambiguity rather than treating
-//!   it as absence.
-//! - Replace the legacy registration requirements with `SlotRequirement`.
-//!   Key any flow-provided name overrides by the declared input and type; reject
-//!   overrides without a matching trusted requirement. Check requirements at
-//!   composition where the entity is known, and again before invoking a node.
-//!   Missing or ambiguous required slots do not satisfy a requirement. Keep
-//!   existing plugin capability and approval checks independent of slot lookup.
-//! - The legacy `Node`, `MemoryChange` and registration shapes remain in use
-//!   until their call sites switch; remove the old component-by-type path at
-//!   that point rather than maintaining both as storage models.
+//! The host pins slot schemas from its trusted catalog and checks requirements
+//! at composition (when the entity is known) and again before invocation.
+//! Missing or ambiguous slots do not satisfy a requirement. Name overrides
+//! narrow a declared input/type pair; they do not change capability policy.
+//! The store validates writes in its transaction and persists the original
+//! receipt, including the allocated entity ID on Create, for invocation replay.
 
 use std::{borrow::Borrow, collections::BTreeMap, fmt};
 

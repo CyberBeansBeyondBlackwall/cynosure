@@ -467,7 +467,7 @@ impl Curator {
 }
 
 fn require_new(db: &Connection, id: &EntityId) -> Result<()> {
-    if !crate::write::legacy_id(id) && !crate::write::is_reserved(db, id)? {
+    if !crate::write::is_reserved(db, id)? {
         return Err(Error::Invalid("proposal requires a reserved entity"));
     }
     if projection::canonical(db, id)?.is_some() {

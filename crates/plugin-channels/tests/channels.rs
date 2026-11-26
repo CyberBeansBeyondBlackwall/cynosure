@@ -334,7 +334,7 @@ fn registration(plugin: &str) -> PluginRegistration {
             },
             inputs: [("text".into(), Type::Text)].into(),
             outputs: [("echo".into(), Type::Text)].into(),
-            component_requirements: vec![],
+            slot_requirements: vec![],
             approval: CapabilityApproval::NotRequired,
         }],
         events: [("incoming".into(), Type::Text)].into(),

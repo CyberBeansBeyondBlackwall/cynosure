@@ -2,6 +2,7 @@ use cynosure_contract::{
     approval::{ApprovalDecision, ApprovalVerdict, CapabilityApproval},
     channel::{Direction, Envelope, InvocationId, InvocationRef, NodeOutcome, Payload, RunId},
     flow::{ControlRoute, Flow, Node},
+    plugin::NodeRegistration,
     types::Value,
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -100,4 +101,32 @@ fn an_approval_decision_is_not_a_plugin_payload() {
         }))
         .is_err()
     );
+}
+
+#[test]
+fn plugin_registration_and_flow_use_one_named_slot_shape() {
+    let registration: NodeRegistration = round_trip(
+        r#"{
+        "key": { "plugin": "demo-mail", "name": "send" },
+        "inputs": { "recipient": { "kind": "entity_ref" } }, "outputs": {},
+        "slot_requirements": [{ "input": "recipient", "type_id": "Contact" }],
+        "approval": "required"
+    }"#,
+    );
+    let node: Node = round_trip(
+        r#"{
+        "kind": "plugin", "node": { "plugin": "demo-mail", "name": "send" },
+        "add_approval": false,
+        "overrides": [{ "input": "recipient", "type_id": "Contact", "name": "corporate" }]
+    }"#,
+    );
+    assert!(matches!(node, Node::Plugin { node, overrides, .. }
+        if node == registration.key && overrides[0].type_id == registration.slot_requirements[0].type_id));
+
+    let mut discarded = serde_json::to_value(registration).unwrap();
+    discarded["component_requirements"] = serde_json::json!([]);
+    assert!(serde_json::from_value::<NodeRegistration>(discarded).is_err());
+    for kind in ["memory_write", "plugin_with_slots"] {
+        assert!(serde_json::from_value::<Node>(serde_json::json!({ "kind": kind })).is_err());
+    }
 }

@@ -17,7 +17,7 @@ use cynosure_base_types::{ComponentCatalog, ComponentError, SlotError};
 use cynosure_contract::{clock::Clock, types::ComponentName};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 
-pub use read::{AttributeFilter, Component, Entity, Link, MemoryReader, SearchHit};
+pub use read::MemoryReader;
 pub use slots::{
     SlotDelta, SlotEntity, SlotEntry, SlotEvent, SlotFieldFilter, SlotFilter, SlotLink, SlotLookup,
     SlotSearchHit, SlotVersion,
@@ -26,7 +26,7 @@ pub use structure::{
     ChoiceKind, CurationChoice, Curator, OpenQuestion, ProposalWriter, QuestionKind,
     register_structure_components,
 };
-pub use write::{Event, EventKind, FlowSlotWriter, FlowWriter, SlotEventKind, TrustedChange};
+pub use write::{FlowSlotWriter, SlotEventKind};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

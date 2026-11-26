@@ -131,22 +131,3 @@ individual association. Generic merges cannot combine a pending or
 keep-separate pair, including via aliases. Confirming a match writes the
 ordinary merge and its resolution together; generic host undo of that merge
 reverses the identity change but retains the record of the user's answer.
-
-## Staging adapters to retire
-
-The old writer and reader shapes adapt the same named-slot storage; they do
-not create another projection. A legacy record uses its type ID as its slot
-name. Only these staging write adapters accept caller-assigned non-UUID IDs.
-The legacy entity/find/history views are record-shaped and are not a way to
-inspect arbitrary named slots. Replace these existing call sites:
-
-| Adapter | Downstream sites at the staging base |
-| --- | --- |
-| `flow_writer`, component requirements | `crates/app/src/host.rs:166,287`; `crates/flow-executor/src/lib.rs:152,206,216,399,442,455,498` contain the legacy writer dispatch and host requirements. |
-| `apply_trusted`, `TrustedChange` | `crates/app/src/demo_import.rs:278,324`; `crates/app/src/demo_import/tests.rs:99,199`; `crates/app/examples/synthetic_web.rs:51`; `crates/app/tests/http.rs:267`; `crates/llm-client/examples/support/mod.rs:71`; `crates/llm-client/tests/memory_think.rs:288`. |
-| `entity`, `find`, `history`, `links`, `backlinks`, `search` and legacy result/filter structs | `crates/app/src/triage.rs:288,291`; `crates/app/src/triage/evaluation/tests.rs:71,95`; `crates/app/src/web/memory.rs:68,72,76`; `crates/app/src/demo_import/tests.rs:48,95,97`; `crates/llm-client/src/tools.rs:105,137,143–145`; `crates/llm-client/tests/memory_think.rs:239`. |
-| Caller-assigned proposal IDs (keep proposal and curation APIs) | `crates/app/examples/synthetic_web.rs:62,72`; `crates/app/tests/http.rs:281`; `crates/llm-client/examples/memory_think_smoke.rs:16`; `crates/llm-client/tests/memory_think.rs:230`. |
-
-In this crate, `tests/flow.rs`, `tests/store.rs` and `tests/structure.rs` still exercise
-legacy adapters; migrate their fixtures and assertions when deleting the old
-surface. `tests/named_slots.rs` uses the new path directly.

@@ -93,7 +93,7 @@ async fn main() -> Result<()> {
                     key: prepare.clone(),
                     inputs: Default::default(),
                     outputs,
-                    component_requirements: vec![],
+                    slot_requirements: vec![],
                     approval: CapabilityApproval::NotRequired,
                 }],
                 events: Default::default(),
@@ -128,6 +128,7 @@ async fn main() -> Result<()> {
                     Node::Plugin {
                         node: prepare,
                         add_approval: false,
+                        overrides: vec![],
                     },
                 ),
                 (
@@ -138,6 +139,7 @@ async fn main() -> Result<()> {
                             name: "notify".into(),
                         },
                         add_approval: true,
+                        overrides: vec![],
                     },
                 ),
                 ("write".into(), Node::SlotWrite { spec }),

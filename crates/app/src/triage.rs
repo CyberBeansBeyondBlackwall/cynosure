@@ -79,7 +79,7 @@ impl Triage {
                 },
                 inputs,
                 outputs,
-                component_requirements: vec![],
+                slot_requirements: vec![],
                 approval,
             };
         let event = || Ports::from([("event".into(), mail::received_schema())]);

@@ -6,48 +6,14 @@ use std::{
 use cynosure_contract::{
     ContractFuture,
     channel::InvocationRef,
-    memory::{MemoryChange, MemoryWrite, MemoryWriter},
     slot::{Slot, SlotChange, SlotName, SlotTypeId, SlotWrite, SlotWriteReceipt, SlotWriter},
-    types::{Bindings, ComponentName, EntityId, Value},
+    types::{Bindings, EntityId, Value},
 };
 use futures_channel::oneshot;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{Error, EventId, MemoryStore, Result, projection};
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "operation", rename_all = "snake_case")]
-pub enum EventKind {
-    Set {
-        entity: EntityId,
-        component: ComponentName,
-        data: Bindings,
-    },
-    Remove {
-        entity: EntityId,
-        component: ComponentName,
-    },
-    Merge {
-        from: EntityId,
-        into: EntityId,
-    },
-    MergeTag {
-        from: EntityId,
-        into: EntityId,
-    },
-    AddTag {
-        entity: EntityId,
-        tag: EntityId,
-    },
-    UndoMerge {
-        merge: EventId,
-    },
-}
-
-/// Trusted host changes use the same ledger. The host must authorize the
-/// operation (e.g. from a user decision) before calling the store.
-pub type TrustedChange = EventKind;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case")]
@@ -82,62 +48,7 @@ pub enum SlotEventKind {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Event {
-    pub id: EventId,
-    pub source: String,
-    pub at: String,
-    pub kind: EventKind,
-    pub invocation: Option<InvocationRef>,
-}
-
-struct Job {
-    invocation: InvocationRef,
-    request: MemoryWrite,
-    reply: oneshot::Sender<Result<EventId>>,
-}
-
-/// Ordinary-write capability for the executor. SQLite work runs on a dedicated
-/// thread. Dropping the future after enqueueing does not cancel the transaction.
-#[derive(Clone)]
-pub struct FlowWriter(mpsc::Sender<Job>);
-
-impl MemoryWriter for FlowWriter {
-    fn write(
-        &self,
-        invocation: InvocationRef,
-        request: MemoryWrite,
-    ) -> ContractFuture<'_, EventId> {
-        Box::pin(async move {
-            let (reply, receiver) = oneshot::channel();
-            self.0
-                .send(Job {
-                    invocation,
-                    request,
-                    reply,
-                })
-                .map_err(|_| Error::WorkerStopped)?;
-            Ok(receiver.await.map_err(|_| Error::WorkerStopped)??)
-        })
-    }
-}
-
 impl MemoryStore {
-    pub fn flow_writer(self: &Arc<Self>) -> Result<FlowWriter> {
-        let (send, receive) = mpsc::channel::<Job>();
-        let store = self.clone();
-        thread::Builder::new()
-            .name("sqlite-memory".into())
-            .spawn(move || {
-                for job in receive {
-                    let _ = job
-                        .reply
-                        .send(store.apply_flow(&job.invocation, job.request));
-                }
-            })?;
-        Ok(FlowWriter(send))
-    }
-
     /// Insert an immutable full source text. An exact duplicate is safe on retry.
     pub fn put_source(&self, id: &str, body: &str) -> Result<()> {
         if id.is_empty() {
@@ -158,14 +69,6 @@ impl MemoryStore {
             }
             Ok(())
         })
-    }
-
-    fn check_flow_component(&self, component: &str) -> Result<()> {
-        self.catalog.description(component)?;
-        if !self.flow_components.contains(component) {
-            return Err(Error::Invalid("component requires a trusted writer"));
-        }
-        Ok(())
     }
 
     pub(crate) fn append(
@@ -363,16 +266,6 @@ fn receipt(event: EventId, kind: SlotEventKind) -> SlotWriteReceipt {
 enum Authority {
     Ordinary,
     Trusted,
-    LegacyOrdinary,
-    LegacyTrusted,
-}
-impl Authority {
-    fn ordinary(self) -> bool {
-        matches!(self, Self::Ordinary | Self::LegacyOrdinary)
-    }
-    fn legacy(self) -> bool {
-        matches!(self, Self::LegacyOrdinary | Self::LegacyTrusted)
-    }
 }
 
 impl MemoryStore {
@@ -429,12 +322,9 @@ impl MemoryStore {
     }
 
     pub fn undo_merge(&self, source: &str, merge: EventId) -> Result<EventId> {
-        self.apply_legacy_or_undo(source, SlotEventKind::UndoMerge { merge })
-    }
-
-    fn apply_legacy_or_undo(&self, source: &str, event: SlotEventKind) -> Result<EventId> {
+        let event = SlotEventKind::UndoMerge { merge };
         self.write_tx(|db| {
-            self.validate_change(db, &event, Authority::LegacyTrusted)?;
+            self.validate_change(db, &event, Authority::Trusted)?;
             self.append(db, source, &event, None)
         })
     }
@@ -503,8 +393,6 @@ impl MemoryStore {
                     let allowed = match authority {
                         Authority::Ordinary => false,
                         Authority::Trusted => is_reserved(db, entity)?,
-                        Authority::LegacyOrdinary => legacy_id(entity),
-                        Authority::LegacyTrusted => legacy_id(entity) || is_reserved(db, entity)?,
                     };
                     if !allowed {
                         return Err(Error::Invalid("unknown entity"));
@@ -515,7 +403,7 @@ impl MemoryStore {
                     .transpose()?
                     .flatten();
                 self.catalog.validate_slot_set(slot, current.as_ref())?;
-                if authority.ordinary() && !self.is_flow_type(&slot.type_id) {
+                if authority == Authority::Ordinary && !self.is_flow_type(&slot.type_id) {
                     return Err(Error::Invalid("slot type requires a trusted writer"));
                 }
                 let mut refs = Vec::new();
@@ -526,8 +414,7 @@ impl MemoryStore {
                 });
                 for id in refs {
                     if projection::canonical(db, id)?.is_none()
-                        && !(authority.legacy() && legacy_id(id))
-                        && (authority.ordinary() || !is_reserved(db, id)?)
+                        && (authority == Authority::Ordinary || !is_reserved(db, id)?)
                     {
                         return Err(Error::Invalid("unknown entity reference"));
                     }
@@ -540,11 +427,9 @@ impl MemoryStore {
             } => {
                 let root = projection::require_entity(db, entity)?;
                 let current = projection::slot_type(db, &root, name)?;
-                if !authority.legacy() || current.is_some() {
-                    self.catalog
-                        .validate_slot_remove(type_id, current.as_ref())?;
-                }
-                if authority.ordinary() && !self.is_flow_type(type_id) {
+                self.catalog
+                    .validate_slot_remove(type_id, current.as_ref())?;
+                if authority == Authority::Ordinary && !self.is_flow_type(type_id) {
                     return Err(Error::Invalid("slot type requires a trusted writer"));
                 }
             }
@@ -552,69 +437,6 @@ impl MemoryStore {
         }
         Ok(())
     }
-
-    /// Staging-only adapter for component-shaped host writes.
-    pub fn apply_trusted(&self, source: &str, change: TrustedChange) -> Result<EventId> {
-        let event = match change {
-            EventKind::Set {
-                entity,
-                component,
-                data,
-            } => SlotEventKind::record(entity, &component, data)?,
-            EventKind::Remove { entity, component } => {
-                self.catalog.description(&component)?;
-                SlotEventKind::Remove {
-                    entity,
-                    name: name(&component)?,
-                    type_id: SlotTypeId(component),
-                }
-            }
-            EventKind::Merge { from, into } => SlotEventKind::Merge { from, into },
-            EventKind::UndoMerge { merge } => SlotEventKind::UndoMerge { merge },
-            _ => return Err(Error::Invalid("use the structure API")),
-        };
-        self.apply_legacy_or_undo(source, event)
-    }
-
-    fn apply_flow(&self, invocation: &InvocationRef, request: MemoryWrite) -> Result<EventId> {
-        self.write_tx(|db| {
-            let encoded = serde_json::to_string(&request)?;
-            if let Some((id, _)) = prior(db, invocation, &encoded)? {
-                return Ok(id);
-            }
-            let event = match request.change {
-                MemoryChange::Set {
-                    entity,
-                    component,
-                    schema,
-                    data,
-                } => {
-                    self.check_flow_component(&component)?;
-                    if self.catalog.description(&component)?.fields != schema {
-                        return Err(Error::Invalid(
-                            "flow set schema differs from registered component",
-                        ));
-                    }
-                    SlotEventKind::record(entity, &component, data)?
-                }
-                MemoryChange::Remove { entity, component } => {
-                    self.check_flow_component(&component)?;
-                    SlotEventKind::Remove {
-                        entity,
-                        name: name(&component)?,
-                        type_id: SlotTypeId(component),
-                    }
-                }
-                MemoryChange::Merge { from, into } => SlotEventKind::Merge { from, into },
-            };
-            self.validate_change(db, &event, Authority::LegacyOrdinary)?;
-            self.append(db, &request.source, &event, Some((invocation, &encoded)))
-        })
-    }
-}
-
-pub(crate) fn legacy_id(id: &EntityId) -> bool {
-    !id.0.trim().is_empty() && uuid::Uuid::parse_str(id.0.trim()).is_err()
 }
 
 pub(crate) fn is_reserved(db: &Connection, id: &EntityId) -> Result<bool> {

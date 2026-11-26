@@ -6,20 +6,20 @@ use cynosure_contract::{
     ContractFuture,
     channel::RunId,
     flow::{Flow, Node, Trigger},
-    memory::MemoryWriteSpec,
     plugin::{NodeRegistration, PluginRegistration},
+    slot::{SlotTypeId, SlotWriteReceipt, SlotWriteSpec},
     think::{Think, ThinkRequest},
     types::{Bindings, DurationValue, Type, Value},
 };
-use cynosure_flow_executor::{Error, Executor, Semantics, Start, Status};
+use cynosure_flow_executor::{Error, Executor, Semantics, SlotLookupError, Start, Status};
 use cynosure_plugin_channels::SqliteJournal;
 use futures_executor::block_on;
-use support::{contact, contact_schema, fixture, id, set};
+use support::{contact, create, fixture, set};
 
 struct NoThink;
 impl Think for NoThink {
     fn think(&self, _: ThinkRequest) -> ContractFuture<'_, Value> {
-        panic!("memory write must not invoke Think")
+        panic!("slot write must not invoke Think")
     }
 }
 
@@ -37,8 +37,10 @@ impl Semantics for TestSemantics {
             .then_some(())
             .ok_or("type mismatch".into())
     }
-    fn validate_components(&self, _: &NodeRegistration, _: &Bindings) -> Result<(), String> {
-        panic!("unexpected plugin")
+    fn slot_schema(&self, id: &SlotTypeId) -> Result<Type, SlotLookupError> {
+        cynosure_base_types::ComponentCatalog::starter()
+            .slot_schema(id)
+            .map_err(|error| SlotLookupError::Invalid(error.to_string()))
     }
     fn timer_deadline(&self, _: i64, _: &DurationValue) -> Result<i64, String> {
         panic!("unexpected timer")
@@ -51,6 +53,7 @@ impl Semantics for TestSemantics {
 #[test]
 fn executor_retries_same_persisted_activation_after_checkpoint_failure() {
     let (_tmp, path, store) = fixture();
+    let (person, creation) = create(&store, "mail-1");
     let run = RunId("synthetic-run".into());
     let make_executor = || {
         Executor::wire(
@@ -67,10 +70,10 @@ fn executor_retries_same_persisted_activation_after_checkpoint_failure() {
         entry: "write".into(),
         nodes: [(
             "write".into(),
-            Node::MemoryWrite {
-                spec: MemoryWriteSpec::Set {
-                    component: "Contact".into(),
-                    fields: contact_schema(),
+            Node::SlotWrite {
+                spec: SlotWriteSpec::Set {
+                    name: "primary".try_into().unwrap(),
+                    type_id: "Contact".into(),
                 },
             },
         )]
@@ -80,14 +83,11 @@ fn executor_retries_same_persisted_activation_after_checkpoint_failure() {
     };
     let unwired = make_executor();
     assert!(unwired.validate_flow(flow.clone()).is_err());
-    let wired = unwired.with_memory_writer(Arc::new(store.flow_writer().unwrap()));
+    let wired = unwired.with_slot_writer(Arc::new(store.slot_writer().unwrap()));
     let inputs = [
-        ("entity".into(), Value::EntityRef(id("p"))),
+        ("entity".into(), Value::EntityRef(person.clone())),
         ("source".into(), Value::Text("mail-1".into())),
-        (
-            "fields".into(),
-            Value::Record(contact("from-flow@example.invalid")),
-        ),
+        ("value".into(), contact("from-flow@example.invalid")),
     ]
     .into();
     assert!(matches!(
@@ -102,11 +102,13 @@ fn executor_retries_same_persisted_activation_after_checkpoint_failure() {
     ));
     drop(wired);
     let reader = store.reader();
-    let history = reader.history(&id("p"), 0, 10).unwrap();
+    let history = reader.slot_history(&person, creation, 10).unwrap();
     assert_eq!(history.len(), 1);
     assert_eq!(history[0].invocation.as_ref().unwrap().run, run);
     assert_eq!(
-        reader.entity(&id("p")).unwrap().unwrap().components["Contact"].data,
+        reader.slot_entity(&person).unwrap().unwrap().slots["primary"]
+            .slot
+            .value,
         contact("from-flow@example.invalid")
     );
     db.execute_batch("DROP TRIGGER fail_checkpoint").unwrap();
@@ -114,21 +116,27 @@ fn executor_retries_same_persisted_activation_after_checkpoint_failure() {
     set(
         &store,
         "mail-1",
-        "p",
+        &person,
+        "primary",
         "Contact",
         contact("later@example.invalid"),
     );
     let reopened = support::open(&path);
-    let restored = make_executor().with_memory_writer(Arc::new(reopened.flow_writer().unwrap()));
+    let restored = make_executor().with_slot_writer(Arc::new(reopened.slot_writer().unwrap()));
     assert_eq!(
         block_on(restored.poll(&run, 200)).unwrap().status,
         Status::Completed {
-            outputs: [("event".into(), Value::Number(history[0].id.into()))].into()
+            outputs: SlotWriteReceipt::Written {
+                event: history[0].id
+            }
+            .into_bindings()
         }
     );
-    assert_eq!(reader.history(&id("p"), 0, 10).unwrap().len(), 2);
+    assert_eq!(reader.slot_history(&person, creation, 10).unwrap().len(), 2);
     assert_eq!(
-        reader.entity(&id("p")).unwrap().unwrap().components["Contact"].data,
+        reader.slot_entity(&person).unwrap().unwrap().slots["primary"]
+            .slot
+            .value,
         contact("later@example.invalid")
     );
 }

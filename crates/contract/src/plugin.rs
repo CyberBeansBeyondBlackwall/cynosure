@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     approval::CapabilityApproval,
     slot::SlotRequirement,
-    types::{ComponentRequirement, Ports, Type},
+    types::{Ports, Type},
 };
 
 pub type PluginId = String;
@@ -21,20 +21,15 @@ pub struct NodeKey {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NodeRegistration {
     pub key: NodeKey,
     pub inputs: Ports,
     pub outputs: Ports,
-    pub component_requirements: Vec<ComponentRequirement>,
+    /// Required nominal slot types for entity-reference inputs.
+    pub slot_requirements: Vec<SlotRequirement>,
     /// Authoritative capability policy, never taken from flow data.
     pub approval: CapabilityApproval,
-}
-
-/// Trusted staging companion to `NodeRegistration`; not supplied by a flow.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NodeSlotRequirements {
-    pub key: NodeKey,
-    pub requirements: Vec<SlotRequirement>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -70,12 +70,3 @@ pub struct ComponentDescription {
     pub name: ComponentName,
     pub fields: Ports,
 }
-
-/// Required components of the entity reference bound to the named input.
-/// Validate when composing a flow and recheck before use; attribute reads can
-/// return an optional because a component may disappear before execution.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ComponentRequirement {
-    pub input: PortName,
-    pub components: Vec<ComponentName>,
-}

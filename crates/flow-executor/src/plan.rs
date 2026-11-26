@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use cynosure_contract::{
     flow::{ControlRoute, Flow, Node, SlotNameOverride, Trigger},
     plugin::{NodeKey, NodeRegistration, PluginRegistration},
-    slot::{SlotRequirement, SlotSelector, SlotTypeId, SlotWriteSpec},
+    slot::{SlotSelector, SlotTypeId, SlotWriteSpec},
     types::{Ports, Type, Value},
 };
 use serde::{Deserialize, Serialize};
@@ -11,33 +11,23 @@ use serde::{Deserialize, Serialize};
 use crate::{Error, Result, Semantics, invalid};
 
 pub(crate) type Catalog = BTreeMap<String, PluginRegistration>;
-pub(crate) type Requirements = BTreeMap<String, BTreeMap<String, Vec<SlotRequirement>>>;
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Plan {
     pub flow: Flow,
     pub catalog: Catalog,
     #[serde(default)]
-    pub requirements: Requirements,
-    #[serde(default)]
     pub slot_schemas: BTreeMap<SlotTypeId, Type>,
 }
 
 impl Plan {
-    pub fn compile(
-        flow: Flow,
-        catalog: &Catalog,
-        requirements: &Requirements,
-        semantics: &dyn Semantics,
-    ) -> Result<Self> {
+    pub fn compile(flow: Flow, catalog: &Catalog, semantics: &dyn Semantics) -> Result<Self> {
         let mut selected = Catalog::new();
         for plugin in flow
             .nodes
             .values()
             .filter_map(|node| match node {
-                Node::Plugin { node, .. } | Node::PluginWithSlots { node, .. } => {
-                    Some(&node.plugin)
-                }
+                Node::Plugin { node, .. } => Some(&node.plugin),
                 Node::WaitForEvent { plugin, .. } => Some(plugin),
                 _ => None,
             })
@@ -53,14 +43,6 @@ impl Plan {
         }
         let mut plan = Self {
             flow,
-            requirements: selected
-                .keys()
-                .filter_map(|plugin| {
-                    requirements
-                        .get(plugin)
-                        .map(|reqs| (plugin.clone(), reqs.clone()))
-                })
-                .collect(),
             catalog: selected,
             slot_schemas: BTreeMap::new(),
         };
@@ -110,18 +92,12 @@ impl Plan {
 
     pub fn selectors(&self, node: &Node) -> Result<Vec<(String, SlotSelector)>> {
         let (key, overrides): (_, &[SlotNameOverride]) = match node {
-            Node::Plugin { node, .. } => (node, &[]),
-            Node::PluginWithSlots {
+            Node::Plugin {
                 node, overrides, ..
             } => (node, overrides),
             _ => return Ok(vec![]),
         };
-        let declared = self
-            .requirements
-            .get(&key.plugin)
-            .and_then(|p| p.get(&key.name))
-            .map(Vec::as_slice)
-            .unwrap_or_default();
+        let declared = &self.registration(key)?.slot_requirements;
         let mut names = BTreeMap::new();
         for entry in overrides {
             if !declared
@@ -162,7 +138,6 @@ impl Plan {
         let one = |name: &str, schema| Ports::from([(name.into(), schema)]);
         Ok(match node {
             Node::Think { spec } => (spec.inputs.clone(), one("result", spec.response.clone())),
-            Node::MemoryWrite { spec } => (spec.inputs(), one("event", Type::Number)),
             Node::SlotRead { spec } => {
                 if self.slot_schema(&spec.selector.type_id)? != &spec.value_schema {
                     return Err(Error::Slot(crate::SlotLookupError::Invalid(format!(
@@ -196,7 +171,7 @@ impl Plan {
             Node::WaitForEvent { plugin, event } => {
                 (empty(), one("event", self.event(plugin, event)?.clone()))
             }
-            Node::Plugin { node, .. } | Node::PluginWithSlots { node, .. } => {
+            Node::Plugin { node, .. } => {
                 let reg = self.registration(node)?;
                 (reg.inputs.clone(), reg.outputs.clone())
             }

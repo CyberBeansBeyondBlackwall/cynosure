@@ -7,7 +7,7 @@ mod components;
 mod slots;
 
 pub use compatibility::{edge_is_compatible, value_matches_type};
-pub use components::{ComponentCatalog, ComponentError, Components};
+pub use components::{ComponentCatalog, ComponentError};
 pub use slots::{SlotError, SlotResolution};
 
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};

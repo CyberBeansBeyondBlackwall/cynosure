@@ -8,10 +8,11 @@ use cynosure_contract::{
     flow::{ControlEdge, ControlRoute, Flow, Node, Trigger},
     journal::{CursorKey, Journal},
     plugin::PluginRegistration,
+    slot::{Slot, SlotRequirement},
     think::ThinkSpec,
-    types::{Bindings, ComponentRequirement, DurationValue, EntityId, Ports, Type, Value},
+    types::{Bindings, DurationValue, EntityId, Ports, Type, Value},
 };
-use cynosure_flow_executor::{ApprovalOutcome, Error, Executor, Start, Status};
+use cynosure_flow_executor::{ApprovalOutcome, Error, Executor, SlotLookupError, Start, Status};
 use support::*;
 
 fn minutes_plugins() -> Vec<PluginRegistration> {
@@ -165,19 +166,13 @@ fn minutes_revise_then_review_again_before_distribution() {
 }
 
 fn required_send() -> (Flow, Vec<PluginRegistration>) {
-    let mut mail = plugin(
+    let mail = plugin(
         "mail",
         "send",
         Ports::from([("recipient".into(), Type::EntityRef)]),
         Ports::new(),
         CapabilityApproval::Required,
     );
-    mail.nodes[0]
-        .component_requirements
-        .push(ComponentRequirement {
-            input: "recipient".into(),
-            components: vec!["Contact".into()],
-        });
     let flow = Flow {
         trigger: Trigger::Manual,
         entry: "send".into(),
@@ -186,6 +181,7 @@ fn required_send() -> (Flow, Vec<PluginRegistration>) {
             Node::Plugin {
                 node: mail.nodes[0].key.clone(),
                 add_approval: false,
+                overrides: vec![],
             },
         )]),
         control_edges: BTreeMap::new(),
@@ -431,29 +427,45 @@ fn validation_precedes_effects_and_wrong_think_output_does_not_advance() {
 }
 
 #[test]
-fn unavailable_contact_and_changed_registration_fail_closed() {
+fn unavailable_slot_and_changed_registration_fail_closed() {
     let h = Harness::default();
     let (flow, mut plugins) = required_send();
+    plugins[0].nodes[0].slot_requirements.push(SlotRequirement {
+        input: "recipient".into(),
+        type_id: "Text".into(),
+    });
+    *h.domain.allow_slot_dispatch.lock().unwrap() = true;
     let id = RunId("catalog-change".into());
     let (exec, _) = h.wire(plugins.clone());
-    run(exec.start(
-        id.clone(),
-        flow,
-        Start::Manual(Bindings::from([(
-            "recipient".into(),
-            recipient("committee"),
-        )])),
-    ))
-    .unwrap();
-    let original = h.domain.recipient.lock().unwrap().take();
+    let start = || {
+        exec.start(
+            id.clone(),
+            flow.clone(),
+            Start::Manual(Bindings::from([(
+                "recipient".into(),
+                recipient("committee"),
+            )])),
+        )
+    };
     assert!(
-        matches!(run(exec.poll(&id, 0)), Err(Error::Validation(reason)) if reason == "missing Contact")
+        matches!(run(start()), Err(Error::Slot(SlotLookupError::MissingRequired(input))) if input == "recipient")
+    );
+    let name = "corporate".try_into().unwrap();
+    let slot = Slot {
+        type_id: "Text".into(),
+        value: text("committee@example.invalid"),
+    };
+    h.domain.slots.lock().unwrap().insert(name, slot);
+    run(start()).unwrap();
+    let saved = std::mem::take(&mut *h.domain.slots.lock().unwrap());
+    assert!(
+        matches!(run(exec.poll(&id, 0)), Err(Error::Slot(SlotLookupError::MissingRequired(input))) if input == "recipient")
     );
     assert_eq!(run(exec.status(&id)).unwrap(), ready_at("send"));
-    *h.domain.recipient.lock().unwrap() = original;
+    *h.domain.slots.lock().unwrap() = saved;
     let action = pending(poll(&exec, &id));
     drop(exec);
-    plugins[0].nodes[0].approval = CapabilityApproval::NotRequired;
+    plugins[0].nodes[0].slot_requirements.clear();
     let (exec, ingress) = h.wire(plugins);
     assert!(matches!(run(exec.poll(&id, 0)), Err(Error::CatalogChanged)));
     assert!(matches!(

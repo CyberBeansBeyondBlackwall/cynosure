@@ -17,13 +17,12 @@ use cynosure_contract::{
     channel::{Direction, Envelope, NodeOutcome, Payload, RunId, StreamKey},
     flow::{ControlRoute, Flow, Node, NodeId, Trigger},
     journal::{CommitOutcome, CursorAdvance, CursorKey, Journal, OutboundCommand, Transition},
-    memory::MemoryWriter,
-    plugin::{NodeRegistration, NodeSlotRequirements, PluginRegistration},
+    plugin::{NodeRegistration, PluginRegistration},
     slot::{Slot, SlotName, SlotSelector, SlotTypeId, SlotWriter},
     think::{Think, ThinkRequest},
     types::{Bindings, DurationValue, EntityId, Ports, Type, Value},
 };
-use plan::{Catalog, Plan, Requirements};
+use plan::{Catalog, Plan};
 use state::{Phase, State, Wait};
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -38,7 +37,6 @@ pub enum Error {
     CatalogChanged,
     Journal(AdapterError),
     Think(AdapterError),
-    Memory(AdapterError),
     SlotWrite(AdapterError),
     Slot(SlotLookupError),
     Checkpoint(serde_json::Error),
@@ -56,7 +54,6 @@ impl fmt::Display for Error {
             }
             Self::Journal(err) => write!(f, "journal: {err}"),
             Self::Think(err) => write!(f, "think: {err}"),
-            Self::Memory(err) => write!(f, "memory: {err}"),
             Self::SlotWrite(err) => write!(f, "slot write: {err}"),
             Self::Slot(err) => write!(f, "{err}"),
             Self::Checkpoint(err) => write!(f, "checkpoint: {err}"),
@@ -68,9 +65,7 @@ impl fmt::Display for Error {
 impl StdError for Error {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
         match self {
-            Self::Journal(err) | Self::Think(err) | Self::Memory(err) | Self::SlotWrite(err) => {
-                Some(err.as_ref())
-            }
+            Self::Journal(err) | Self::Think(err) | Self::SlotWrite(err) => Some(err.as_ref()),
             Self::Slot(err) => Some(err),
             Self::Checkpoint(err) => Some(err),
             _ => None,
@@ -82,22 +77,16 @@ fn invalid(message: impl Into<String>) -> Error {
     Error::Validation(message.into())
 }
 
-/// Host-owned checks. Use the base-types crate for value and component semantics.
+/// Host-owned checks. Use the base-types crate for typed value semantics.
 /// These hooks may inspect host state but must not present approvals or execute actions.
 pub trait Semantics: Send + Sync {
-    /// Validate schema/plan semantics and component compatibility at composition time.
+    /// Validate schema/plan semantics at composition time.
     fn validate_flow(
         &self,
         flow: &Flow,
         registrations: &BTreeMap<String, PluginRegistration>,
     ) -> std::result::Result<(), String>;
     fn validate_value(&self, schema: &Type, value: &Value) -> std::result::Result<(), String>;
-    /// Recheck concrete entity inputs immediately before use.
-    fn validate_components(
-        &self,
-        node: &NodeRegistration,
-        inputs: &Bindings,
-    ) -> std::result::Result<(), String>;
     /// Resolve a nominal ID using the trusted catalog, not the flow schema.
     fn slot_schema(&self, id: &SlotTypeId) -> std::result::Result<Type, SlotLookupError> {
         Err(SlotLookupError::Invalid(format!("no slot schema for {id}")))
@@ -181,13 +170,11 @@ struct Host {
     journal: Arc<dyn Journal>,
     semantics: Arc<dyn Semantics>,
     catalog: Catalog,
-    requirements: Requirements,
 }
 
 pub struct Executor {
     host: Arc<Host>,
     think: Arc<dyn Think>,
-    memory: Option<Arc<dyn MemoryWriter>>,
     slot_writer: Option<Arc<dyn SlotWriter>>,
 }
 
@@ -206,17 +193,6 @@ impl Executor {
         semantics: Arc<dyn Semantics>,
         registrations: impl IntoIterator<Item = PluginRegistration>,
     ) -> Result<(Self, ApprovalIngress)> {
-        Self::wire_with_slot_requirements(journal, think, semantics, registrations, [])
-    }
-
-    /// Stage trusted slot requirements alongside accepted registrations.
-    pub fn wire_with_slot_requirements(
-        journal: Arc<dyn Journal>,
-        think: Arc<dyn Think>,
-        semantics: Arc<dyn Semantics>,
-        registrations: impl IntoIterator<Item = PluginRegistration>,
-        slot_requirements: impl IntoIterator<Item = NodeSlotRequirements>,
-    ) -> Result<(Self, ApprovalIngress)> {
         let mut catalog = Catalog::new();
         for plugin in registrations {
             let mut names = BTreeSet::new();
@@ -224,42 +200,25 @@ impl Executor {
                 if node.key.plugin != plugin.plugin || !names.insert(&node.key.name) {
                     return Err(invalid(format!("invalid registration for {:?}", node.key)));
                 }
-                for req in &node.component_requirements {
-                    if node.inputs.get(&req.input) != Some(&Type::EntityRef) {
-                        return Err(invalid(format!(
-                            "component requirement on non-entity input: {:?}",
-                            node.key
-                        )));
-                    }
-                }
+                slots::validate_requirements(node, semantics.as_ref())?;
             }
             if catalog.insert(plugin.plugin.clone(), plugin).is_some() {
                 return Err(invalid("duplicate plugin registration"));
             }
         }
-        let requirements =
-            slots::register_requirements(&catalog, semantics.as_ref(), slot_requirements)?;
         let host = Arc::new(Host {
             journal,
             semantics,
             catalog,
-            requirements,
         });
         Ok((
             Self {
                 host: host.clone(),
                 think,
-                memory: None,
                 slot_writer: None,
             },
             ApprovalIngress { host },
         ))
-    }
-
-    /// Install a writer scoped by the host to the same user as the journal.
-    pub fn with_memory_writer(mut self, writer: Arc<dyn MemoryWriter>) -> Self {
-        self.memory = Some(writer);
-        self
     }
 
     /// Install a slot writer scoped to the same user as the journal and reader.
@@ -269,14 +228,6 @@ impl Executor {
     }
 
     fn check_writer_wiring(&self, flow: &Flow) -> Result<()> {
-        if self.memory.is_none()
-            && flow
-                .nodes
-                .values()
-                .any(|n| matches!(n, Node::MemoryWrite { .. }))
-        {
-            return Err(invalid("flow requires a memory writer"));
-        }
         if self.slot_writer.is_none()
             && flow
                 .nodes
@@ -294,12 +245,7 @@ impl Executor {
 
     fn compile(&self, flow: Flow) -> Result<Plan> {
         self.check_writer_wiring(&flow)?;
-        Plan::compile(
-            flow,
-            &self.host.catalog,
-            &self.host.requirements,
-            self.host.semantics.as_ref(),
-        )
+        Plan::compile(flow, &self.host.catalog, self.host.semantics.as_ref())
     }
 
     /// Create a run; never reuse its ID, including after terminal completion.
@@ -474,24 +420,6 @@ impl Executor {
                     Bindings::from([("result".into(), value)]),
                 )?;
             }
-            Node::MemoryWrite { spec } => {
-                let writer = self
-                    .memory
-                    .as_ref()
-                    .ok_or_else(|| invalid("flow requires a memory writer"))?;
-                let request = spec
-                    .bind(inputs)
-                    .ok_or(Error::Invariant("validated memory inputs"))?;
-                let event = writer
-                    .write(state.invocation(run), request)
-                    .await
-                    .map_err(Error::Memory)?;
-                // If checkpoint commit fails, the same activation can be replayed.
-                state.complete(
-                    ControlRoute::Next,
-                    Bindings::from([("event".into(), Value::Number(event.into()))]),
-                )?;
-            }
             Node::SlotRead { spec } => {
                 let Value::EntityRef(entity) = &inputs["entity"] else {
                     return Err(Error::Invariant("validated slot read inputs"));
@@ -548,14 +476,9 @@ impl Executor {
             Node::Plugin {
                 node: key,
                 add_approval,
-            }
-            | Node::PluginWithSlots {
-                node: key,
-                add_approval,
                 ..
             } => {
                 let reg = state.plan.registration(key)?;
-                self.host.components(reg, &inputs)?;
                 let slots = self.host.required_slots(&state.plan, node, &inputs)?;
                 let mut request = ApprovalRequest {
                     invocation: state.invocation(run),
@@ -578,7 +501,6 @@ impl Executor {
                 }
                 if needs_approval || !slots.is_empty() {
                     self.host.validate_bindings(&reg.inputs, &request.inputs)?;
-                    self.host.components(reg, &request.inputs)?;
                 }
                 if needs_approval {
                     state.set_wait(if slots.is_empty() {
@@ -631,7 +553,6 @@ impl ApprovalIngress {
             ApprovalVerdict::Approved => {
                 let reg = state.plan.registration(&request.node)?;
                 self.host.validate_bindings(&reg.inputs, &request.inputs)?;
-                self.host.components(reg, &request.inputs)?;
                 let slots =
                     self.host
                         .required_slots(&state.plan, &state.plan.flow.nodes[node], inputs)?;
@@ -685,12 +606,6 @@ impl Host {
         Ok(())
     }
 
-    fn components(&self, reg: &NodeRegistration, inputs: &Bindings) -> Result<()> {
-        self.semantics
-            .validate_components(reg, inputs)
-            .map_err(Error::Validation)
-    }
-
     async fn load(&self, run: &RunId) -> Result<Option<(u64, State)>> {
         let Some(cp) = self
             .journal
@@ -706,14 +621,6 @@ impl Host {
             .catalog
             .iter()
             .any(|(plugin, pinned)| self.catalog.get(plugin) != Some(pinned))
-        {
-            return Err(Error::CatalogChanged);
-        }
-        if state
-            .plan
-            .catalog
-            .keys()
-            .any(|plugin| self.requirements.get(plugin) != state.plan.requirements.get(plugin))
         {
             return Err(Error::CatalogChanged);
         }
