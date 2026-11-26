@@ -84,7 +84,9 @@ structured answer about the blue folder. The second checks that the model
 used memory tools and produced the expected answer.
 
 ChatGPT uses `text.format` for the strict answer schema and accepts output
-only from completed SSE responses. In `MemoryThink`, Responses function
+only from completed SSE responses. It validates the event stream even when the
+subscription endpoint does not label it `text/event-stream`; it does not fall
+back to a JSON or unstructured response. In `MemoryThink`, Responses function
 calls go through the same typed validation, budget and audit as Chat
 Completions. The adapter sends `store: false` and replays the prior response
 items (including opaque encrypted reasoning, if returned) and matching

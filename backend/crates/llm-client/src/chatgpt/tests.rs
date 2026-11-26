@@ -143,6 +143,35 @@ async fn structured_answer_replays_fixture_and_checks_wire_schema() {
 }
 
 #[tokio::test]
+async fn accepts_completed_sse_with_a_non_sse_media_type() {
+    let (_temp, store) = seeded_store();
+    let (client, server) = harness(store);
+    let worker = std::thread::spawn(move || {
+        let (req, _) = incoming(&server, "/responses", Some("fixture-access"));
+        reply(
+            req,
+            200,
+            "application/octet-stream",
+            include_str!("../../tests/fixtures/chatgpt/completed-answer.sse"),
+        );
+    });
+    assert_eq!(client.think(request()).await.unwrap(), Value::Bool(true));
+    worker.join().unwrap();
+}
+
+#[tokio::test]
+async fn does_not_fall_back_to_json_for_a_non_sse_body() {
+    let (_temp, store) = seeded_store();
+    let (client, server) = harness(store);
+    let worker = std::thread::spawn(move || {
+        let (req, _) = incoming(&server, "/responses", Some("fixture-access"));
+        reply(req, 200, "application/json", r#"{"result":true}"#);
+    });
+    assert!(client.think(request()).await.is_err());
+    worker.join().unwrap();
+}
+
+#[tokio::test]
 async fn executes_multiple_typed_calls_and_replays_outputs_with_original_call_ids() {
     let (_temp, credentials) = seeded_store();
     let (client, server) = harness(credentials);

@@ -62,16 +62,16 @@ impl ChatGptThink {
     }
 
     async fn post(&self, body: &Json, tokens: &Tokens) -> Result<Vec<u8>, ThinkError> {
-        let (sse, data) = transport::read(
+        // Codex Responses can return SSE without a text/event-stream media
+        // type. The requested protocol is always SSE; validate its framing
+        // and completion in responses::completed, not via the HTTP header.
+        let (_, data) = transport::read(
             self.http
                 .post(&self.responses_url)
                 .headers(tokens.headers()?)
                 .json(body),
         )
         .await?;
-        if !sse {
-            return Err(ThinkError::InvalidResponse);
-        }
         Ok(data)
     }
 

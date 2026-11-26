@@ -1,0 +1,10 @@
+data: {"type":"response.created","response":{"id":"resp_fixture","status":"in_progress"}}
+
+data: {"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","id":"rs_fixture","summary":[],"encrypted_content":"opaque-fixture"}}
+
+data: {"type":"response.output_text.delta","output_index":1,"item_id":"msg_fixture","delta":"{\"result\":true}"}
+
+data: {"type":"response.output_item.done","output_index":1,"item":{"type":"message","id":"msg_fixture","status":"completed","role":"assistant","content":[{"type":"output_text","text":"{\"result\":true}","annotations":[]}]}}
+
+data: {"type":"response.completed","response":{"id":"resp_fixture","status":"completed","output":[{"type":"reasoning","id":"rs_fixture","summary":[],"encrypted_content":"opaque-fixture"},{"type":"message","id":"msg_fixture","status":"completed","role":"assistant","content":[{"type":"output_text","text":"{\"result\":true}","annotations":[]}]}]}}
+
