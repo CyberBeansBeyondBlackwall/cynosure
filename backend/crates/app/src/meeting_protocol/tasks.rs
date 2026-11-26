@@ -45,7 +45,7 @@ pub(super) async fn record_tasks(
             run: parent.run.clone(),
             invocation: InvocationId(format!("meeting-task/{}/{i}/{kind}", parent.invocation.0)),
         };
-        let source = sources[&task.refs[0]].0;
+        let source = sources[&task.refs[0]].source;
         let SlotWriteReceipt::Created { entity, .. } = writer
             .write(
                 invocation("create"),
@@ -66,7 +66,7 @@ pub(super) async fn record_tasks(
             ("condition", optional(&task.condition)),
             (
                 "sources",
-                Value::List(task.refs.iter().map(|r| text(sources[r].0)).collect()),
+                Value::List(task.refs.iter().map(|r| text(sources[r].source)).collect()),
             ),
         ]);
         let ordinary = record([("title", text(&task.statement)), ("status", text("open"))]);

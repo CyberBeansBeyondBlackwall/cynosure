@@ -21,11 +21,13 @@ async fn trigger_creates_run() -> Result<()> {
 }
 
 use crate::api::AskDecision;
+use cynosure_contract::slot::SlotChange;
 use cynosure_contract::{ContractFuture, approval::ApprovalVerdict, think::ThinkRequest};
 use cynosure_flow_executor::Status;
 
 struct Fake {
     bad_ref: bool,
+    timing: Option<&'static str>,
 }
 impl Think for Fake {
     fn think(&self, req: ThinkRequest) -> ContractFuture<'_, Value> {
@@ -54,7 +56,7 @@ impl Think for Fake {
                         ),
                         ("owner", optional(None)),
                         ("date", optional(None)),
-                        ("timing", optional(Some("3–4 business days"))),
+                        ("timing", optional(self.timing)),
                         ("condition", optional(Some("after the specs arrive"))),
                         (
                             "refs",
@@ -85,12 +87,21 @@ async fn reach(
     Err("expected state not reached".into())
 }
 
-async fn setup(dir: &tempfile::TempDir, bad_ref: bool) -> Result<(Arc<UserHost>, RunId)> {
+const WORKING_DAYS: Option<&str> = Some("3–4 business days");
+
+async fn setup(
+    dir: &tempfile::TempDir,
+    bad_ref: bool,
+    timing: Option<&'static str>,
+) -> Result<(Arc<UserHost>, RunId)> {
     let storage = UserStorage::new(dir.path().join("meeting.db"), Arc::new(DemoClock::System))?;
-    let host = open(&storage, Arc::new(Fake { bad_ref }))?;
+    let host = open(&storage, Arc::new(Fake { bad_ref, timing }))?;
     let transcript = Transcript::parse(
         "synthetic/july.txt",
-        "00:00:03\nSynthetic lead-in\n00:00:10\nPrepare the brief in 3–4 business days after the specs arrive.\n",
+        &format!(
+            "00:00:03\nSynthetic lead-in\n00:00:10\nPrepare the brief {}after the specs arrive.\n",
+            timing.map_or_else(String::new, |t| format!("in {t} ")),
+        ),
     )?;
     let (run, _) = meeting_ended(&host, &transcript).await?;
     host.meeting_protocol
@@ -123,16 +134,31 @@ async fn assert_no_mail(host: &UserHost) -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn july_like_conditional_deadline_revision_and_two_approvals() -> Result<()> {
+    assert_deadline_through_revision_and_approval(
+        WORKING_DAYS,
+        "3–4 business days; условие: after the specs arrive",
+    )
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn condition_only_deadline_survives_revision_and_memory() -> Result<()> {
+    assert_deadline_through_revision_and_approval(
+        None,
+        "условие: after the specs arrive (интервал и календарная дата не определены)",
+    )
+    .await
+}
+
+async fn assert_deadline_through_revision_and_approval(
+    timing: Option<&'static str>,
+    rendered: &str,
+) -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let (host, run) = setup(&dir, false).await?;
+    let (host, run) = setup(&dir, false, timing).await?;
     reach(&host, &run, asks).await?;
     let first = web_ask::pending(&host).await?.remove(0);
-    assert!(
-        first
-            .draft
-            .text
-            .contains("3–4 business days; условие: after the specs arrive")
-    );
+    assert!(first.draft.text.contains(rendered));
     assert!(first.draft.text.contains("ответственный: не определён"));
     assert!(first.draft.text.contains("july.txt#2 (00:00:10)"));
     assert_no_mail(&host).await?;
@@ -152,9 +178,11 @@ async fn july_like_conditional_deadline_revision_and_two_approvals() -> Result<(
     let second = web_ask::pending(&host).await?.remove(0);
     assert_ne!(first.token, second.token);
     assert!(second.draft.text.contains("Prepare brief"));
+    assert!(second.draft.text.contains(rendered));
     assert!(!web_ask::decide(host.clone(), token, AskDecision::Approve).await?);
     let protocol = pending_protocol(&host, &run).await?.unwrap();
     assert_eq!(protocol.tasks[0].date, None);
+    assert_eq!(protocol.tasks[0].timing.as_deref(), timing);
     assert_eq!(protocol.tasks[0].owner, None);
     assert_eq!(
         protocol.tasks[0].condition.as_deref(),
@@ -191,6 +219,20 @@ async fn july_like_conditional_deadline_revision_and_two_approvals() -> Result<(
     );
     assert!(rows[1].1.contains("Prepare brief"));
     assert!(rows[2].1.contains("after the specs arrive") && rows[2].1.contains("july.txt#2"));
+    let change: SlotChange = serde_json::from_str(&rows[2].1)?;
+    let SlotChange::Set { slot, .. } = change else {
+        panic!("expected an evidence slot write");
+    };
+    let details = as_record(&slot.value)?;
+    assert_eq!(details["date"], Value::Optional(None));
+    assert_eq!(
+        details["timing"],
+        Value::Optional(timing.map(|t| Box::new(text(t))))
+    );
+    assert_eq!(
+        details["condition"],
+        Value::Optional(Some(Box::new(text("after the specs arrive"))))
+    );
     Ok(())
 }
 
@@ -198,7 +240,7 @@ async fn july_like_conditional_deadline_revision_and_two_approvals() -> Result<(
 async fn rejection_and_independent_denial_have_no_effects() -> Result<()> {
     for decision in [AskDecision::Reject, AskDecision::Approve] {
         let dir = tempfile::tempdir()?;
-        let (host, run) = setup(&dir, false).await?;
+        let (host, run) = setup(&dir, false, WORKING_DAYS).await?;
         reach(&host, &run, asks).await?;
         let card = web_ask::pending(&host).await?.remove(0);
         let reject = matches!(decision, AskDecision::Reject);
@@ -229,7 +271,7 @@ async fn rejection_and_independent_denial_have_no_effects() -> Result<()> {
 #[tokio::test(flavor = "multi_thread")]
 async fn citation_must_resolve_to_this_transcript() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let (host, run) = setup(&dir, true).await?;
+    let (host, run) = setup(&dir, true, None).await?;
     reach(&host, &run, |s| matches!(s, Status::Failed { .. })).await?;
     assert!(web_ask::pending(&host).await?.is_empty());
     assert_no_mail(&host).await?;
@@ -262,5 +304,51 @@ fn archive_does_not_decode_or_import_summaries() -> Result<()> {
             .collect::<Vec<_>>(),
         vec![2; 5]
     );
+    Ok(())
+}
+
+#[test]
+fn rejects_conflicting_or_unsupported_deadline_fields() -> Result<()> {
+    let sources = [(
+        "1".into(),
+        SegmentEvidence {
+            source: "synthetic.txt#1",
+            time: "00:00:01",
+            text: "File the agenda by 2028-02-29. Prepare brief after the specs arrive.",
+        },
+    )]
+    .into();
+    let protocol = |date: Option<&str>, timing: Option<&str>, condition: Option<&str>| Protocol {
+        decisions: vec![],
+        questions: vec![],
+        tasks: vec![Task {
+            statement: if date.is_some() {
+                "File the agenda"
+            } else {
+                "Prepare brief"
+            }
+            .into(),
+            refs: vec!["1".into()],
+            owner: None,
+            date: date.map(str::to_owned),
+            timing: timing.map(str::to_owned),
+            condition: condition.map(str::to_owned),
+        }],
+    };
+    protocol(None, None, Some("after the specs arrive")).validate(&sources)?;
+    protocol(None, None, Some("After the specs\narrive")).validate(&sources)?;
+    protocol(Some("2028-02-29"), None, None).validate(&sources)?;
+    for invalid in [
+        protocol(Some("2028-02-29"), Some("Friday"), None),
+        protocol(Some("2028-02-29"), None, Some("after the specs arrive")),
+        protocol(Some("2028-02-30"), None, None),
+        protocol(Some("2028-03-01"), None, None),
+        protocol(None, None, Some("after approval")),
+        protocol(None, None, Some("after the specs arriv")),
+        protocol(None, None, Some(" ")),
+        protocol(None, Some(" "), Some("after the specs arrive")),
+    ] {
+        assert!(invalid.validate(&sources).is_err());
+    }
     Ok(())
 }

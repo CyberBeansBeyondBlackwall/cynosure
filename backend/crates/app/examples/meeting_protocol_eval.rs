@@ -135,7 +135,7 @@ async fn run_case(
         let (draft, inbox) = wait_draft(&host, &client, &base, &run, None).await?;
         let elapsed = published.elapsed().as_millis();
         save(out, i, "draft", &draft)?;
-        println!("meeting={i} segments={} trigger_to_draft_ms={elapsed} decisions={} tasks={} questions={} unknown_owners={} unknown_deadlines={} conditional_deadlines={}", transcript.segment_count(), draft.decisions.len(), draft.tasks.len(), draft.questions.len(), draft.tasks.iter().filter(|t| t.owner.is_none()).count(), draft.tasks.iter().filter(|t| t.date.is_none() && t.timing.is_none()).count(), draft.tasks.iter().filter(|t| t.condition.is_some()).count());
+        println!("meeting={i} segments={} trigger_to_draft_ms={elapsed} decisions={} tasks={} questions={} unknown_owners={} unknown_deadlines={} conditional_deadlines={} condition_only_deadlines={}", transcript.segment_count(), draft.decisions.len(), draft.tasks.len(), draft.questions.len(), draft.tasks.iter().filter(|t| t.owner.is_none()).count(), draft.tasks.iter().filter(|t| t.date.is_none() && t.timing.is_none()).count(), draft.tasks.iter().filter(|t| t.condition.is_some()).count(), draft.tasks.iter().filter(|t| t.condition.is_some() && t.timing.is_none() && t.date.is_none()).count());
         // Deterministic evaluation comment, independent of ground truth. No
         // automated content or mail acceptance in the private evaluation.
         if i == 3 {
@@ -178,8 +178,14 @@ async fn wait_draft(
 ) -> std::result::Result<(Protocol, Inbox), &'static str> {
     tokio::time::timeout(Duration::from_secs(180), async {
         loop {
-            if matches!(host.status(run).await, Ok(Status::Failed { .. })) {
-                return Err("workflow failed before draft");
+            // The subscription loop may not have created the run on the first poll.
+            if let Ok(Status::Failed { message }) = host.status(run).await {
+                // The workflow journal can carry failure detail. Emit only fixed stage labels.
+                return Err(match message.as_str() {
+                    "meeting protocol step failed: prepare" => "prepare stage failed",
+                    "meeting protocol step failed: render" => "render stage failed",
+                    _ => "workflow failed before draft",
+                });
             }
             if let Ok(Some(protocol)) = meeting_protocol::pending_protocol(host, run).await {
                 let inbox: Inbox = client

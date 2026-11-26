@@ -319,7 +319,13 @@ async fn dispatch_command(host: &UserHost, command: &ReceivedCommand) -> Result<
 fn outcome(s: &str) -> Bindings {
     [("outcome".into(), text(s))].into()
 }
-type Evidence<'a> = BTreeMap<String, (&'a str, &'a str)>;
+struct SegmentEvidence<'a> {
+    source: &'a str,
+    time: &'a str,
+    text: &'a str,
+}
+
+type Evidence<'a> = BTreeMap<String, SegmentEvidence<'a>>;
 
 fn evidence(event: &Value) -> Result<Evidence<'_>> {
     as_list(&as_record(event)?["segments"])?
@@ -328,7 +334,11 @@ fn evidence(event: &Value) -> Result<Evidence<'_>> {
             let row = as_record(row)?;
             Ok((
                 as_text(&row["ref"])?.into(),
-                (as_text(&row["source"])?, as_text(&row["time"])?),
+                SegmentEvidence {
+                    source: as_text(&row["source"])?,
+                    time: as_text(&row["time"])?,
+                    text: as_text(&row["text"])?,
+                },
             ))
         })
         .collect()
@@ -338,7 +348,7 @@ fn render(protocol: &Protocol, sources: &Evidence<'_>) -> Result<String> {
     let mut result = String::from("Протокол встречи\n");
     let cite = |refs: &[String]| {
         refs.iter()
-            .map(|r| format!("{} ({})", sources[r].0, sources[r].1))
+            .map(|r| format!("{} ({})", sources[r].source, sources[r].time))
             .collect::<Vec<_>>()
             .join("; ")
     };
@@ -360,12 +370,16 @@ fn render(protocol: &Protocol, sources: &Evidence<'_>) -> Result<String> {
     }
     for task in &protocol.tasks {
         let due = match (&task.date, &task.timing, &task.condition) {
-            (_, Some(timing), Some(condition)) => {
+            (None, Some(timing), Some(condition)) => {
                 format!("{timing}; условие: {condition} (календарная дата не определена)")
             }
-            (Some(date), _, _) => date.clone(),
-            (_, Some(timing), _) => format!("{timing} (календарная дата не определена)"),
-            _ => "не определён".into(),
+            (None, None, Some(condition)) => {
+                format!("условие: {condition} (интервал и календарная дата не определены)")
+            }
+            (Some(date), None, None) => date.clone(),
+            (None, Some(timing), None) => format!("{timing} (календарная дата не определена)"),
+            (None, None, None) => "не определён".into(),
+            (Some(_), _, _) => return Err("invalid owner or deadline fields".into()),
         };
         writeln!(
             result,
