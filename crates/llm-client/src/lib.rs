@@ -1,1 +1,107 @@
-//! Reserved for the OpenAI-compatible Think client.
+//! OpenAI-compatible Chat Completions adapter for the shared `Think` trait.
+
+mod schema;
+mod sse;
+mod transport;
+mod wire;
+
+use cynosure_contract::{
+    ContractFuture,
+    think::{Think, ThinkRequest},
+    types::Value,
+};
+use reqwest::{Url, header::HeaderValue};
+
+/// Errors deliberately omit host configuration, request contents, provider
+/// text, and upstream error sources. HTTP failures report only the status.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ThinkError {
+    #[error("missing or invalid host configuration: {0}")]
+    Configuration(&'static str),
+    #[error("failed to initialize model HTTP client")]
+    ClientBuild,
+    #[error("model call timed out")]
+    Timeout,
+    #[error("model HTTP request or response read failed")]
+    Transport,
+    #[error("model endpoint returned HTTP {0}")]
+    HttpStatus(u16),
+    #[error("response type is not supported by this model adapter")]
+    UnsupportedSchema,
+    #[error("resolved inputs do not match the declared ports")]
+    InvalidInputs,
+    #[error("model endpoint returned an error in a successful HTTP response")]
+    ProviderError,
+    #[error("model refused the request")]
+    Refused,
+    #[error("model response did not complete normally")]
+    Incomplete,
+    #[error("model response exceeded the size limit")]
+    ResponseTooLarge,
+    #[error("invalid model response format")]
+    InvalidResponse,
+    #[error("model output did not match the response schema")]
+    SchemaMismatch,
+}
+
+/// Reusable provider adapter. Construct only from trusted host configuration,
+/// never from fields in a flow or model reply.
+#[derive(Clone)]
+pub struct OpenAiThink {
+    http: reqwest::Client,
+    endpoint: Url,
+    authorization: Option<HeaderValue>,
+    model: String,
+}
+
+impl OpenAiThink {
+    /// Reads `CYNOSURE_LLM_BASE_URL`, `CYNOSURE_LLM_MODEL`, and optionally
+    /// `CYNOSURE_LLM_API_KEY`. Does not load dotenv files or contact the provider.
+    pub fn from_env() -> Result<Self, ThinkError> {
+        const URL: &str = "CYNOSURE_LLM_BASE_URL";
+        const MODEL: &str = "CYNOSURE_LLM_MODEL";
+        const KEY: &str = "CYNOSURE_LLM_API_KEY";
+        let read = |name| std::env::var(name).map_err(|_| ThinkError::Configuration(name));
+        let url = read(URL)?;
+        let model = read(MODEL)?;
+        let key = match std::env::var(KEY) {
+            Ok(key) => Some(key),
+            Err(std::env::VarError::NotPresent) => None,
+            Err(_) => return Err(ThinkError::Configuration(KEY)),
+        };
+        Self::new(&url, &model, key.as_deref())
+    }
+
+    /// `base_url` is the API root (e.g. `https://example.invalid/v1`), not
+    /// the full Chat Completions URL. `None` omits authorization.
+    pub fn new(base_url: &str, model: &str, api_key: Option<&str>) -> Result<Self, ThinkError> {
+        let endpoint = transport::endpoint(base_url)?;
+        if model.trim().is_empty() {
+            return Err(ThinkError::Configuration("CYNOSURE_LLM_MODEL"));
+        }
+        let authorization = api_key.map(transport::bearer).transpose()?;
+        Ok(Self {
+            http: transport::client()?,
+            endpoint,
+            authorization,
+            model: model.to_owned(),
+        })
+    }
+
+    async fn complete(&self, request: ThinkRequest) -> Result<Value, ThinkError> {
+        let body = wire::request(&self.model, &request)?;
+        let mut post = self.http.post(self.endpoint.clone()).json(&body);
+        if let Some(auth) = &self.authorization {
+            post = post.header(reqwest::header::AUTHORIZATION, auth.clone());
+        }
+        let (sse, body) = transport::read(post).await?;
+        let content = wire::content(sse, &body)?;
+        schema::decode(&request.spec.response, &content)
+    }
+}
+
+impl Think for OpenAiThink {
+    fn think(&self, request: ThinkRequest) -> ContractFuture<'_, Value> {
+        Box::pin(async move { Ok(self.complete(request).await?) })
+    }
+}

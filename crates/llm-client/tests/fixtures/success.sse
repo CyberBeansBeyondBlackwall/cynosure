@@ -1,0 +1,14 @@
+: synthetic heartbeat
+
+data: {"choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
+
+data: {"choices":[{"index":0,"delta":{"content":"{\"result\":{\"ready\":true,"}}]}
+
+data: {"choices":[
+data: {"index":0,"delta":{"content":"\"notes\":[\"café\"],\"score\":null}}"}}]}
+
+data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: {"choices":[],"usage":{"completion_tokens":22}}
+
+data: [DONE]

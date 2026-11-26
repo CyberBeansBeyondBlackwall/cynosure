@@ -1,0 +1,13 @@
+{
+  "valid": {"choices":[{"index":0,"message":{"role":"assistant","content":"{\"result\":true}"},"finish_reason":"stop"}]},
+  "wrong_type": {"choices":[{"message":{"content":"{\"result\":\"true\"}"},"finish_reason":"stop"}]},
+  "extra_key": {"choices":[{"message":{"content":"{\"result\":true,\"other\":false}"},"finish_reason":"stop"}]},
+  "missing_key": {"choices":[{"message":{"content":"{}"},"finish_reason":"stop"}]},
+  "array_root": {"choices":[{"message":{"content":"[true]"},"finish_reason":"stop"}]},
+  "malformed": {"choices":[{"message":{"content":"{\"result\":true"},"finish_reason":"stop"}]},
+  "filtered": {"choices":[{"message":{"content":"{\"result\":true}"},"finish_reason":"content_filter"}]},
+  "truncated": {"choices":[{"message":{"content":"{\"result\":true}"},"finish_reason":"length"}]},
+  "refused": {"choices":[{"message":{"refusal":"synthetic provider diagnostic","content":"{\"result\":true}"},"finish_reason":"stop"}]},
+  "provider_error": {"error":{"message":"synthetic provider diagnostic"}},
+  "tool_call": {"choices":[{"message":{"tool_calls":[{}],"content":"{\"result\":true}"},"finish_reason":"stop"}]}
+}
