@@ -84,7 +84,7 @@ pub(crate) fn bindings_match(ports: &Ports, bindings: &Bindings) -> bool {
 
 // Inputs carry contract tags and are resolved by the executor. Check shape
 // here, without assuming ownership of base-types' domain/identity rules.
-fn matches_type(ty: &Type, value: &Value, depth: usize) -> bool {
+pub(crate) fn matches_type(ty: &Type, value: &Value, depth: usize) -> bool {
     if depth >= 32 {
         return false;
     }

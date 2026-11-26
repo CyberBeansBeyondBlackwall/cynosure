@@ -125,11 +125,15 @@ dependencies = [
 name = "cynosure-llm-client"
 version = "0.1.0"
 dependencies = [
+ "cynosure-base-types",
  "cynosure-contract",
+ "cynosure-memory-store",
  "reqwest",
+ "rusqlite",
  "rustls-native-certs",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror",
  "tokio",
 ]

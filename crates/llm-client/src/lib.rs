@@ -1,5 +1,14 @@
 //! OpenAI-compatible Chat Completions adapter for the shared `Think` trait.
 
+mod agent;
+mod audit;
+mod model;
+mod tools;
+
+pub use agent::MemoryThink;
+pub use model::{ModelStep, Step, StepFuture, ToolCall, ToolMode, ToolResult, ToolTurn};
+pub use tools::{Attribute, MemoryTool, TagQuery};
+
 mod schema;
 mod sse;
 mod transport;
@@ -42,6 +51,20 @@ pub enum ThinkError {
     InvalidResponse,
     #[error("model output did not match the response schema")]
     SchemaMismatch,
+    #[error("invalid memory tool call")]
+    InvalidToolCall,
+    #[error("invalid model step budget")]
+    InvalidStepBudget,
+    #[error("model requested tools on the final step")]
+    StepLimit,
+    #[error("memory read failed")]
+    MemoryRead,
+    #[error("tag lookup is not configured")]
+    TagsUnavailable,
+    #[error("tool audit operation failed")]
+    Audit,
+    #[error("memory tool worker stopped")]
+    ToolWorker,
 }
 
 /// Reusable provider adapter. Construct only from trusted host configuration,
@@ -90,18 +113,40 @@ impl OpenAiThink {
 
     async fn complete(&self, request: ThinkRequest) -> Result<Value, ThinkError> {
         let body = wire::request(&self.model, &request)?;
+        let (sse, body) = self.send(body).await?;
+        let content = wire::content(sse, &body)?;
+        schema::decode(&request.spec.response, &content)
+    }
+
+    async fn send(&self, body: serde_json::Value) -> Result<(bool, Vec<u8>), ThinkError> {
         let mut post = self.http.post(self.endpoint.clone()).json(&body);
         if let Some(auth) = &self.authorization {
             post = post.header(reqwest::header::AUTHORIZATION, auth.clone());
         }
-        let (sse, body) = transport::read(post).await?;
-        let content = wire::content(sse, &body)?;
-        schema::decode(&request.spec.response, &content)
+        transport::read(post).await
     }
 }
 
 impl Think for OpenAiThink {
     fn think(&self, request: ThinkRequest) -> ContractFuture<'_, Value> {
         Box::pin(async move { Ok(self.complete(request).await?) })
+    }
+}
+
+impl ModelStep for OpenAiThink {
+    fn step<'a>(
+        &'a self,
+        request: &'a ThinkRequest,
+        history: &'a [ToolTurn],
+        mode: ToolMode,
+    ) -> StepFuture<'a> {
+        Box::pin(async move {
+            let body = wire::step_request(&self.model, request, history, mode)?;
+            let (sse, body) = self.send(body).await?;
+            if sse {
+                return Err(ThinkError::InvalidResponse);
+            }
+            wire::step_reply(&request.spec.response, &body)
+        })
     }
 }

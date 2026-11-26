@@ -6,6 +6,9 @@ publish.workspace = true
 
 [dependencies]
 cynosure-contract.workspace = true
+cynosure-memory-store = { path = "../memory-store" }
+rusqlite = { version = "0.38", features = ["bundled"] }
+tokio = { version = "1", features = ["rt"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots"] }
 rustls-native-certs = "0.8"
 serde.workspace = true
@@ -13,4 +16,6 @@ serde_json.workspace = true
 thiserror = "2"
 
 [dev-dependencies]
+cynosure-base-types = { path = "../base-types" }
+tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt"] }

@@ -1,0 +1,64 @@
+use std::{collections::HashSet, future::Future, pin::Pin};
+
+use cynosure_contract::{think::ThinkRequest, types::Value};
+use serde_json::Value as Json;
+
+use crate::{MemoryTool, ThinkError};
+
+pub(crate) const MAX_CALLS: usize = 8;
+
+/// Provider correlation ID, echoed in the tool message but never audited.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ToolCall {
+    pub id: String,
+    pub tool: MemoryTool,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct ToolResult {
+    pub call: ToolCall,
+    /// `{"ok":true,"result":…}` or `{"ok":false,"error":…}`.
+    pub output: Json,
+}
+
+/// Ordered results for one assistant turn. Each result retains its call.
+pub type ToolTurn = Vec<ToolResult>;
+
+pub enum Step {
+    Calls(Vec<ToolCall>),
+    Final(Value),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolMode {
+    Allow,
+    FinalOnly,
+}
+
+pub type StepFuture<'a> = Pin<Box<dyn Future<Output = Result<Step, ThinkError>> + Send + 'a>>;
+
+/// One model turn over an in-memory transcript. No storage capability is
+/// passed to this API; the caller alone decides whether to execute calls.
+/// `Final` must match the response schema; `MemoryThink` rechecks that contract.
+pub trait ModelStep: Send + Sync {
+    fn step<'a>(
+        &'a self,
+        request: &'a ThinkRequest,
+        history: &'a [ToolTurn],
+        mode: ToolMode,
+    ) -> StepFuture<'a>;
+}
+
+pub(crate) fn validate_calls(calls: &[ToolCall]) -> Result<(), ThinkError> {
+    if calls.is_empty() || calls.len() > MAX_CALLS {
+        return Err(ThinkError::InvalidToolCall);
+    }
+    let mut ids = HashSet::new();
+    for call in calls {
+        if call.id.is_empty() || call.id.len() > 128 || !ids.insert(&call.id) {
+            return Err(ThinkError::InvalidToolCall);
+        }
+        call.tool.validate()?;
+    }
+    Ok(())
+}

@@ -237,3 +237,127 @@ async fn unsupported_response_and_wrong_inputs_fail_before_network() {
         std::io::ErrorKind::WouldBlock
     );
 }
+
+#[tokio::test]
+async fn http_tool_call_round_trip_preserves_typed_arguments_and_correlation() {
+    use cynosure_llm_client::{Attribute, MemoryTool, ModelStep, Step, ToolMode, ToolResult};
+
+    let req = request(Type::Bool);
+    let (client, server) = mock("200 OK", JSON, include_str!("fixtures/tool-call.json"));
+    let Step::Calls(calls) = client.step(&req, &[], ToolMode::Allow).await.unwrap() else {
+        panic!("expected calls");
+    };
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].id, "call_fixture");
+    assert_eq!(
+        calls[0].tool,
+        MemoryTool::FindEntities {
+            components: vec!["Contact".into()],
+            attributes: vec![Attribute {
+                component: "Contact".into(),
+                field: "email".into(),
+                value: Value::Text("i.ivanov@example.invalid".into())
+            }],
+            tag_ids: vec![],
+            after: None,
+            limit: 1,
+        }
+    );
+    let (_, body) = server.join().unwrap();
+    assert_eq!(body["stream"], false);
+    assert_eq!(body["tool_choice"], "auto");
+    assert_eq!(body["response_format"]["json_schema"]["strict"], true);
+    let tools = body["tools"].as_array().unwrap();
+    let names: Vec<_> = tools
+        .iter()
+        .map(|tool| tool["function"]["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "find_entities",
+            "read_entity",
+            "links",
+            "backlinks",
+            "search_text",
+            "read_source"
+        ]
+    );
+    let find = &tools[0]["function"]["parameters"];
+    assert_eq!(
+        find["required"],
+        json!(["after", "attributes", "components", "limit", "tag_ids"])
+    );
+    assert_eq!(find["additionalProperties"], false);
+    let result = json!({"ok":true,"result":["ivan"]});
+    let (client, server) = mock(
+        "200 OK",
+        JSON,
+        r#"{"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"{\"result\":true}"}}]}"#,
+    );
+    let outcome = client
+        .step(
+            &req,
+            &[vec![ToolResult {
+                call: calls[0].clone(),
+                output: result.clone(),
+            }]],
+            ToolMode::FinalOnly,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(outcome, Step::Final(Value::Bool(true))));
+    let (_, body) = server.join().unwrap();
+    assert_eq!(body["tool_choice"], "none");
+    let messages = &body["messages"];
+    assert_eq!(messages[2]["role"], "assistant");
+    let wire_call = &messages[2]["tool_calls"][0];
+    assert_eq!(wire_call["id"], "call_fixture");
+    assert_eq!(wire_call["function"]["name"], "find_entities");
+    let sent: Json =
+        serde_json::from_str(wire_call["function"]["arguments"].as_str().unwrap()).unwrap();
+    assert_eq!(sent, json!(calls[0].tool)["arguments"]);
+    assert_eq!(
+        messages[3],
+        json!({"role":"tool", "tool_call_id":"call_fixture", "content":result.to_string()})
+    );
+}
+
+#[tokio::test]
+async fn http_step_rejects_malformed_calls_and_wrong_final_schema() {
+    use cynosure_llm_client::{ModelStep, ToolMode};
+
+    let req = request(Type::Bool);
+    let raw: Json = serde_json::from_str(include_str!("fixtures/tool-call.json")).unwrap();
+    for (name, args) in [
+        ("write_source", r#"{"id":"roster"}"#),
+        ("read_source", r#"{"id":"roster","extra":true}"#),
+        ("read_source", r#"{"id":"a","id":"b"}"#),
+        ("read_entity", r#"{"id":123}"#),
+        ("links", r#"{"id":"ivan","limit":51}"#),
+        (
+            "find_entities",
+            r#"{"components":[],"attributes":[],"tag_ids":[],"limit":1}"#,
+        ),
+    ] {
+        let mut reply = raw.clone();
+        reply["choices"][0]["message"]["tool_calls"][0]["function"] =
+            json!({"name": name, "arguments": args});
+        let (client, server) = mock("200 OK", JSON, &reply.to_string());
+        assert!(matches!(
+            client.step(&req, &[], ToolMode::Allow).await,
+            Err(ThinkError::InvalidToolCall)
+        ));
+        server.join().unwrap();
+    }
+    let (client, server) = mock(
+        "200 OK",
+        JSON,
+        r#"{"choices":[{"finish_reason":"stop","message":{"content":"{\"result\":\"true\"}"}}]}"#,
+    );
+    assert!(matches!(
+        client.step(&req, &[], ToolMode::FinalOnly).await,
+        Err(ThinkError::SchemaMismatch)
+    ));
+    server.join().unwrap();
+}
