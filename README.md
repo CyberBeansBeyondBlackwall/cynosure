@@ -19,3 +19,6 @@ browse the contract documentation.
 
 See `crates/contract/tests/fixtures` for synthetic JSON examples. Do not commit
 private notes, real datasets, provider responses containing user data, or secrets.
+
+Run the local application with `just serve`; see [the app README](crates/app/README.md)
+for launch options, browser API and importer integration.

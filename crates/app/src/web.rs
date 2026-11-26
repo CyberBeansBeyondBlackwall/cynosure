@@ -1,0 +1,186 @@
+mod inbox;
+mod memory;
+
+use std::{path::PathBuf, sync::Arc};
+
+use axum::{
+    Json, Router,
+    extract::{
+        FromRequestParts, Request,
+        rejection::{JsonRejection, QueryRejection},
+    },
+    http::{HeaderValue, StatusCode, header, request::Parts, uri::Authority},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use tower_http::{services::ServeDir, set_header::SetResponseHeaderLayer};
+
+use crate::{UserHost, api};
+
+/// All requests map to the provisioned local user. Never use as production auth.
+#[derive(Clone)]
+pub struct MockUser {
+    id: String,
+    host: Arc<UserHost>,
+}
+
+impl MockUser {
+    pub fn new(id: String, host: Arc<UserHost>) -> Self {
+        Self { id, host }
+    }
+}
+
+struct SelectedUser(MockUser);
+
+impl FromRequestParts<MockUser> for SelectedUser {
+    type Rejection = WebError;
+
+    async fn from_request_parts(_: &mut Parts, state: &MockUser) -> Result<Self, Self::Rejection> {
+        // Replace this resolver with authenticated account -> provisioned host.
+        Ok(Self(state.clone()))
+    }
+}
+
+pub fn router(user: MockUser, assets: PathBuf) -> Router {
+    let api = Router::new()
+        .route("/inbox", get(inbox::get_inbox))
+        .route("/events", get(inbox::events))
+        .route("/decisions", post(inbox::decide))
+        .route("/decisions/synonym-preview", post(inbox::preview))
+        .route("/memory/entities", get(memory::entities))
+        .route("/memory/entity", get(memory::entity))
+        .route("/memory/source", get(memory::source))
+        .route("/memory/tags", get(memory::tags))
+        .fallback(|| async { WebError::missing() })
+        .layer(SetResponseHeaderLayer::overriding(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-store"),
+        ))
+        .with_state(user);
+    Router::new()
+        .nest("/api", api)
+        .fallback_service(ServeDir::new(assets))
+        .layer(middleware::from_fn(local_request))
+}
+
+async fn local_request(request: Request, next: Next) -> Response {
+    // Local demo only: reject non-loopback authorities (including DNS rebinding)
+    // and browser cross-origin requests. No CORS or alternate identity headers.
+    let host = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok());
+    let is_local = host
+        .and_then(|h| h.parse::<Authority>().ok())
+        .is_some_and(|a| {
+            a.as_str().find('@').is_none()
+                && matches!(a.host(), "localhost" | "127.0.0.1" | "[::1]")
+        });
+    let origin = request.headers().get(header::ORIGIN);
+    let same_origin = origin
+        .is_none_or(|o| host.is_some_and(|h| o.as_bytes() == format!("http://{h}").as_bytes()));
+    if !is_local || !same_origin {
+        return WebError(StatusCode::FORBIDDEN, "local same-origin requests only").into_response();
+    }
+    next.run(request).await
+}
+
+#[derive(Debug)]
+struct WebError(StatusCode, &'static str);
+
+type WebResult<T> = Result<T, WebError>;
+
+impl WebError {
+    fn bad_request() -> Self {
+        Self(StatusCode::BAD_REQUEST, "invalid query or cursor")
+    }
+    fn missing() -> Self {
+        Self(StatusCode::NOT_FOUND, "not found")
+    }
+    fn stale() -> Self {
+        Self(StatusCode::CONFLICT, "decision is stale; refresh the inbox")
+    }
+    fn internal(err: impl std::fmt::Display) -> Self {
+        eprintln!("web request: {err}");
+        Self(StatusCode::INTERNAL_SERVER_ERROR, "internal service error")
+    }
+}
+
+impl From<JsonRejection> for WebError {
+    fn from(err: JsonRejection) -> Self {
+        Self(err.status(), "invalid JSON request")
+    }
+}
+impl From<QueryRejection> for WebError {
+    fn from(_: QueryRejection) -> Self {
+        Self::bad_request()
+    }
+}
+impl IntoResponse for WebError {
+    fn into_response(self) -> Response {
+        (
+            self.0,
+            Json(api::ApiError {
+                error: self.1.into(),
+            }),
+        )
+            .into_response()
+    }
+}
+
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> WebResult<T> + Send + 'static,
+) -> WebResult<T> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(WebError::internal)?
+}
+
+fn event_after(after: Option<&str>) -> WebResult<i64> {
+    after.map_or(Ok(0), |after| {
+        after
+            .parse::<i64>()
+            .ok()
+            .filter(|n| *n >= 0)
+            .ok_or_else(WebError::bad_request)
+    })
+}
+
+fn page_limit(limit: Option<u32>) -> WebResult<u32> {
+    let limit = limit.unwrap_or(50);
+    (1..=100)
+        .contains(&limit)
+        .then_some(limit)
+        .ok_or_else(WebError::bad_request)
+}
+
+fn page<T>(
+    mut rows: Vec<T>,
+    limit: u32,
+    cursor: impl FnOnce(&T) -> String,
+) -> (Vec<T>, Option<String>) {
+    if rows.len() > limit as usize {
+        rows.truncate(limit as usize);
+        let next = rows.last().map(cursor);
+        (rows, next)
+    } else {
+        (rows, None)
+    }
+}
+
+fn json_bindings(
+    values: cynosure_contract::types::Bindings,
+) -> WebResult<std::collections::BTreeMap<String, serde_json::Value>> {
+    values
+        .into_iter()
+        .map(|(k, v)| Ok((k, serde_json::to_value(v).map_err(WebError::internal)?)))
+        .collect()
+}
+
+impl std::fmt::Display for WebError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.1)
+    }
+}
+impl std::error::Error for WebError {}

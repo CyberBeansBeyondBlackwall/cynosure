@@ -1,0 +1,43 @@
+# Cynosure local application
+
+Run `just serve` from the repository root. It prints the actual URL after initialization. The server listens on `127.0.0.1`; use `--port PORT` to select a port or leave it to the OS. For example:
+
+```sh
+just serve --db tmp/demo.sqlite --user demo --today 2026-12-08T12:00:00+03:00
+```
+
+The default database is `tmp/local.sqlite`. The database path and mock user are trusted launch configuration, never request parameters. **This is not production authentication.** Do not expose or proxy it to other users. The server accepts only local authorities and same-origin browser requests. Point `--assets` at a trusted directory containing only built frontend assets; its default is `web/dist`. Until a frontend is built, the API works but there is no page at `/`. The binary starts no sample flows and contacts no model provider.
+
+`--today` takes an RFC 3339 timestamp with an offset. It freezes executor and memory event time at that instant; timers with future deadlines do not expire while the clock is frozen. Without it the application uses the system clock.
+
+## Browser API
+
+Use the same origin, relative URLs, and `web/generated/api.ts`. Regenerate with `just api-types`; `just check-api-types` fails if Rust and the checked-in TypeScript disagree. Event IDs, cursors and opaque keys are strings; do not interpret or increment them in JavaScript.
+
+| Request | Success body | Use |
+| --- | --- | --- |
+| `GET /api/inbox?after=&limit=` | `Inbox` | All pending approvals and a page of unresolved structure questions. For more questions, use `next_question_after` as `after`. |
+| `GET /api/events` | SSE | Named `inbox` events contain an `Inbox` snapshot (first page) on connect and when it changes. Replace that page, rather than appending it. Named `notification` events contain `Notification`; their SSE IDs are durable per-user notification sequences. `Last-Event-ID` resumes notifications exclusively after that ID. New clients without one replay from the beginning. |
+| `POST /api/decisions` | `204 No Content` | Submit a JSON `Decision`. `409` means refresh and show the current request; don't retry a stale choice. |
+| `POST /api/decisions/synonym-preview` | `Choice` | Submit `SynonymPreview` with the question event, existing approve-tag key, and an approved target ID. Display the returned endpoints before sending a `structure` decision with the returned key and same target. |
+| `GET /api/memory/entities?q=&tag=&after=&limit=` | `EntityPage` | Browse canonical IDs in ID order. `q` is a literal FTS phrase against current components and their source text; `tag` is an approved tag ID. Both filters apply before pagination. |
+| `GET /api/memory/entity?id=…&after=&limit=` | `EntityDetail` | Current components and source IDs, plus history. Use `next_history_after` for more history. Aliases resolve to the canonical ID. |
+| `GET /api/memory/source?id=…` | `Source` | Immutable source text; use component, history, or question evidence source IDs. |
+| `GET /api/memory/tags?after=&limit=` | `TagPage` | Approved tags and labels. This list supplies filter values and synonym targets. |
+
+Omit unused query parameters; encode IDs using `URLSearchParams`. Page size defaults to 50 (range 1–100). `next_*: null` means end. Missing entity/source IDs return `404`. Errors from these handlers have an `ApiError` body. The browser never supplies frozen action inputs or a replacement action. Example `Decision` bodies (synthetic IDs):
+
+```json
+{"kind":"approval","run":"run-1","invocation":"activation-1","verdict":"approved"}
+{"kind":"structure","event":"12","key":"<choice.key from inbox>","target":null}
+```
+
+Treat source text, component values and notification messages as data, not HTML. Dynamic bindings use the shared tagged JSON value representation (`kind`, `data`); history changes carry a separate `operation` tag.
+
+## Trusted Rust integration
+
+- **Importer:** construct `UserStorage::new(path, clock)` for the same path passed to `--db`. `open_memory()` initializes or opens it with the app's starter catalog and structure components. The store freezes the catalog and ordinary-write allowlist; do not initialize those tables through a second catalog. Put immutable sources in the store and use its trusted offline writes. `open_channels()` opens the journal in the same file; use the agreed plugin registration and its `PluginEndpoint` for inbound data. Neither operation needs HTTP or a model. The importer owns its CLI and source mapping, not the web DTOs.
+- **Scenario host:** `UserHost::open` takes a `Think` adapter and a trusted registration callback receiving `&mut Channels`. Keep extra scoped endpoints with their plugin runners; the built-in `web/notify` takes a literal text `message` and has no outputs. Additional approval-required capabilities fail closed until the host implements their input freeze policy. Start trusted scenarios with `UserHost::start`; run `UserHost::drive` once per opened host on the multithreaded Tokio runtime to resume persisted runs, evaluate timers and handle web notifications. No HTTP route accepts flows or registrations.
+- **Frontend:** build the Inbox and Memory screens separately, consume the generated DTOs, and write only built assets to `web/dist` (or the directory passed to `--assets`). The app owns the routes, Rust DTOs and generation command; the frontend owns UI, mocks and build.
+
+Approval requests are read from executor checkpoints. Structure choices come from revision-bound memory snapshots. HTTP decisions are resolved for the configured user's database and passed through the trusted approval/curation interfaces. The ordinary web plugin endpoint supplies durable notifications and replies to its own commands; it cannot authorize an action.

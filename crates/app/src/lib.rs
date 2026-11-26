@@ -1,0 +1,11 @@
+//! Local Cynosure composition and its browser API.
+
+pub mod api;
+mod host;
+mod web;
+
+pub use host::{DemoClock, NoModel, UserHost, UserStorage};
+pub use web::{MockUser, router};
+
+type Error = Box<dyn std::error::Error + Send + Sync>;
+pub type Result<T> = std::result::Result<T, Error>;

@@ -1,0 +1,26 @@
+[package]
+name = "cynosure-app"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+axum = "0.8"
+async-stream = "0.3"
+futures-util = "0.3"
+cynosure-contract.workspace = true
+cynosure-base-types = { path = "../base-types" }
+cynosure-flow-executor = { path = "../flow-executor" }
+cynosure-memory-store = { path = "../memory-store" }
+cynosure-plugin-channels = { path = "../plugin-channels" }
+serde.workspace = true
+serde_json.workspace = true
+time = { version = "0.3", features = ["parsing"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "net"] }
+tower-http = { version = "0.6", features = ["fs", "set-header"] }
+ts-rs = { version = "11", features = ["serde-json-impl", "no-serde-warnings"] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream"] }
+tempfile = "3"

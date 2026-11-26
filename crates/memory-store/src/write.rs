@@ -244,8 +244,18 @@ impl MemoryStore {
                 }
             }
         }
-        let seq = db.query_row("INSERT INTO memory_event(source, change, undo_of, run, activation) VALUES (?1, ?2, ?3, ?4, ?5) RETURNING seq",
-            params![source, serde_json::to_string(change)?, undo_of, invocation.map(|i| &i.run.0), invocation.map(|i| &i.invocation.0)], |r| r.get(0))?;
+        use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+        let now = if let Some(clock) = &self.clock {
+            OffsetDateTime::from_unix_timestamp_nanos(i128::from(clock.now_ms()) * 1_000_000)
+                .map_err(|_| Error::Invalid("clock out of range"))?
+        } else {
+            OffsetDateTime::now_utc()
+        };
+        let at = now
+            .format(&Rfc3339)
+            .map_err(|_| Error::Invalid("clock out of range"))?;
+        let seq = db.query_row("INSERT INTO memory_event(source, change, undo_of, run, activation, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6) RETURNING seq",
+            params![source, serde_json::to_string(change)?, undo_of, invocation.map(|i| &i.run.0), invocation.map(|i| &i.invocation.0), at], |r| r.get(0))?;
         for entity in &affected {
             db.execute(
                 "INSERT INTO memory_event_entity VALUES (?1, ?2)",

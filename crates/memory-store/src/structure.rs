@@ -708,3 +708,104 @@ pub(crate) fn merge_marks(db: &Connection, from: &EntityId, into: &EntityId) -> 
     }
     Ok(())
 }
+
+impl CurationChoice {
+    /// Opaque presentation key, not authorization. Re-read a choice from the
+    /// selected user's store and compare this key before applying it.
+    pub fn presentation_key(&self) -> String {
+        let endpoints = self
+            .endpoints
+            .as_ref()
+            .map(|(from, into)| ((&from.id, from.event), (&into.id, into.event)));
+        serde_json::json!([
+            format!("{:?}", self.kind),
+            &self.question.id,
+            self.question.event,
+            endpoints
+        ])
+        .to_string()
+    }
+}
+
+impl MemoryReader {
+    /// Approved canonical tags and their labels in ID order.
+    pub fn approved_tags(
+        &self,
+        after: Option<&EntityId>,
+        limit: u32,
+    ) -> Result<Vec<(EntityId, String)>> {
+        if !self.0.structure_enabled {
+            return Ok(Vec::new());
+        }
+        self.0.read_tx(|db| {
+            let mut stmt = db.prepare(
+                "SELECT entity, json_extract(data, '$.label.data')
+                FROM memory_component WHERE kind = ?1 AND entity > ?2
+                AND json_extract(data, '$.status.data.variant') = ?3 ORDER BY entity LIMIT ?4",
+            )?;
+            let rows = stmt.query_map(
+                params![TAG, after.map_or("", |id| &id.0), APPROVED, limit],
+                |row| Ok((EntityId(row.get(0)?), row.get(1)?)),
+            )?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    /// Browse canonical entities by current component/source text and optional
+    /// approved tag. Apply both filters before pagination in one snapshot.
+    pub fn browse_entities(
+        &self,
+        text: &str,
+        tag: Option<&EntityId>,
+        after: Option<&EntityId>,
+        limit: u32,
+    ) -> Result<Vec<EntityId>> {
+        self.0.read_tx(|db| {
+            let root = if let Some(tag) = tag {
+                let Some(root) = projection::canonical(db, tag)? else {
+                    return Ok(Vec::new());
+                };
+                let Some((_, data)) = component(db, &root, TAG)? else {
+                    return Ok(Vec::new());
+                };
+                if status(&data)? != APPROVED {
+                    return Ok(Vec::new());
+                }
+                Some(root.0)
+            } else {
+                None
+            };
+            let text = text.trim();
+            let phrase = format!("\"{}\"", text.replace('"', "\"\""));
+            let mut stmt = db.prepare(
+                "SELECT e.id FROM memory_entity e
+                WHERE e.id > ?1 AND e.id = e.canonical
+                AND (?2 IS NULL OR e.id IN (
+                    SELECT c.entity FROM memory_link l
+                    JOIN memory_entity t ON t.id = l.target
+                    JOIN memory_component c ON c.rowid = l.component
+                    WHERE t.canonical = ?2 AND c.kind = ?3 AND l.field = 'tags'))
+                AND (?4 OR e.id IN (
+                    SELECT c.entity FROM memory_component_fts f
+                    JOIN memory_component c ON c.rowid = f.rowid WHERE memory_component_fts MATCH ?5
+                    UNION SELECT c.entity FROM memory_source_fts f
+                    JOIN memory_source s ON s.rowid = f.rowid
+                    JOIN memory_event m ON m.source = s.id
+                    JOIN memory_component c ON c.seq = m.seq WHERE memory_source_fts MATCH ?5))
+                ORDER BY e.id LIMIT ?6",
+            )?;
+            let rows = stmt.query_map(
+                params![
+                    after.map_or("", |id| &id.0),
+                    root,
+                    MARKS,
+                    text.is_empty(),
+                    phrase,
+                    limit
+                ],
+                |row| row.get(0).map(EntityId),
+            )?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+}

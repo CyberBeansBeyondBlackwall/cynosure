@@ -1,4 +1,4 @@
-default: build test lint
+default: build test lint check-api-types
 
 build:
     cargo build --workspace --locked
@@ -20,3 +20,12 @@ fix:
 
 rebuild-memory db:
     cargo run --locked -p cynosure-memory-store -- rebuild {{quote(db)}}
+
+serve *args:
+    cargo run --locked -p cynosure-app -- {{args}}
+
+api-types:
+    cargo run --locked -p cynosure-app -- api-types --write web/generated/api.ts
+
+check-api-types:
+    cargo run --locked -p cynosure-app -- api-types --check web/generated/api.ts

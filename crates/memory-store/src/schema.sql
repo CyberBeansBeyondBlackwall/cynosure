@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS memory_source (
 CREATE TABLE IF NOT EXISTS memory_event (
     seq INTEGER PRIMARY KEY,
     source TEXT NOT NULL REFERENCES memory_source(id),
-    at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    at TEXT NOT NULL,
     change TEXT NOT NULL,
     undo_of INTEGER UNIQUE REFERENCES memory_event(seq),
     run TEXT,

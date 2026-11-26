@@ -1,0 +1,276 @@
+use std::time::Duration;
+
+use axum::{
+    Json,
+    extract::{
+        Query,
+        rejection::{JsonRejection, QueryRejection},
+    },
+    http::{HeaderMap, StatusCode},
+    response::{
+        Sse,
+        sse::{Event, KeepAlive},
+    },
+};
+use cynosure_contract::{
+    approval::ApprovalVerdict,
+    channel::RunId,
+    types::{EntityId, Value},
+};
+use cynosure_flow_executor::{ApprovalOutcome, Error as FlowError, Status};
+use cynosure_memory_store::{
+    ChoiceKind, CurationChoice, Error as MemoryError, MemoryReader, QuestionKind,
+};
+use serde::Deserialize;
+
+use super::{
+    MockUser, SelectedUser, WebError, WebResult, blocking, event_after, json_bindings, page,
+    page_limit,
+};
+use crate::{UserHost, api};
+
+#[derive(Deserialize)]
+pub(super) struct InboxQuery {
+    after: Option<String>,
+    limit: Option<u32>,
+}
+
+pub(super) async fn get_inbox(
+    SelectedUser(user): SelectedUser,
+    query: Result<Query<InboxQuery>, QueryRejection>,
+) -> WebResult<Json<api::Inbox>> {
+    let Query(q) = query?;
+    Ok(Json(
+        snapshot(
+            &user.host,
+            event_after(q.after.as_deref())?,
+            page_limit(q.limit)?,
+        )
+        .await?,
+    ))
+}
+
+async fn snapshot(host: &UserHost, after: i64, limit: u32) -> WebResult<api::Inbox> {
+    let reader = host.memory.reader();
+    let questions = blocking(move || {
+        reader
+            .open_questions(after, limit + 1)
+            .map_err(WebError::internal)
+    })
+    .await?;
+    let (questions, next_question_after) = page(questions, limit, |q| q.event.to_string());
+    let questions = questions
+        .into_iter()
+        .map(|q| api::Question {
+            id: q.id.0,
+            event: q.event.to_string(),
+            evidence: q.evidence,
+            question: match q.kind {
+                QuestionKind::PhantomTag { label } => api::QuestionKind::PhantomTag { label },
+                QuestionKind::UncertainMatch { from, into } => api::QuestionKind::UncertainMatch {
+                    from: from.0,
+                    into: into.0,
+                },
+            },
+            choices: q.choices.iter().map(choice_dto).collect(),
+        })
+        .collect();
+    let mut approvals = Vec::new();
+    for run in host.executor.runs().await.map_err(WebError::internal)? {
+        match host.executor.status(&run).await {
+            Ok(Status::AwaitingApproval(request)) => approvals.push(api::Approval {
+                run: run.0,
+                invocation: request.invocation.invocation.0,
+                plugin: request.node.plugin,
+                node: request.node.name,
+                inputs: json_bindings(request.inputs)?,
+            }),
+            Ok(_) | Err(FlowError::CatalogChanged) => (),
+            Err(err) => return Err(WebError::internal(err)),
+        }
+    }
+    approvals.sort_unstable_by(|a, b| a.run.cmp(&b.run));
+    Ok(api::Inbox {
+        approvals,
+        questions,
+        next_question_after,
+    })
+}
+
+pub(super) async fn events(
+    SelectedUser(user): SelectedUser,
+    headers: HeaderMap,
+) -> WebResult<Sse<impl futures_util::Stream<Item = Result<Event, WebError>>>> {
+    let mut cursor = match headers.get("last-event-id") {
+        None => 0,
+        Some(id) => id
+            .to_str()
+            .ok()
+            .and_then(|s| s.parse::<i64>().ok())
+            .and_then(|id| u64::try_from(id).ok())
+            .ok_or_else(WebError::bad_request)?,
+    };
+    let initial = snapshot(&user.host, 0, 50).await?;
+    let stream = async_stream::try_stream! {
+        yield Event::default().event("inbox").json_data(&initial).map_err(WebError::internal)?;
+        let mut last = initial;
+        let mut tick = tokio::time::interval(Duration::from_millis(300));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tick.tick().await;
+            let inbox = snapshot(&user.host, 0, 50).await?;
+            if inbox != last {
+                yield Event::default().event("inbox").json_data(&inbox).map_err(WebError::internal)?;
+                last = inbox;
+            }
+            for command in user.host.web.read_after(cursor, 128).await.map_err(WebError::internal)? {
+                let Some(Value::Text(message)) = command.inputs().get("message") else { Err(WebError::internal("invalid web command"))?; unreachable!() };
+                cursor = command.sequence();
+                let notification = api::Notification {
+                    sequence: cursor.to_string(), run: command.invocation().run.0.clone(),
+                    invocation: command.invocation().invocation.0.clone(), message: message.clone(),
+                };
+                yield Event::default().event("notification").id(&notification.sequence).json_data(&notification).map_err(WebError::internal)?;
+            }
+        }
+    };
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+}
+
+pub(super) async fn decide(
+    SelectedUser(user): SelectedUser,
+    body: Result<Json<api::Decision>, JsonRejection>,
+) -> WebResult<StatusCode> {
+    let Json(decision) = body?;
+    match decision {
+        api::Decision::Approval {
+            run,
+            invocation,
+            verdict,
+        } => {
+            let request = match user.host.executor.status(&RunId(run)).await {
+                Ok(Status::AwaitingApproval(request))
+                    if request.invocation.invocation.0 == invocation =>
+                {
+                    request
+                }
+                Ok(_) | Err(FlowError::MissingRun | FlowError::CatalogChanged) => {
+                    return Err(WebError::stale());
+                }
+                Err(err) => return Err(WebError::internal(err)),
+            };
+            let verdict = match verdict {
+                api::Verdict::Approved => ApprovalVerdict::Approved,
+                api::Verdict::Denied => ApprovalVerdict::Denied,
+            };
+            match user.host.approvals.decide(&request, verdict).await {
+                Ok(ApprovalOutcome::Applied) => (),
+                Ok(ApprovalOutcome::Ignored)
+                | Err(FlowError::Conflict | FlowError::Validation(_)) => {
+                    return Err(WebError::stale());
+                }
+                Err(err) => return Err(WebError::internal(err)),
+            }
+        }
+        api::Decision::Structure { event, key, target } => {
+            let event = required_event(&event)?;
+            blocking(move || decide_structure(user, event, &key, target.as_deref())).await?;
+        }
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn required_event(event: &str) -> WebResult<i64> {
+    let event = event_after(Some(event))?;
+    if event == 0 {
+        Err(WebError::bad_request())
+    } else {
+        Ok(event)
+    }
+}
+
+fn choices(reader: &MemoryReader, event: i64) -> WebResult<[CurationChoice; 2]> {
+    reader
+        .open_questions(event - 1, 1)
+        .map_err(WebError::internal)?
+        .pop()
+        .filter(|q| q.event == event)
+        .map(|q| q.choices)
+        .ok_or_else(WebError::stale)
+}
+
+fn choice_dto(choice: &CurationChoice) -> api::Choice {
+    let action = match choice.kind() {
+        ChoiceKind::ApproveTag => api::ChoiceAction::ApproveTag,
+        ChoiceKind::RejectTag => api::ChoiceAction::RejectTag,
+        ChoiceKind::MergeSynonym => api::ChoiceAction::MergeSynonym,
+        ChoiceKind::ConfirmMatch => api::ChoiceAction::ConfirmMatch,
+        ChoiceKind::KeepSeparate => api::ChoiceAction::KeepSeparate,
+    };
+    api::Choice {
+        key: choice.presentation_key(),
+        action,
+        endpoints: choice.endpoints().map(|(a, b)| (a.0.clone(), b.0.clone())),
+    }
+}
+
+fn decide_structure(user: MockUser, event: i64, key: &str, target: Option<&str>) -> WebResult<()> {
+    let store = &user.host.memory;
+    let reader = store.reader();
+    let choices = choices(&reader, event)?;
+    let choice = if let Some(target) = target {
+        let phantom = choices
+            .iter()
+            .find(|c| c.kind() == ChoiceKind::ApproveTag)
+            .ok_or_else(WebError::stale)?;
+        reader
+            .synonym_choice(phantom, &EntityId(target.into()))
+            .map_err(curation_error)?
+    } else {
+        choices
+            .into_iter()
+            .find(|c| c.presentation_key() == key)
+            .ok_or_else(WebError::stale)?
+    };
+    if choice.presentation_key() != key {
+        return Err(WebError::stale());
+    }
+    let source = format!("web-decision/{}", uuid::Uuid::new_v4());
+    let evidence = serde_json::json!({"user":user.id, "question":choice.question(), "choice":choice_dto(&choice)});
+    store
+        .put_source(&source, &evidence.to_string())
+        .map_err(WebError::internal)?;
+    store
+        .curator()
+        .and_then(|curator| curator.decide(&source, &choice))
+        .map_err(curation_error)?;
+    Ok(())
+}
+
+pub(super) async fn preview(
+    SelectedUser(user): SelectedUser,
+    body: Result<Json<api::SynonymPreview>, JsonRejection>,
+) -> WebResult<Json<api::Choice>> {
+    let Json(preview) = body?;
+    let event = required_event(&preview.event)?;
+    blocking(move || {
+        let reader = user.host.memory.reader();
+        let choices = choices(&reader, event)?;
+        let phantom = choices
+            .iter()
+            .find(|c| c.kind() == ChoiceKind::ApproveTag && c.presentation_key() == preview.key)
+            .ok_or_else(WebError::stale)?;
+        let choice = reader
+            .synonym_choice(phantom, &EntityId(preview.target))
+            .map_err(curation_error)?;
+        Ok(Json(choice_dto(&choice)))
+    })
+    .await
+}
+
+fn curation_error(err: MemoryError) -> WebError {
+    match err {
+        MemoryError::Invalid(_) => WebError::stale(),
+        err => WebError::internal(err),
+    }
+}

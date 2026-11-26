@@ -5,10 +5,15 @@ mod read;
 mod structure;
 mod write;
 
-use std::{collections::BTreeSet, path::Path, sync::Mutex, time::Duration};
+use std::{
+    collections::BTreeSet,
+    path::Path,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use cynosure_base_types::{ComponentCatalog, ComponentError};
-use cynosure_contract::types::ComponentName;
+use cynosure_contract::{clock::Clock, types::ComponentName};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 
 pub use read::{AttributeFilter, Component, Entity, Link, MemoryReader, SearchHit};
@@ -46,6 +51,7 @@ pub struct MemoryStore {
     catalog: ComponentCatalog,
     flow_components: BTreeSet<ComponentName>,
     structure_enabled: bool,
+    clock: Option<Arc<dyn Clock>>,
 }
 
 fn connect(path: &Path, create: bool) -> Result<Connection> {
@@ -71,13 +77,32 @@ impl MemoryStore {
         catalog: ComponentCatalog,
         flow_components: BTreeSet<ComponentName>,
     ) -> Result<Self> {
+        Self::open_inner(path.as_ref(), catalog, flow_components, None)
+    }
+
+    /// Open with the same host clock used by the executor.
+    pub fn open_with_clock(
+        path: impl AsRef<Path>,
+        catalog: ComponentCatalog,
+        flow_components: BTreeSet<ComponentName>,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self> {
+        Self::open_inner(path.as_ref(), catalog, flow_components, Some(clock))
+    }
+
+    fn open_inner(
+        path: &Path,
+        catalog: ComponentCatalog,
+        flow_components: BTreeSet<ComponentName>,
+        clock: Option<Arc<dyn Clock>>,
+    ) -> Result<Self> {
         for name in &flow_components {
             catalog.description(name)?;
         }
         let structure_enabled = structure::check_setup(&catalog, &flow_components)?;
         let config =
             serde_json::to_string(&(catalog.descriptions().collect::<Vec<_>>(), &flow_components))?;
-        let mut db = connect(path.as_ref(), true)?;
+        let mut db = connect(path, true)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(include_str!("schema.sql"))?;
         tx.execute(
@@ -100,6 +125,7 @@ impl MemoryStore {
             catalog,
             flow_components,
             structure_enabled,
+            clock,
         })
     }
 
