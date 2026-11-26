@@ -1,0 +1,48 @@
+{
+  "trigger": { "kind": "plugin_event", "plugin": "demo-notes", "event": "transcript_ready" },
+  "entry": "extract",
+  "nodes": {
+    "extract": {
+      "kind": "think",
+      "spec": {
+        "task": "Extract decisions and draft minutes from the sample transcript.",
+        "inputs": { "event": { "kind": "text" } },
+        "response": { "kind": "text" }
+      }
+    },
+    "review": {
+      "kind": "plugin",
+      "node": { "plugin": "demo-review", "name": "review_minutes" },
+      "add_approval": false
+    },
+    "route_review": { "kind": "branch" },
+    "revise": {
+      "kind": "think",
+      "spec": {
+        "task": "Revise the draft minutes according to the editorial feedback.",
+        "inputs": { "draft": { "kind": "text" }, "feedback": { "kind": "text" } },
+        "response": { "kind": "text" }
+      }
+    },
+    "distribute": {
+      "kind": "plugin",
+      "node": { "plugin": "demo-mail", "name": "distribute_minutes" },
+      "add_approval": true
+    }
+  },
+  "control_edges": {
+    "initial_review": { "from": "extract", "to": "review", "route": "next" },
+    "route": { "from": "review", "to": "route_review", "route": "next" },
+    "request_revision": { "from": "route_review", "to": "revise", "route": "false" },
+    "repeat_review": { "from": "revise", "to": "review", "route": "next" },
+    "ready_to_distribute": { "from": "route_review", "to": "distribute", "route": "true" }
+  },
+  "data_edges": [
+    { "from": { "node": "extract", "port": "result" }, "to": { "node": "review", "port": "draft" }, "on": "initial_review" },
+    { "from": { "node": "revise", "port": "result" }, "to": { "node": "review", "port": "draft" }, "on": "repeat_review" },
+    { "from": { "node": "review", "port": "ready" }, "to": { "node": "route_review", "port": "condition" } },
+    { "from": { "node": "review", "port": "draft" }, "to": { "node": "revise", "port": "draft" } },
+    { "from": { "node": "review", "port": "feedback" }, "to": { "node": "revise", "port": "feedback" } },
+    { "from": { "node": "review", "port": "draft" }, "to": { "node": "distribute", "port": "minutes" } }
+  ]
+}

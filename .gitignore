@@ -1,0 +1,18 @@
+/target/
+.worktrees/
+tmp/
+internal-docs/
+
+# Local configuration, credentials and key material
+.env
+.env.*
+.envrc
+*.env
+secrets/
+secrets.*
+*.secret
+credentials.*
+*.pem
+*.key
+*.p12
+*.pfx

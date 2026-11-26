@@ -1,0 +1,100 @@
+//! Provisional authoring format, not a stable interchange or execution format.
+//! A flow is inert data. Before running it, validate node and port references,
+//! types, component requirements, and reachable routes against the accepted
+//! plugin registrations. A cycle is not itself a validation error.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    plugin::{EventName, NodeKey, PluginId},
+    think::ThinkSpec,
+    types::{DurationValue, PortName},
+};
+
+pub type NodeId = String;
+pub type ControlEdgeId = String;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Flow {
+    pub trigger: Trigger,
+    pub entry: NodeId,
+    pub nodes: BTreeMap<NodeId, Node>,
+    pub control_edges: BTreeMap<ControlEdgeId, ControlEdge>,
+    pub data_edges: Vec<DataEdge>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Trigger {
+    /// The caller supplies the entry node's typed input bindings.
+    Manual,
+    /// The registered event value feeds the entry node's `event` input.
+    PluginEvent { plugin: PluginId, event: EventName },
+    /// Schedule syntax and time-zone validation belong to the scheduler.
+    Schedule {
+        expression: String,
+        time_zone: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Node {
+    /// Uses the declared input ports and emits a single `result` port.
+    Think { spec: ThinkSpec },
+    /// Reads a Bool from `condition` and selects a true or false control edge.
+    Branch,
+    /// Waits for a matching registered event and emits it on `event`.
+    WaitForEvent { plugin: PluginId, event: EventName },
+    /// Waits for at least this duration; the executor persists the deadline.
+    Timer { delay: DurationValue },
+    /// Uses ports, component requirements, and mandatory approval from the
+    /// registration, never from fields supplied by the flow.
+    Plugin {
+        node: NodeKey,
+        /// An extra invocation gate; false does not disable mandatory approval.
+        #[serde(default)]
+        add_approval: bool,
+    },
+}
+
+/// Advances control after a node completes successfully; carries no values.
+/// Each route may select at most one outgoing edge for a node. Branch nodes
+/// require both true and false routes; other nodes use next or terminate.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ControlEdge {
+    pub from: NodeId,
+    pub to: NodeId,
+    pub route: ControlRoute,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlRoute {
+    Next,
+    True,
+    False,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PortRef {
+    pub node: NodeId,
+    pub port: PortName,
+}
+
+/// Binds a typed output to an input; never activates the target. The source
+/// value must come from the current control path in the same run. In a cycle
+/// use the most recent source completion on that path, not an unrelated
+/// activation or a cached value from another run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DataEdge {
+    pub from: PortRef,
+    pub to: PortRef,
+    /// If set, applies only when this control edge activates `to.node`.
+    /// This permits alternate input sources on initial entry and loopback.
+    /// Multiple active bindings for the same input are invalid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<ControlEdgeId>,
+}

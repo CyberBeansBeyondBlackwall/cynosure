@@ -1,0 +1,28 @@
+[
+  {
+    "stream": { "plugin": "demo-review", "direction": "outbound" },
+    "sequence": 3,
+    "payload": {
+      "kind": "command",
+      "invocation": { "run": "demo-minutes-1", "invocation": "demo-review-1" },
+      "node": "review_minutes",
+      "inputs": { "draft": { "kind": "text", "data": "Sample committee chose the blue folder." } }
+    }
+  },
+  {
+    "stream": { "plugin": "demo-review", "direction": "inbound" },
+    "sequence": 1,
+    "payload": {
+      "kind": "result",
+      "invocation": { "run": "demo-minutes-1", "invocation": "demo-review-1" },
+      "outcome": {
+        "status": "succeeded",
+        "outputs": {
+          "draft": { "kind": "text", "data": "Sample committee chose the blue folder." },
+          "ready": { "kind": "bool", "data": false },
+          "feedback": { "kind": "text", "data": "Clarify whether the choice was unanimous." }
+        }
+      }
+    }
+  }
+]

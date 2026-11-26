@@ -1,0 +1,8 @@
+[package]
+name = "cynosure-plugin-channels"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+cynosure-contract.workspace = true
