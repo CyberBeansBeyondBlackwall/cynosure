@@ -11,7 +11,7 @@ import { type GraphRow, layoutScenario } from "./scenario-graph";
 import { alert, button } from "./ui";
 import "./scenario-views.css";
 
-const path = (revision: string) =>
+const path = (revision: string): `/api/${string}` =>
   `/api/workflows/changes/${encodeURIComponent(revision)}`;
 export const scenarioApi = {
   changes: () => request<ScenarioChange[]>("/api/workflows/changes"),

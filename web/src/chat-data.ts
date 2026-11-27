@@ -15,6 +15,7 @@ import type {
   WorkflowRuleUpdate,
 } from "../generated/api";
 import { get, request } from "./api";
+import { inTelegram } from "./web-context";
 
 type RequestOptions = Parameters<typeof request>[2];
 
@@ -59,7 +60,9 @@ export const pages = (body: ChatBody) =>
 export const unread = (m: ChatMessage) =>
   m.body.kind !== "user" && !m.read_by_user;
 export const href = ({ message, page }: ChatLink) =>
-  `/?${new URLSearchParams(page ? { chat: message, page } : { chat: message })}`;
+  inTelegram
+    ? "/telegram/"
+    : `/?${new URLSearchParams(page ? { chat: message, page } : { chat: message })}`;
 export function deepLink(search: string): ChatLink | null {
   const query = new URLSearchParams(search);
   const message = query.get("chat");

@@ -1106,3 +1106,41 @@ a[href^="tel:"] {
 .chat-queue-status {
   display: block;
 }
+
+/* Telegram coordinates describe the stable app viewport, not the whole tab.
+   Put both the composer and the dialog inside it; neither pads for home twice. */
+:root[data-telegram] {
+  --tg-height: min(100dvh, var(--tg-stable-height, 100dvh));
+  --tg-top: max(env(safe-area-inset-top, 0px), var(--tg-inset-top, 0px));
+  --tg-right: max(env(safe-area-inset-right, 0px), var(--tg-inset-right, 0px));
+  --tg-bottom: max(
+    env(safe-area-inset-bottom, 0px),
+    var(--tg-inset-bottom, 0px)
+  );
+  --tg-left: max(env(safe-area-inset-left, 0px), var(--tg-inset-left, 0px));
+}
+:root[data-telegram] #app {
+  min-height: var(--tg-height);
+  padding: var(--tg-top) var(--tg-right) var(--tg-bottom) var(--tg-left);
+}
+:root[data-telegram] .chat-app {
+  height: var(--tg-height);
+}
+:root[data-telegram] .chat-compose {
+  padding-bottom: 12px;
+}
+:root[data-telegram] .chat-sheet {
+  inset: auto var(--tg-right) calc(100dvh - var(--tg-height) + var(--tg-bottom))
+    var(--tg-left);
+  width: min(calc(100% - var(--tg-left) - var(--tg-right)), var(--app-width));
+  max-height: max(
+    0px,
+    calc(var(--tg-height) - var(--tg-top) - var(--tg-bottom) - 24px)
+  );
+}
+:root[data-telegram] .chat-sheet[data-fixed][open] {
+  height: calc(var(--tg-height) * 0.76);
+}
+:root[data-telegram] .chat-sheet-scroll {
+  padding-bottom: 32px;
+}

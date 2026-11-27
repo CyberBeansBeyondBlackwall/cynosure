@@ -91,6 +91,7 @@ import {
 import { sheetHandle, sheetStack } from "./sheet-stack";
 import { slashComposer } from "./slash-menu";
 import { alert, button } from "./ui";
+import { apiPath } from "./web-context";
 
 type PreferenceSheet = {
   kind: "assistant-preference";
@@ -125,7 +126,13 @@ const localDay = new Intl.DateTimeFormat("ru", { dateStyle: "long" });
 const localTime = new Intl.DateTimeFormat("ru", { timeStyle: "short" });
 const instant = (m: ChatMessage) => new Date(Number(m.at_ms));
 
-export function mountChat(paint: (v: VNode, profile: VNode) => void) {
+export function mountChat(
+  paint: (v: VNode, profile: VNode) => void,
+  telegram?: {
+    link: ChatLink | null;
+    setBack: (handler: (() => void) | null) => void;
+  },
+) {
   const log = chatLog();
   const selected = new Map<string, string>();
   const workReports = new Map<string, Result<AssistantWork> | undefined>();
@@ -346,7 +353,7 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
   let backlogError: string | null = null;
   let error: string | null = null;
   let before: string | null = null;
-  const entryLink = deepLink(location.search);
+  const entryLink = telegram ? telegram.link : deepLink(location.search);
 
   const end = () => {
     if (thread) thread.scrollTop = thread.scrollHeight;
@@ -424,7 +431,7 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
   function connect(cursor: string) {
     log.start(cursor);
     stream = new EventSource(
-      `/api/chat/events?after=${encodeURIComponent(cursor)}`,
+      apiPath(`/api/chat/events?after=${encodeURIComponent(cursor)}`),
     );
     stream.addEventListener("chat", (e: MessageEvent<string>) => {
       const change: ChatChange = JSON.parse(e.data);
@@ -459,11 +466,12 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
         error = message ?? "Не удалось сохранить очередь на этом устройстве.";
         render();
       },
+      !telegram,
     );
   }
   function accountChanged() {
     outbox?.close();
-    rememberScope(null);
+    if (!telegram) rememberScope(null);
     // Drop all in-memory views before opening the current account.
     location.reload();
   }
@@ -524,12 +532,12 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
         if (!result.ok) {
           if (result.status === 412) accountChanged();
           else if (result.status === 0) {
-            const previous = rememberedScope();
+            const previous = telegram ? null : rememberedScope();
             if (!scope && previous && !navigator.onLine) useScope(previous);
             offline = true;
             backlogError = "История чата доступна при подключении.";
           } else {
-            rememberScope(null);
+            if (!telegram) rememberScope(null);
             backlogError = result.message;
           }
           render();
@@ -547,7 +555,7 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
           return;
         }
         useScope(verified);
-        rememberScope(verified);
+        if (!telegram) rememberScope(verified);
         log.history(result.value);
         if (!stream) connect(result.value.cursor);
         before = result.value.next_before;
@@ -1488,6 +1496,14 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
   }
   function render() {
     if (!active) return;
+    telegram?.setBack(
+      sheet
+        ? () => {
+            if (stack.parent()) backSheet();
+            else requestDismiss();
+          }
+        : null,
+    );
     const rows: VNode[] = [];
     let lastDay = "";
     const messages = ready
@@ -1715,6 +1731,7 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
   return () => {
     window.clearInterval(scenarioTimer);
     active = false;
+    telegram?.setBack(null);
     clearTimeout(retry);
     outbox?.close();
     window.removeEventListener("online", networkChanged);

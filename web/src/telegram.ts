@@ -1,0 +1,133 @@
+import type { ChatLink } from "../generated/api";
+
+type Insets = Partial<Record<"top" | "bottom" | "left" | "right", number>>;
+type BridgeEvent =
+  | "themeChanged"
+  | "viewportChanged"
+  | "safeAreaChanged"
+  | "contentSafeAreaChanged";
+type BackButton = {
+  onClick?: (run: () => void) => void;
+  offClick?: (run: () => void) => void;
+  show?: () => void;
+  hide?: () => void;
+};
+type Bridge = {
+  initData?: string;
+  colorScheme?: string;
+  viewportStableHeight?: number;
+  safeAreaInset?: Insets;
+  contentSafeAreaInset?: Insets;
+  onEvent?: (event: BridgeEvent, run: () => void) => void;
+  offEvent?: (event: BridgeEvent, run: () => void) => void;
+  BackButton?: BackButton;
+  ready?: () => void;
+};
+
+const toUuid = (hex: string) =>
+  hex
+    .toLowerCase()
+    .replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
+function startLink(start: string | null): ChatLink | null {
+  const match = /^m_([0-9a-fA-F]{32})(?:_p_([0-9a-fA-F]{32}))?$/.exec(
+    start ?? "",
+  );
+  if (!match?.[1] || match[0] !== start) return null;
+  return {
+    message: toUuid(match[1]),
+    page: match[2] ? toUuid(match[2]) : null,
+  };
+}
+
+async function session(initData: string) {
+  try {
+    const response = await fetch("/telegram/session", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ init_data: initData }),
+      credentials: "same-origin",
+      mode: "same-origin",
+      cache: "no-store",
+      redirect: "error",
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) return null;
+    const data: { start_param?: unknown } | null = await response.json();
+    if (
+      !data ||
+      (data.start_param !== null && typeof data.start_param !== "string")
+    )
+      return null;
+    return { link: startLink(data.start_param) };
+  } catch {
+    return null;
+  }
+}
+
+export async function openTelegram() {
+  const bridge = (window as Window & { Telegram?: { WebApp?: Bridge } })
+    .Telegram?.WebApp;
+  const root = document.documentElement;
+  root.dataset.telegram = "";
+  if (!bridge) return null;
+
+  const syncTheme = () => {
+    root.dataset.theme = bridge.colorScheme === "light" ? "light" : "dark";
+  };
+  const inset = (n?: number) =>
+    typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : 0;
+  const syncLayout = () => {
+    const height = inset(bridge.viewportStableHeight);
+    if (height) root.style.setProperty("--tg-stable-height", `${height}px`);
+    else root.style.removeProperty("--tg-stable-height");
+    for (const side of ["top", "bottom", "left", "right"] as const) {
+      // Device cutout plus Telegram chrome; CSS uses the browser inset only
+      // when it is larger, rather than counting the device cutout twice.
+      const value =
+        inset(bridge.safeAreaInset?.[side]) +
+        inset(bridge.contentSafeAreaInset?.[side]);
+      root.style.setProperty(`--tg-inset-${side}`, `${value}px`);
+    }
+  };
+  syncTheme();
+  syncLayout();
+  bridge.ready?.();
+  const verified =
+    typeof bridge.initData === "string" && bridge.initData
+      ? await session(bridge.initData)
+      : null;
+  if (!verified) return null;
+
+  const events = [
+    ["themeChanged", syncTheme],
+    ["viewportChanged", syncLayout],
+    ["safeAreaChanged", syncLayout],
+    ["contentSafeAreaChanged", syncLayout],
+  ] as const;
+  for (const [event, sync] of events) bridge.onEvent?.(event, sync);
+  syncTheme();
+  syncLayout();
+  const back = bridge.BackButton;
+  let onBack: (() => void) | null = null;
+  const click = () => onBack?.();
+  const hasBack = back?.onClick && back.offClick && back.show && back.hide;
+  if (hasBack) back.onClick?.(click);
+  back?.hide?.();
+  return {
+    link: verified.link,
+    setBack(handler: (() => void) | null) {
+      if (!hasBack) return;
+      if (Boolean(handler) !== Boolean(onBack)) {
+        if (handler) back.show?.();
+        else back.hide?.();
+      }
+      onBack = handler;
+    },
+    close() {
+      for (const [event, sync] of events) bridge.offEvent?.(event, sync);
+      onBack = null;
+      if (hasBack) back.offClick?.(click);
+      back?.hide?.();
+    },
+  };
+}

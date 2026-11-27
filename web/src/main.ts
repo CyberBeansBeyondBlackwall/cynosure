@@ -11,8 +11,10 @@ import {
 import { mountChat } from "./chat";
 import { memoryView } from "./memory";
 import { initial, type Message, routeFromHash, update } from "./model";
+import { openTelegram } from "./telegram";
+import { inTelegram } from "./web-context";
 
-const mount = document.getElementById("app");
+const mount = document.getElementById("app") as HTMLElement;
 if (!mount) throw new Error("Missing mount point");
 const patch = init([
   attributesModule,
@@ -24,6 +26,7 @@ const patch = init([
 let node: VNode | Element = mount;
 let model = initial;
 let closeChat: (() => void) | undefined;
+let telegram: Awaited<ReturnType<typeof openTelegram>> = null;
 
 type Theme = "dark" | "light";
 const themeKey = "cynosure-theme";
@@ -36,7 +39,7 @@ function savedTheme(): Theme {
   }
   return "dark";
 }
-root.dataset.theme = savedTheme();
+if (!inTelegram) root.dataset.theme = savedTheme();
 function toggleTheme(event: Event) {
   const next = root.dataset.theme === "dark" ? "light" : "dark";
   root.dataset.theme = next;
@@ -75,7 +78,10 @@ function render(view: VNode, memory: boolean, profile?: VNode) {
               h(
                 "a",
                 {
-                  attrs: { href: "/", "aria-current": memory ? false : "page" },
+                  attrs: {
+                    href: inTelegram ? "#chat" : "/",
+                    "aria-current": memory ? false : "page",
+                  },
                 },
                 "Чат",
               ),
@@ -90,17 +96,21 @@ function render(view: VNode, memory: boolean, profile?: VNode) {
                 "Память",
               ),
             ]),
-            h(
-              "button.theme-toggle",
-              {
-                attrs: {
-                  type: "button",
-                  "aria-pressed": String(root.dataset.theme === "light"),
-                },
-                on: { click: toggleTheme },
-              },
-              "Светлая тема",
-            ),
+            ...(!inTelegram
+              ? [
+                  h(
+                    "button.theme-toggle",
+                    {
+                      attrs: {
+                        type: "button",
+                        "aria-pressed": String(root.dataset.theme === "light"),
+                      },
+                      on: { click: toggleTheme },
+                    },
+                    "Светлая тема",
+                  ),
+                ]
+              : []),
           ]),
         ]),
       ]),
@@ -120,10 +130,32 @@ function navigate() {
   } else if (!closeChat) {
     // Leave the debug route synchronously; its in-flight requests must not repaint chat.
     model = { ...model, route };
-    closeChat = mountChat((view, profile) => render(view, false, profile));
+    closeChat = mountChat(
+      (view, profile) => render(view, false, profile),
+      telegram ?? undefined,
+    );
   }
 }
 async function start() {
+  if (inTelegram) {
+    telegram = await openTelegram();
+    if (!telegram) {
+      mount.textContent =
+        "Не удалось открыть Cynosure. Откройте приложение из бота в Telegram.";
+      return;
+    }
+    window.addEventListener(
+      "pagehide",
+      () => {
+        closeChat?.();
+        telegram?.close();
+      },
+      { once: true },
+    );
+    window.addEventListener("pageshow", (event) => {
+      if (event.persisted) location.reload();
+    });
+  }
   // Match every served unicode range before mounting the UI. This keeps label
   // and chip geometry stable from the first render, including a cold cache.
   const text = "Cynosure Решения Ł Ґ Ҙ";
@@ -143,5 +175,5 @@ async function start() {
 void start();
 
 // Best effort: registration failure must not prevent online use.
-if ("serviceWorker" in navigator)
+if (!inTelegram && "serviceWorker" in navigator)
   void navigator.serviceWorker.register("/offline-worker.js").catch(() => {});

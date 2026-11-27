@@ -38,10 +38,14 @@ self.addEventListener("activate", (event) => {
   );
 });
 
+const telegramPath = (path) =>
+  path === "/telegram" || path.startsWith("/telegram/");
+
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   const url = new URL(request.url);
   if (request.method !== "GET" || url.origin !== self.location.origin) return;
+  if (telegramPath(url.pathname)) return;
   const asset = (path) => caches.open(name).then((c) => c.match(path));
   if (
     request.mode === "navigate" &&
@@ -59,7 +63,15 @@ self.addEventListener("fetch", (event) => {
     url.pathname !== "/index.html"
   ) {
     event.respondWith(
-      asset(url.pathname).then((cached) => cached ?? fetch(request)),
+      (async () => {
+        // A root-scoped registration can control Telegram documents, but it
+        // must never serve the browser cache to them.
+        const client =
+          event.clientId && (await self.clients.get(event.clientId));
+        if (!client || telegramPath(new URL(client.url).pathname))
+          return fetch(request);
+        return (await asset(url.pathname)) ?? fetch(request);
+      })(),
     );
   }
 });

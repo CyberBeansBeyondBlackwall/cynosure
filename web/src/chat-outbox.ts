@@ -39,13 +39,14 @@ export function chatOutbox(
   deliver: (entry: Entry) => Promise<Result<unknown>>,
   rejected: (entry: Entry) => void,
   storageError: (message?: string) => void,
+  persistent = true,
 ) {
   const key = `cynosure.chat.outbox.v1:${scope}`;
   let entries: Entry[] = [];
   let closed = false;
   let working = false;
   function read(): Entry[] {
-    return JSON.parse(localStorage.getItem(key) ?? "[]");
+    return persistent ? JSON.parse(localStorage.getItem(key) ?? "[]") : entries;
   }
   function reload() {
     try {
@@ -55,16 +56,21 @@ export function chatOutbox(
     }
   }
   function update(f: (rows: Entry[]) => Entry[] | null) {
-    return navigator.locks.request(key, () => {
+    const apply = () => {
       if (closed) return false;
       const next = f(read());
       if (next === null) return false;
-      if (next.length) localStorage.setItem(key, JSON.stringify(next));
-      else localStorage.removeItem(key);
+      if (persistent) {
+        if (next.length) localStorage.setItem(key, JSON.stringify(next));
+        else localStorage.removeItem(key);
+      }
       entries = next;
       changed();
       return true;
-    });
+    };
+    return persistent
+      ? navigator.locks.request(key, apply)
+      : Promise.resolve(apply());
   }
   async function flush() {
     if (
@@ -77,45 +83,47 @@ export function chatOutbox(
       return;
     working = true;
     try {
-      await navigator.locks.request(
-        `${key}:delivery`,
-        { ifAvailable: true },
-        async (lock) => {
-          if (!lock) return;
-          while (!closed && canDeliver() && navigator.onLine) {
-            const head = read().find((e) => !e.failed);
-            if (!head) break;
-            const result = await deliver(head);
-            if (closed) break;
-            if (
-              !result.ok &&
-              (result.status === 401 ||
-                result.status === 403 ||
-                result.status === 412)
-            ) {
-              rejected(head);
-              break;
-            }
-            if (
-              !result.ok &&
-              (result.status === 0 ||
-                result.status === 429 ||
-                result.status >= 500)
-            )
-              break;
-            const failed = result.ok
-              ? undefined
-              : head.kind === "decision" && result.status === 409
-                ? "Ответ не подтверждён: карточка уже изменилась."
-                : `Не отправлено: ${result.message}`;
-            await update((rows) =>
-              rows.flatMap((row) =>
-                row.id !== head.id ? [row] : failed ? [{ ...row, failed }] : [],
-              ),
-            );
+      const drain = async () => {
+        while (!closed && canDeliver() && navigator.onLine) {
+          const head = read().find((e) => !e.failed);
+          if (!head) break;
+          const result = await deliver(head);
+          if (closed) break;
+          if (
+            !result.ok &&
+            (result.status === 401 ||
+              result.status === 403 ||
+              result.status === 412)
+          ) {
+            rejected(head);
+            break;
           }
-        },
-      );
+          if (
+            !result.ok &&
+            (result.status === 0 ||
+              result.status === 429 ||
+              result.status >= 500)
+          )
+            break;
+          const failed = result.ok
+            ? undefined
+            : head.kind === "decision" && result.status === 409
+              ? "Ответ не подтверждён: карточка уже изменилась."
+              : `Не отправлено: ${result.message}`;
+          await update((rows) =>
+            rows.flatMap((row) =>
+              row.id !== head.id ? [row] : failed ? [{ ...row, failed }] : [],
+            ),
+          );
+        }
+      };
+      if (persistent)
+        await navigator.locks.request(
+          `${key}:delivery`,
+          { ifAvailable: true },
+          (lock) => lock && drain(),
+        );
+      else await drain();
     } catch {
       storageError();
     } finally {
@@ -132,7 +140,7 @@ export function chatOutbox(
   // `online` alone does not fire when the service comes back on a working LAN.
   const timer = window.setInterval(flush, 3000);
   window.addEventListener("online", flush);
-  window.addEventListener("storage", storage);
+  if (persistent) window.addEventListener("storage", storage);
   return {
     entries: () => entries,
     flush,
@@ -180,7 +188,7 @@ export function chatOutbox(
       closed = true;
       clearInterval(timer);
       window.removeEventListener("online", flush);
-      window.removeEventListener("storage", storage);
+      if (persistent) window.removeEventListener("storage", storage);
     },
   };
 }

@@ -6,6 +6,7 @@ import type {
   Tag,
   TagPage,
 } from "../generated/api";
+import { apiPath, inTelegram } from "./web-context";
 
 export type Result<T> =
   | { ok: true; value: T; headers?: Headers }
@@ -19,12 +20,13 @@ export const failure = (status: number, message: string): Result<never> => ({
 // Only the same-origin Rust app produces these DTOs. Dynamic JSON values stay
 // JSON throughout rendering; no response is ever inserted as HTML.
 export async function request<T>(
-  path: string,
+  path: `/api/${string}`,
   body?: object,
   options?: Pick<RequestInit, "signal" | "headers">,
 ): Promise<Result<T>> {
   try {
-    const r = await fetch(path, {
+    const r = await fetch(apiPath(path), {
+      ...(inTelegram && { mode: "same-origin", redirect: "error" }),
       cache: "no-store",
       signal: options?.signal,
       headers: options?.headers,
