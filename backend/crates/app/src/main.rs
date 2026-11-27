@@ -5,7 +5,7 @@ use cynosure_app::{manager::ManagerProfile, triage::OfflineThink};
 use cynosure_llm_client::{ConfiguredThink, MemoryThink, chatgpt_login};
 use tokio::net::TcpListener;
 
-const USAGE: &str = "Usage: cynosure-app [--port PORT] [--profile FILE | [--db PATH] [--user ID]] [--today RFC3339] [--assets DIR] [--triage | --offline-triage]\n       cynosure-app api-types [--check PATH | --write PATH]\n       cynosure-app chatgpt-login [--help]\n       cynosure-app import-demo ARCHIVE (--db PATH | --profile FILE)\n       cynosure-app eval-email-triage --live-chatgpt ARCHIVE";
+const USAGE: &str = "Usage: cynosure-app [--port PORT] [--profile FILE | [--db PATH] [--user ID]] [--today RFC3339] [--assets DIR] [--triage | --offline-triage] [--chat-replies]\n       cynosure-app api-types [--check PATH | --write PATH]\n       cynosure-app chatgpt-login [--help]\n       cynosure-app import-demo ARCHIVE (--db PATH | --profile FILE)\n       cynosure-app eval-email-triage --live-chatgpt ARCHIVE";
 const LOGIN_USAGE: &str = "Usage: cynosure-app chatgpt-login [--help]";
 const MEMORY_THINK_MAX_STEPS: u32 = 4;
 
@@ -140,7 +140,12 @@ async fn main() -> Result<()> {
     let mut clock = DemoClock::System;
     let mut triage = false;
     let mut offline = false;
+    let mut chat_replies = false;
     while let Some(flag) = args.next() {
+        if flag == "--chat-replies" {
+            chat_replies = true;
+            continue;
+        }
         if flag == "--triage" {
             triage = true;
             continue;
@@ -179,6 +184,9 @@ async fn main() -> Result<()> {
     };
     if triage && model.is_none() {
         return Err("--triage requires a configured Think provider".into());
+    }
+    if chat_replies && model.is_none() {
+        return Err("--chat-replies requires an explicitly configured Think provider and cannot use offline triage".into());
     }
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
         .await
@@ -219,6 +227,10 @@ async fn main() -> Result<()> {
         let host = host.clone();
         async move { host.drive().await }
     });
+    let chat_worker = chat_replies.then(|| {
+        let host = host.clone();
+        tokio::spawn(async move { host.drive_chat_replies().await })
+    });
     println!("http://{}", listener.local_addr()?);
     let mut user = MockUser::new(user, host);
     if let Ok(zone) = std::env::var("CYNOSURE_USER_TIME_ZONE") {
@@ -226,6 +238,9 @@ async fn main() -> Result<()> {
     }
     let result = axum::serve(listener, router(user, assets)).await;
     worker.abort();
+    if let Some(worker) = chat_worker {
+        worker.abort();
+    }
     result?;
     Ok(())
 }

@@ -212,22 +212,54 @@ async fn assert_deadline_through_revision_and_approval(
     let card = host.chat.history(None, 1)?.messages.remove(0);
     let original = card.body.pages()[0].clone();
     let token = first.token.parse()?;
-    assert!(
-        web_ask::decide(
-            host.clone(),
-            token,
-            AskDecision::Comment {
-                text: "Shorten the task".into()
-            }
-        )
-        .await?
-    );
+    use cynosure_contract::chat::{ChatLink, ChatSend};
+    struct Revise;
+    impl Think for Revise {
+        fn think(&self, request: ThinkRequest) -> ContractFuture<'_, Value> {
+            Box::pin(async move {
+                assert!(
+                    matches!(&request.inputs["target"], Value::Text(text) if text.contains("draft_review"))
+                );
+                Ok(Value::Record(
+                    [
+                        ("kind".into(), Value::Text("revise".into())),
+                        ("value".into(), Value::Text(String::new())),
+                    ]
+                    .into(),
+                ))
+            })
+        }
+    }
+    let link = ChatLink {
+        message: card.id,
+        page: Some(original.id),
+    };
+    for text in ["Shorten the task", "Stale comment"] {
+        host.chat
+            .send(
+                0,
+                ChatSend {
+                    text: text.into(),
+                    reply_to: Some(link),
+                },
+            )?
+            .unwrap();
+    }
+    assert!(crate::chat::step_replies(&host, &Revise).await?);
     host.poll_run(&run).await?;
     reach(&host, &run, asks).await?;
     assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 4);
     let second = web_ask::pending(&host).await?.remove(0);
     crate::chat::sync(&host).await?;
-    let revised = host.chat.history(None, 2)?.messages;
+    assert!(crate::chat::step_replies(&host, &Revise).await?);
+    assert!(!crate::chat::step_replies(&host, &Revise).await?);
+    let revised: Vec<_> = host
+        .chat
+        .history(None, 4)?
+        .messages
+        .into_iter()
+        .filter(|m| !m.body.pages().is_empty())
+        .collect();
     assert_eq!(revised.len(), 1);
     assert_eq!(revised[0].id, card.id);
     let page = &revised[0].body.pages()[0];

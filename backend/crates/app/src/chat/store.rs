@@ -120,6 +120,98 @@ impl ChatStore {
         )
     }
 
+    pub(super) fn next_reply(&self) -> Result<Option<ChatMessage>> {
+        let db = self.0.lock().expect("chat database lock");
+        next_reply(&db)
+    }
+
+    pub(super) fn comment_ready(&self, id: MessageId) -> Result<bool> {
+        let db = self.0.lock().expect("chat database lock");
+        Ok(db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM chat_reply_comment WHERE message=?1)",
+            [id.0.to_string()],
+            |r| r.get(0),
+        )?)
+    }
+
+    // Persist the model's chosen route before calling the separate web
+    // journal. A restart must not ask the model to choose a different answer.
+    pub(super) fn stage_comment(&self, id: MessageId) -> Result<()> {
+        self.write(|db| {
+            if next_reply(db)?.is_some_and(|m| m.id == id) {
+                db.execute(
+                    "INSERT OR IGNORE INTO chat_reply_comment VALUES (1,?1)",
+                    [id.0.to_string()],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Reply, read receipt and watermark advance as one journal commit.
+    pub(super) fn finish_reply(
+        &self,
+        id: MessageId,
+        at: i64,
+        reaction: Option<String>,
+        output: Option<ChatBody>,
+    ) -> Result<()> {
+        self.write(|db| {
+            let Some(mut user) = next_reply(db)?.filter(|m| m.id == id) else {
+                return Ok(());
+            };
+            if let Some(body) = output {
+                insert(
+                    db,
+                    at,
+                    body,
+                    Some(ChatLink {
+                        message: id,
+                        page: None,
+                    }),
+                    None,
+                )?;
+            }
+            if let ChatBody::User {
+                read_by_assistant,
+                reaction: mark,
+                ..
+            } = &mut user.body
+            {
+                *read_by_assistant = true;
+                *mark = reaction;
+                append(db, &user, None)?;
+            }
+            db.execute(
+                "DELETE FROM chat_reply_comment WHERE message=?1",
+                [id.0.to_string()],
+            )?;
+            db.execute(
+                "INSERT OR REPLACE INTO chat_reply_cursor VALUES (1, ?1)",
+                [user.position.parse::<i64>()?],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Resolve the exact version visible when the user replied, not a later
+    /// revision that happens to reuse the same message and page IDs.
+    pub(super) fn reply_snapshot(
+        &self,
+        target: ChatLink,
+        before: i64,
+    ) -> Result<Option<ChatMessage>> {
+        let db = self.0.lock().expect("chat database lock");
+        let msg = db
+            .query_row(
+                "SELECT message FROM chat_event WHERE id=?1 AND seq<?2 ORDER BY seq DESC LIMIT 1",
+                params![target.message.0.to_string(), before],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?;
+        Ok(msg.map(|s| serde_json::from_str(&s)).transpose()?)
+    }
+
     /// Persist the assistant's receipt and optional reaction together.
     pub fn consume_user_message(
         &self,
@@ -316,6 +408,21 @@ impl ChatStore {
             Ok(Some(m))
         })
     }
+}
+
+fn next_reply(db: &Connection) -> Result<Option<ChatMessage>> {
+    let cursor: i64 = db
+        .query_row(
+            "SELECT position FROM chat_reply_cursor WHERE singleton=1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(0);
+    Ok(messages(db,
+        "SELECT message FROM chat_current WHERE position > ?1 AND json_extract(message,'$.body.kind') = 'user' AND json_extract(message,'$.body.read_by_assistant') = 0 ORDER BY position LIMIT ?2",
+        cursor, 1,
+    )?.pop())
 }
 
 fn bind(db: &Connection, link: ChatLink, source: &Authority) -> Result<()> {

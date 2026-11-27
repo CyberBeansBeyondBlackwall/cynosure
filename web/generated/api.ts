@@ -13,7 +13,7 @@ export type DecisionCard = { question: Array<TextPart>, extra: Array<TextPart> |
 export type DecisionPage = { id: PageId, revision: number, kind: DecisionKind, card: DecisionCard, previous_drafts: Array<ChatDraft>, state: DecisionState, undoable: boolean, };
 export type DoneWithoutYou = { action: Array<TextPart>, reason: Array<TextPart>, rule: string, };
 export type DayEntry = { "kind": "meeting", title: string, start: string, end: string, } | { "kind": "free", start: string, end: string, };
-export type ChatBody = { "kind": "user", text: string, read_by_assistant: boolean, reaction: string | null, } | { "kind": "assistant", text: Array<TextPart>, } | { "kind": "service", text: Array<TextPart>, } | { "kind": "decisions", pages: Array<DecisionPage>, } | { "kind": "morning", date: string, time_zone: string, pages: Array<DecisionPage>, done: Array<DoneWithoutYou>, day: Array<DayEntry>, };
+export type ChatBody = { "kind": "user", text: string, read_by_assistant: boolean, reaction: string | null, } | { "kind": "contact", name: string, telegram: string | null, phone: string | null, email: string | null, } | { "kind": "assistant", text: Array<TextPart>, } | { "kind": "service", text: Array<TextPart>, } | { "kind": "decisions", pages: Array<DecisionPage>, } | { "kind": "morning", date: string, time_zone: string, pages: Array<DecisionPage>, done: Array<DoneWithoutYou>, day: Array<DayEntry>, };
 export type ChatMessage = { id: MessageId,
 /**
  * Creation sequence (for keyset pagination); not changed by updates.

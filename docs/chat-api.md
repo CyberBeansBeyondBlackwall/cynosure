@@ -48,13 +48,18 @@ elsewhere are not copied or moved: the original message/page link remains their
 only location. The producer does not infer any actions done under a rule, so
 `done` is empty until there is an authoritative producer for those rows.
 
-The agent consumer can use `UserHost::chat.unread_user_messages(limit)` in
-creation order, `history` for a bounded recent window, and `get` to resolve
-the replied-to page even outside that window. `consume_user_message` records
-the assistant read receipt and optional reaction durably; a single consumer
-should record its own durable result before acknowledging. This does not
-start a model or authorize anything. A typed `web.show` can publish assistant
-output. Telegram can use `changes(after, limit)` and store its own delivery
+The server processes user messages only with `just serve --chat-replies`
+and an explicitly configured `CYNOSURE_LLM_PROVIDER`. The same user's
+read-only Memory tools and up to 12 compact preceding messages inform the
+reply. An explicit reply target is resolved from the chat journal even
+outside that window. The chat store commits the read receipt, optional
+reaction or reply, and durable consumption position together. Standalone
+acknowledgments add a reaction to the user message instead of a new message.
+Contact replies use `kind: "contact"` with `name` and nullable `telegram`,
+`phone`, and `email`; the agent selects a Memory entity, but only the local
+projection populates fields. Missing or conflicting values remain absent.
+
+Telegram can use `changes(after, limit)` and store its own delivery
 cursor; only `notification` on creation is a request to notify. The relative
 link format is `/?chat=<message>&page=<page>` (page optional), produced by
 `ChatLink::href`. Resolving this link in the browser is UI work, and actual
@@ -65,8 +70,13 @@ delivery/retry policy belongs to the Telegram transport.
 Chat and legacy Inbox submit to the same owners. Draft-review buttons resolve
 the exact `web.ask` result once. A comment is not an approval: existing review
 loops produce a new, immutable ask invocation in the same run; chat rebinds
-the existing page to that invocation and retains the old draft. Free-text
-messages, including “yes,” never submit a decision. A required exact-action
+the existing page to that invocation and retains the old draft. The chat agent submits only comments, using the original user's text and
+only if the linked pending draft is still at the revision recorded when the
+server accepted the reply. The link itself does not carry a revision from
+the browser. A stale comment is consumed without editing the newer page.
+The workflow, not the chat agent, decides whether a comment results in a
+new draft. Free-text messages, including “yes,” never submit approval or
+rejection. A required exact-action
 approval is always a separate card and invokes trusted approval ingress with
 the same frozen request as Inbox. Curation uses the displayed choice keys and
 the memory curator's revision checks. A successful response on one UI makes

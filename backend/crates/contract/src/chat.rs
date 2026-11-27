@@ -116,6 +116,12 @@ pub enum ChatBody {
         read_by_assistant: bool,
         reaction: Option<String>,
     },
+    Contact {
+        name: String,
+        telegram: Option<String>,
+        phone: Option<String>,
+        email: Option<String>,
+    },
     Assistant {
         text: ChatText,
     },

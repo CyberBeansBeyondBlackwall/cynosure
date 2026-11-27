@@ -278,6 +278,8 @@ pub(crate) fn notification_node() -> NodeKey {
 
 pub struct UserHost {
     pub chat: crate::chat::ChatStore,
+    chat_think: Arc<dyn Think>,
+    chat_replies: tokio::sync::Mutex<()>,
     pub(crate) chat_sync: tokio::sync::Mutex<()>,
     pub(crate) memory: Arc<MemoryStore>,
     pub(crate) executor: Executor,
@@ -402,7 +404,7 @@ impl UserHost {
         let journal = Arc::new(SqliteJournal::open(&storage.path)?);
         let (executor, approvals) = Executor::wire(
             journal.clone(),
-            think,
+            think.clone(),
             Arc::new(HostSemantics { catalog, reader }),
             channels.registrations().cloned(),
         )?;
@@ -412,6 +414,8 @@ impl UserHost {
         }
         Ok(Arc::new(Self {
             chat: crate::chat::ChatStore::open(&storage.path)?,
+            chat_think: think,
+            chat_replies: Default::default(),
             chat_sync: Default::default(),
             memory,
             executor,
@@ -567,6 +571,27 @@ impl UserHost {
             if let Err(err) = crate::chat::sync(self).await {
                 eprintln!("chat projection: {err}");
             }
+        }
+    }
+
+    /// Run the opt-in chat consumer separately so an in-flight model request
+    /// does not block the flow driver or browser decision ingress.
+    pub async fn drive_chat_replies(self: &Arc<Self>) {
+        let _consumer = self.chat_replies.lock().await;
+        loop {
+            let delay = match crate::chat::step_replies(self, self.chat_think.as_ref()).await {
+                Ok(true) => continue,
+                Ok(false) => Duration::from_millis(200),
+                Err(err) => {
+                    if let Some(err) = err.downcast_ref::<cynosure_llm_client::ThinkError>() {
+                        eprintln!("chat reply failed; message remains queued: {err}");
+                    } else {
+                        eprintln!("chat reply failed; message remains queued");
+                    }
+                    Duration::from_secs(15)
+                }
+            };
+            tokio::time::sleep(delay).await;
         }
     }
 
