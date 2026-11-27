@@ -57,7 +57,7 @@ import {
   dayView,
   meetingFallback,
 } from "./chat-day";
-import { chatIcon } from "./chat-icon";
+import { chatIcon, chatTicks } from "./chat-icon";
 import {
   accountHeaders,
   chatOutbox,
@@ -1111,7 +1111,12 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
     const parent = stack.parent();
     const back = backSheet;
     const previous =
-      parent && button(`‹ ${parent.title}`, back, preferencesBusy);
+      parent &&
+      button(
+        [chatIcon("left"), h("span", parent.title)],
+        back,
+        preferencesBusy,
+      );
     return h(
       "dialog.chat-sheet",
       {
@@ -1422,7 +1427,7 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
                       },
                     },
                   },
-                  `↩ ${quote(linked)}`,
+                  [chatIcon("reply"), h("span", quote(linked))],
                 ),
               ]
             : []),
@@ -1442,7 +1447,20 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
               ]
             : []),
           ...(isUser
-            ? [h("span", body.read_by_assistant ? "прочитано" : "доставлено")]
+            ? [
+                h(
+                  "span.chat-read",
+                  {
+                    attrs: {
+                      role: "img",
+                      "aria-label": body.read_by_assistant
+                        ? "прочитано"
+                        : "доставлено",
+                    },
+                  },
+                  [chatTicks(body.read_by_assistant)],
+                ),
+              ]
             : []),
           ...(!isUser && !isService && !widget
             ? [button("Ответить", () => discuss({ message: id, page: null }))]
@@ -1579,7 +1597,7 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
             ...(reply
               ? [
                   h("div.chat-reply", [
-                    h("span", `↩ ${quote(reply)}`),
+                    h("span", [chatIcon("reply"), quote(reply)]),
                     button("Убрать ответ", () => {
                       reply = null;
                       render();
@@ -1647,7 +1665,7 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
       ...(target
         ? [
             button(
-              "↩ К карточке",
+              [chatIcon("reply"), h("span", "К карточке")],
               () => {
                 if (log.get(target.message)) jump(target);
                 else if (ready)

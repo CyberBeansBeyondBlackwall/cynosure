@@ -114,10 +114,10 @@ for (const theme of ["dark", "light"] as const) {
       "stroke-linecap",
       "square",
     );
-    const menu = page.locator(".chat-views");
+    const menu = page.locator(".slash-menu");
     const field = page.locator(".chat-input");
-    const command = menu.getByRole("button", { name: /^\/работа/ });
-    await expect(command.locator("strong")).toHaveText("/работа");
+    const command = menu.getByRole("menuitem", { name: /^\/работа/ });
+    await expect(command.locator("b")).toHaveText("/работа");
     expect(await command.locator("span").textContent()).toBeTruthy();
     const [menuBox, fieldBox] = await Promise.all([
       menu.boundingBox(),

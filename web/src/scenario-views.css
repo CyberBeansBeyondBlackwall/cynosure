@@ -29,12 +29,6 @@
   align-items: center;
   gap: 0.4em;
 }
-.scenario-arrow {
-  /* Cap height of the Oswald label. */
-  width: 0.62em;
-  height: 0.75em;
-  flex: none;
-}
 
 .scenario-list-row {
   display: grid;

@@ -6,6 +6,7 @@ import type {
   ScenarioState,
 } from "../generated/api";
 import { type Result, request } from "./api";
+import { chatIcon } from "./chat-icon";
 import { type GraphRow, layoutScenario } from "./scenario-graph";
 import { alert, button } from "./ui";
 import "./scenario-views.css";
@@ -55,31 +56,6 @@ export function scenarioLine(change: ScenarioChange, open: () => void) {
   ];
 }
 
-// Drawn, not a font glyph: cap height and letter weight with square ends.
-export const downArrow = () =>
-  h(
-    "svg.scenario-arrow",
-    {
-      attrs: {
-        viewBox: "0 0 10 12",
-        "aria-hidden": "true",
-        focusable: "false",
-      },
-    },
-    [
-      h("path", {
-        attrs: {
-          d: "M5 0.5V10.5M1 6.5L5 10.5L9 6.5",
-          fill: "none",
-          stroke: "currentColor",
-          "stroke-width": "1.8",
-          "stroke-linecap": "square",
-          "stroke-linejoin": "miter",
-        },
-      }),
-    ],
-  );
-
 export function scenarioChip(jump: () => void) {
   return h(
     "div.chat-pending.scenario-chip",
@@ -91,7 +67,7 @@ export function scenarioChip(jump: () => void) {
           attrs: { type: "button", "aria-label": "Сценарий изменён" },
           on: { click: jump },
         },
-        ["Сценарий изменён", downArrow()],
+        [h("span", "Сценарий изменён"), chatIcon("down")],
       ),
     ],
   );

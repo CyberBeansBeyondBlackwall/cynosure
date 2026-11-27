@@ -277,7 +277,9 @@ for (const theme of ["dark", "light"] as const) {
       dialog.getByRole("link", { name: "anna@example.invalid" }),
     ).toHaveAttribute("href", "mailto:anna@example.invalid");
     await expect(
-      dialog.getByRole("button", { name: "‹ Планёрка отдела" }),
+      dialog
+        .locator(".chat-sheet-nav")
+        .getByRole("button", { name: "Планёрка отдела" }),
     ).toBeVisible();
     expect((await dialog.boundingBox())?.height).toBe(height);
     if (shots) await page.screenshot({ path: `${shots}/person-${theme}.png` });

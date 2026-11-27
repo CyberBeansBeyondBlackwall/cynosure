@@ -8,6 +8,7 @@ import type {
   ProfileRow,
 } from "../generated/api";
 import { get } from "./api";
+import { chatIcon } from "./chat-icon";
 import { foldSplit } from "./list-fold";
 
 export type EntityHeading = { timeZone?: string; group?: { label: string } };
@@ -123,7 +124,10 @@ function foldList(label: string, rows: VNode[]) {
     ...(folded.length
       ? [
           h("details.entity-more", [
-            h("summary", `ещё ${folded.length}`),
+            h("summary", [
+              h("span", `ещё ${folded.length}`),
+              chatIcon("right"),
+            ]),
             list(folded),
           ]),
         ]
@@ -225,7 +229,12 @@ export function entityBody(
       ? [h("p.entity-note", profile.agent_note.text)]
       : []),
     ...(details.length
-      ? [h("details.entity-details", [h("summary", "Подробнее"), ...details])]
+      ? [
+          h("details.entity-details", [
+            h("summary", [h("span", "Подробнее"), chatIcon("right")]),
+            ...details,
+          ]),
+        ]
       : []),
   ];
 }

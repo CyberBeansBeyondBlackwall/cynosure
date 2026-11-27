@@ -219,12 +219,17 @@ test("phone carousel retains its maximum height and selected page; older unread 
     dialog.getByText("Попросить владельца подтвердить срок"),
   ).toBeVisible();
   await expect(
-    dialog.getByRole("button", { name: "‹ Тестовый адресат" }),
+    dialog
+      .locator(".chat-sheet-nav")
+      .getByRole("button", { name: "Тестовый адресат" }),
   ).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(opener).toBeFocused();
   await opener.click();
-  await dialog.getByRole("button", { name: "‹ Тестовый адресат" }).click();
+  await dialog
+    .locator(".chat-sheet-nav")
+    .getByRole("button", { name: "Тестовый адресат" })
+    .click();
   await expect(opener).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();

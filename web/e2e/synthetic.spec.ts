@@ -83,7 +83,7 @@ for (const theme of ["dark", "light"]) {
     await expect(page.locator(".chat-queued").getByText(queued)).toHaveCount(2);
     await send(messageText);
     await expect(page.locator(".chat-queued").getByText(queued)).toHaveCount(3);
-    await expect(page.getByText("доставлено", { exact: true })).toHaveCount(0);
+    await expect(page.getByRole("img", { name: "доставлено" })).toHaveCount(0);
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     await captureOffline(page, theme, "reloaded");
 
@@ -174,13 +174,13 @@ test("chat decisions use the real owners, preserve replies, refresh a stale tab,
   await expect(page.locator(".chat-reply")).toContainText("Добавить метку");
   await page.getByRole("textbox", { name: "Сообщение" }).fill("Да");
   await page.getByRole("button", { name: "Отправить" }).click();
-  const quote = page.getByRole("link", { name: /↩ Добавить метку/ });
+  const quote = page.getByRole("link", { name: /Добавить метку/ });
   await expect(quote).toHaveAttribute("href", href(tag));
   await expect(
     page
       .getByRole("article")
       .filter({ has: quote })
-      .getByText("доставлено", { exact: true }),
+      .getByRole("img", { name: "доставлено" }),
   ).toBeVisible();
   await quote.click();
   await block(tag.message)

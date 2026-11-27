@@ -990,8 +990,24 @@ button.todo-drop:not(:focus-visible) {
 .chat-outcome .chat-icon {
   margin-inline-end: 0.4em;
 }
+/* Cap height of the Oswald label, sitting on its baseline. */
 .chat-pending .chat-icon {
-  margin-inline: 0.35em;
+  width: 0.74em;
+  height: 0.74em;
+  margin-inline-start: 0.4em;
+  vertical-align: 0;
+}
+.chat-sheet-nav .chat-icon {
+  margin-inline-end: 0.3em;
+}
+.chat-ticks {
+  width: 16px;
+  height: 10px;
+  vertical-align: baseline;
+}
+.chat-quote .chat-icon,
+.chat-reply .chat-icon {
+  margin-inline-end: 0.35em;
 }
 .chat-input .chat-icon {
   width: 11px;
