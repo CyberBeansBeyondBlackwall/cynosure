@@ -1108,3 +1108,78 @@ async fn replay_reports_chat_failure_and_resumes_the_pending_hold_once() -> Resu
     }
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chronological_ingestion_settles_past_long_shared_reply_history() -> Result<()> {
+    use cynosure_contract::think::ThinkRequest;
+    use cynosure_llm_client::{ModelStep, Step, StepFuture, ToolMode, ToolTurn};
+    use std::{
+        fmt::Write,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    #[derive(Default)]
+    struct RecordEveryLetter(AtomicUsize);
+    impl ModelStep for RecordEveryLetter {
+        fn step<'a>(
+            &'a self,
+            _: &'a ThinkRequest,
+            _: &'a [ToolTurn],
+            _: ToolMode,
+        ) -> StepFuture<'a> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Box::pin(async {
+                Ok(Step::Final(Value::Record(
+                    [
+                        (
+                            "summary".into(),
+                            Value::Text("Synthetic archive notice".into()),
+                        ),
+                        ("links".into(), Value::List(vec![])),
+                        (
+                            "intent".into(),
+                            Value::Record(
+                                [
+                                    ("kind".into(), Value::Text("record".into())),
+                                    ("message".into(), Value::Text(String::new())),
+                                    ("reference".into(), Value::Optional(None)),
+                                ]
+                                .into(),
+                            ),
+                        ),
+                    ]
+                    .into(),
+                )))
+            })
+        }
+    }
+
+    const LETTERS: usize = 48;
+    let mut csv = format!("{}\n", REPLAY_MAIL.lines().next().unwrap());
+    for minute in 0..LETTERS {
+        writeln!(
+            csv,
+            "letter-{minute:02},2026-12-07 08:{minute:02},X,x@example.invalid,Owner,lead,Notice,Notice {minute:02},GOLD-cat,GOLD-act,GOLD-reason"
+        )?;
+    }
+    std::fs::create_dir_all("tmp")?;
+    let temp = tempfile::tempdir_in("tmp")?;
+    let archive = temp.path().join("archive.zip");
+    let db = temp.path().join("mail.sqlite");
+    replay_archive(&archive, Some(&csv));
+    let model = Arc::new(RecordEveryLetter::default());
+    let report = crate::triage::replay::run(&archive, &db, model.clone(), 3).await?;
+    assert_eq!(report.letters_released, LETTERS);
+    let resumed = crate::triage::replay::run(&archive, &db, model.clone(), 3).await?;
+    assert!(resumed.resumed);
+    assert_eq!(resumed.letters_released, 0);
+    assert_eq!(model.0.load(Ordering::Relaxed), LETTERS);
+    let conn = rusqlite::Connection::open(db)?;
+    let applied: i64 = conn.query_row(
+        "SELECT count(*) FROM mail_ingestion_v1 WHERE status='applied'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(applied, LETTERS as i64);
+    Ok(())
+}

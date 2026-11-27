@@ -165,6 +165,68 @@ fn minutes_revise_then_review_again_before_distribution() {
     assert_eq!(calls[1].inputs["feedback"], text("Say whether unanimous"));
 }
 
+#[test]
+fn batched_reply_poll_commits_only_the_ordered_prefix() {
+    let h = Harness::default();
+    h.model.responses.lock().unwrap().push_back(text("Draft"));
+    let (exec, _) = h.wire(minutes_plugins());
+    let id = RunId("minutes".into());
+    h.journal.inbound(
+        "demo-notes",
+        Payload::Event {
+            event: "transcript_ready".into(),
+            run: None,
+            value: text("Synthetic transcript"),
+        },
+    );
+    run(exec.start(
+        id.clone(),
+        minutes_flow(),
+        Start::PluginEvent {
+            reader: "minutes-trigger".into(),
+        },
+    ))
+    .unwrap();
+    assert_eq!(poll(&exec, &id), ready_at("review"));
+    let request = waiting_reply(poll(&exec, &id));
+    let append_unrelated = || {
+        let mut other = request.clone();
+        other.invocation.run = RunId("unrelated".into());
+        h.journal.reply("demo-review", &other, Bindings::new());
+    };
+    for _ in 0..33 {
+        append_unrelated();
+    }
+    h.journal
+        .reply("demo-review", &request, review("First match", true, ""));
+    h.journal
+        .reply("demo-review", &request, review("Duplicate", false, ""));
+    let key = CursorKey {
+        reader: format!("flow-executor/reply/{}", id.0),
+        stream: StreamKey {
+            plugin: "demo-review".into(),
+            direction: Direction::Inbound,
+        },
+    };
+    let cursor = || run(h.journal.cursor(key.clone())).unwrap();
+    let batch = || run(exec.poll_with_reply_batch(&id, 0));
+
+    assert_eq!(waiting_reply(poll(&exec, &id)), request);
+    assert_eq!(cursor(), 1);
+    let step = batch().unwrap();
+    assert!(step.progressed);
+    assert_eq!(waiting_reply(step.status), request);
+    assert_eq!(cursor(), 33);
+
+    h.journal.conflict();
+    assert!(matches!(batch(), Err(Error::Conflict)));
+    assert_eq!(cursor(), 33);
+    assert_eq!(waiting_reply(run(exec.status(&id)).unwrap()), request);
+    assert_eq!(batch().unwrap().status, ready_at("route_review"));
+    assert_eq!(cursor(), 34);
+    assert_eq!(poll(&exec, &id), ready_at("distribute"));
+}
+
 fn required_send() -> (Flow, Vec<PluginRegistration>) {
     let mail = plugin(
         "mail",

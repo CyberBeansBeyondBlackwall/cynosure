@@ -374,6 +374,18 @@ impl Executor {
 
     /// Perform at most one durable transition. The host drives polling and wakeups.
     pub async fn poll(&self, run: &RunId, now_ms: i64) -> Result<Step> {
+        self.poll_inner(run, now_ms, 1).await
+    }
+
+    /// Perform at most one durable transition, classifying a bounded page of
+    /// shared reply history rather than one envelope while waiting for a reply.
+    /// This keeps irrelevant history from consuming a drain round per envelope.
+    pub async fn poll_with_reply_batch(&self, run: &RunId, now_ms: i64) -> Result<Step> {
+        const REPLY_PAGE: usize = 32;
+        self.poll_inner(run, now_ms, REPLY_PAGE).await
+    }
+
+    async fn poll_inner(&self, run: &RunId, now_ms: i64, reply_limit: usize) -> Result<Step> {
         let (rev, mut state) = self.host.load(run).await?.ok_or(Error::MissingRun)?;
         let Phase::Active { node, inputs, wait } = &state.phase else {
             return Ok(Step {
@@ -418,8 +430,11 @@ impl Executor {
             Wait::Timer { .. } => false,
             Wait::Reply(request) => {
                 let reader = format!("flow-executor/reply/{}", run.0);
-                if let Some((envelope, cursor)) =
-                    self.host.next_inbound(reader, &request.node.plugin).await?
+                let matches_reply = |payload: &Payload| matches!(payload, Payload::Result { invocation, .. } if *invocation == request.invocation);
+                if let Some((envelope, cursor)) = self
+                    .host
+                    .inbound_prefix(reader, &request.node.plugin, reply_limit, matches_reply)
+                    .await?
                 {
                     if let Payload::Result {
                         invocation,
@@ -906,6 +921,18 @@ impl Host {
         reader: String,
         plugin: &str,
     ) -> Result<Option<(Envelope, CursorAdvance)>> {
+        self.inbound_prefix(reader, plugin, 1, |_| true).await
+    }
+
+    // Acknowledge only through the first match, or the page end if there is
+    // no match. Later invocations using this reader still see the remainder.
+    async fn inbound_prefix(
+        &self,
+        reader: String,
+        plugin: &str,
+        limit: usize,
+        matches: impl Fn(&Payload) -> bool,
+    ) -> Result<Option<(Envelope, CursorAdvance)>> {
         let stream = StreamKey {
             plugin: plugin.into(),
             direction: Direction::Inbound,
@@ -921,17 +948,32 @@ impl Host {
             .map_err(Error::Journal)?;
         let entries = self
             .journal
-            .read_after(stream.clone(), expected, 1)
+            .read_after(stream.clone(), expected, limit)
             .await
             .map_err(Error::Journal)?;
-        let Some(envelope) = entries.into_iter().next() else {
+        if entries.len() > limit {
+            return Err(Error::Invariant("journal exceeded the requested page size"));
+        }
+        let mut previous = expected;
+        let mut selected = None;
+        let mut matched = false;
+        for envelope in entries {
+            if envelope.stream != stream || envelope.sequence <= previous {
+                return Err(Error::Invariant(
+                    "journal returned an envelope outside the requested stream/prefix",
+                ));
+            }
+            previous = envelope.sequence;
+            // Validate even the unacknowledged suffix: an out-of-order entry
+            // there could fall behind the cursor we are about to commit.
+            if !matched {
+                matched = matches(&envelope.payload);
+                selected = Some(envelope);
+            }
+        }
+        let Some(envelope) = selected else {
             return Ok(None);
         };
-        if envelope.stream != stream || envelope.sequence <= expected {
-            return Err(Error::Invariant(
-                "journal returned an envelope outside the requested stream/prefix",
-            ));
-        }
         let advance = CursorAdvance {
             key,
             expected,
