@@ -4,6 +4,7 @@ import type {
   AutomationRule,
   ChatAnswer,
   ChatChange,
+  ChatDecisionRevision,
   ChatLink,
   ChatMessage,
   DecisionPage,
@@ -36,6 +37,12 @@ import { type DayDetails, dayView } from "./chat-day";
 import { alert, button } from "./ui";
 
 type Sheet =
+  | {
+      kind: "decision-edit";
+      message: ChatMessage;
+      page: DecisionPage;
+      text: string;
+    }
   | { kind: "entity"; label: string; data?: Result<EntityProfile> }
   | { kind: "action"; item: DoneWithoutYou; editable: boolean }
   | { kind: "calendar"; details: DayDetails }
@@ -93,6 +100,20 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
     if (link.page) selected.set(link.message, link.page);
     render();
     anchor(link.message)?.scrollIntoView({ block: "start" });
+  }
+  async function resolveLink(link: ChatLink): Promise<ChatLink | null> {
+    const through = log.cursor;
+    const found = await chatApi.message(link);
+    if (!active) return null;
+    if (found.ok) {
+      log.put(found.value, through);
+      return { ...link, message: found.value.id };
+    }
+    error =
+      found.status === 404 || found.status === 400
+        ? "Сообщение или карточка не найдены."
+        : found.message;
+    return null;
   }
   function firstPending() {
     for (const message of log.ordered()) {
@@ -174,20 +195,8 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
       if (!stream) connect(result.value.cursor);
       before = result.value.next_before;
     } while (before !== null);
-    let target = entryLink;
-    if (target) {
-      const through = log.cursor;
-      const found = await chatApi.message(target);
-      if (!active) return;
-      if (found.ok) log.put(found.value, through);
-      else {
-        error =
-          found.status === 404 || found.status === 400
-            ? "Сообщение или карточка не найдены."
-            : found.message;
-        target = null;
-      }
-    }
+    const target = entryLink && (await resolveLink(entryLink));
+    if (!active) return;
     const first = log.ordered().find(unread);
     ready = true;
     if (target) jump(target);
@@ -201,7 +210,7 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
   async function answer(
     message: ChatMessage,
     page: DecisionPage,
-    answer: ChatAnswer | "undo",
+    answer: ChatAnswer | "undo" | "reopen" | { text: string },
   ) {
     if (deciding.has(page.id)) return;
     deciding.add(page.id);
@@ -212,22 +221,31 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
       page: page.id,
       revision: page.revision,
     };
-    const r =
-      answer === "undo"
+    const revision: ChatDecisionRevision | null =
+      answer === "reopen"
+        ? { action: "reopen", target }
+        : typeof answer === "object"
+          ? { action: "edit", target, text: answer.text }
+          : null;
+    const r = revision
+      ? await chatApi.revise(revision)
+      : answer === "undo"
         ? await chatApi.undo(target)
-        : await chatApi.decide({ target, answer });
+        : await chatApi.decide({ target, answer: answer as ChatAnswer });
     if (!active) return;
     const through = log.cursor;
     // Never infer a decision (or an external effect) from the POST. A stale
     // tab fetches the entire current message, including other pages.
-    const fresh = await chatApi.message({ message: message.id, page: null });
+    const fresh = await chatApi.message({ message: message.id, page: page.id });
     if (fresh.ok) log.put(fresh.value, through);
     if (!r.ok)
       error = r.status === 409 ? "Карточка уже изменилась." : r.message;
     if (!fresh.ok) error = fresh.message;
     deciding.delete(page.id);
     render();
-    if (r.ok && answer !== "undo") {
+    if (r.ok && typeof answer === "object" && sheet?.kind === "decision-edit")
+      dismiss();
+    if (r.ok && (answer === "yes" || answer === "no")) {
       const address = { message: target.message, page: target.page };
       const offer = await chatApi.offer(address);
       if (active && !sheet && offer.ok && offer.value)
@@ -378,6 +396,34 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
     let title: string;
     let content: VNode[];
     switch (open.kind) {
+      case "decision-edit":
+        title = "Правка сообщения";
+        content = [
+          h(
+            "label.chat-edit-label",
+            { attrs: { for: "decision-text" } },
+            "Текст сообщения",
+          ),
+          h("textarea#decision-text.chat-decision-text", {
+            props: { value: open.text },
+            attrs: { rows: 6, disabled: deciding.has(open.page.id) },
+            on: {
+              input: (ev) => {
+                open.text = (ev.target as HTMLTextAreaElement).value;
+              },
+            },
+          }),
+          ...(error ? [alert(error)] : []),
+          button(
+            "Сохранить правку",
+            () => {
+              if (open.text.trim())
+                void answer(open.message, open.page, { text: open.text });
+            },
+            deciding.has(open.page.id),
+          ),
+        ];
+        break;
       case "entity":
         title = open.data?.ok ? open.data.value.name.text : open.label;
         content = open.data?.ok
@@ -580,6 +626,23 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
         discuss: (page) => discuss({ message: id, page: page.id }),
         decide: (page, selection) => void answer(message, page, selection),
         blocked: (page) => deciding.has(page.id),
+        when: (ms) =>
+          message.body.kind === "morning"
+            ? new Intl.DateTimeFormat("ru", {
+                timeStyle: "short",
+                timeZone: message.body.time_zone,
+              }).format(ms)
+            : localTime.format(ms),
+        edit: (page) => {
+          if (!page.card.draft) return;
+          error = null;
+          show({
+            kind: "decision-edit",
+            message,
+            page,
+            text: page.card.draft.text,
+          });
+        },
       });
     const decisionSection = () =>
       h("div.chat-section", [
@@ -595,7 +658,12 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
     let content: VNode;
     switch (body.kind) {
       case "decisions":
-        content = decisionSection();
+        content = body.pages.length
+          ? decisionSection()
+          : h(
+              "p.chat-section-empty.muted",
+              "Решения перенесены в утреннюю сводку.",
+            );
         break;
       case "morning":
         content = h("div.chat-morning", [
@@ -675,17 +743,17 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
                   {
                     attrs: { href: href(linked) },
                     on: {
-                      click: (e: MouseEvent) => {
-                        if (
-                          !e.ctrlKey &&
-                          !e.metaKey &&
-                          !e.shiftKey &&
-                          !e.altKey &&
-                          log.get(linked.message)
-                        ) {
-                          e.preventDefault();
-                          jump(linked);
-                        }
+                      click: async (e: MouseEvent) => {
+                        if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey)
+                          return;
+                        e.preventDefault();
+                        const target =
+                          !linked.page && log.get(linked.message)
+                            ? linked
+                            : await resolveLink(linked);
+                        if (!active) return;
+                        if (target) jump(target);
+                        else render();
                       },
                     },
                   },

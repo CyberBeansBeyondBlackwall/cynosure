@@ -288,7 +288,7 @@ async fn drive_one(host: &UserHost, run: &RunId) -> Result<End> {
             Err(err) => return Err(err.into()),
         };
         match step.status {
-            Status::AwaitingApproval(_) => return Ok(End::Pending),
+            Status::AwaitingApproval(_) | Status::ApprovalGrace { .. } => return Ok(End::Pending),
             Status::Completed { .. } => return Ok(End::Completed),
             Status::Failed { .. } | Status::Denied => return Ok(End::Failed),
             _ => host.dispatch_triage().await?,

@@ -88,14 +88,17 @@ impl ChatStore {
         Ok(result)
     }
 
+    /// For page links, return the message that currently holds the page.
     pub fn get(&self, target: ChatLink) -> Result<Option<ChatMessage>> {
-        lookup(&self.0.lock().expect("chat database lock"), target)
+        let mut db = self.0.lock().expect("chat database lock");
+        let tx = db.transaction()?;
+        lookup(&tx, follow_page(&tx, target, i64::MAX)?)
     }
 
     pub(crate) fn send(&self, at: i64, send: ChatSend) -> Result<Option<ChatMessage>> {
         self.write(|db| {
             if let Some(target) = send.reply_to
-                && lookup(db, target)?.is_none()
+                && lookup(db, follow_page(db, target, i64::MAX)?)?.is_none()
             {
                 return Ok(None);
             }
@@ -212,15 +215,9 @@ impl ChatStore {
         target: ChatLink,
         before: i64,
     ) -> Result<Option<ChatMessage>> {
-        let db = self.0.lock().expect("chat database lock");
-        let msg = db
-            .query_row(
-                "SELECT message FROM chat_event WHERE id=?1 AND seq<?2 ORDER BY seq DESC LIMIT 1",
-                params![target.message.0.to_string(), before],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()?;
-        Ok(msg.map(|s| serde_json::from_str(&s)).transpose()?)
+        let mut db = self.0.lock().expect("chat database lock");
+        let tx = db.transaction()?;
+        snapshot_at(&tx, target, before)
     }
 
     /// Persist the assistant's receipt and optional reaction together.
@@ -264,7 +261,7 @@ impl ChatStore {
         &self,
         key: &str,
         at: i64,
-        body: ChatBody,
+        mut body: ChatBody,
         notification: Option<String>,
         (pages, rule_items): (&[(Authority, DecisionPage)], &[i32]),
     ) -> Result<ChatMessage> {
@@ -286,7 +283,32 @@ impl ChatStore {
                 )?
                 .ok_or_else(|| "missing published chat message".into());
             }
+            let mut moved = vec![];
+            if let ChatBody::Morning { pages: morning, .. } = &mut body {
+                moved = collect_pending(db, morning)?;
+            }
             let message = insert(db, at, body, None, notification)?;
+            for (origin, page) in moved {
+                db.execute(
+                    "INSERT INTO chat_page_move VALUES (?1,?2,?3,?4)",
+                    params![
+                        origin,
+                        page.0.to_string(),
+                        message.id.0.to_string(),
+                        message.position.parse::<i64>()?
+                    ],
+                )?;
+                let destination = message.id.0.to_string();
+                let page = page.0.to_string();
+                db.execute(
+                    "UPDATE chat_binding SET message=?1 WHERE page=?2 AND message=?3",
+                    params![destination, page, origin],
+                )?;
+                db.execute(
+                    "UPDATE authored_proposal SET message=?1 WHERE page=?2 AND message=?3",
+                    params![destination, page, origin],
+                )?;
+            }
             for &item in rule_items {
                 automation::link_rule(db, message.id, item)?;
             }
@@ -351,6 +373,18 @@ impl ChatStore {
         replacement: Option<(Authority, DecisionCard)>,
         reversal: Option<i64>,
     ) -> Result<()> {
+        self.transition_timed(link, old, state, replacement, reversal, None)
+    }
+
+    pub(crate) fn transition_timed(
+        &self,
+        link: ChatLink,
+        old: &Authority,
+        state: DecisionState,
+        replacement: Option<(Authority, DecisionCard)>,
+        reversal: Option<i64>,
+        change_until: Option<i64>,
+    ) -> Result<()> {
         self.write(|db| {
             let id = link.page.ok_or("expected page")?;
             let source: String = db.query_row(
@@ -366,6 +400,7 @@ impl ChatStore {
             };
             let p = m.body.page_mut(id).ok_or("missing page")?;
             if p.state == state
+                && p.change_until == change_until
                 && replacement.is_none()
                 && p.undoable == reversal.is_some()
                 && reversal == reversal_at(db, id)?
@@ -374,6 +409,7 @@ impl ChatStore {
             }
             p.revision = p.revision.checked_add(1).ok_or("chat revision overflow")?;
             p.state = state;
+            p.change_until = change_until;
             p.undoable = reversal.is_some();
             db.execute(
                 "UPDATE chat_binding SET reversal=?1 WHERE page=?2",
@@ -435,6 +471,70 @@ impl ChatStore {
     }
 }
 
+fn collect_pending(
+    db: &Connection,
+    morning: &mut Vec<DecisionPage>,
+) -> Result<Vec<(String, PageId)>> {
+    let mut stmt =
+        db.prepare("SELECT message FROM chat_current WHERE pending > 0 ORDER BY position")?;
+    let mut moved = vec![];
+    let mut carried = vec![];
+    let rows = stmt
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for json in rows {
+        let mut old: ChatMessage = serde_json::from_str(&json)?;
+        let (ChatBody::Decisions { pages } | ChatBody::Morning { pages, .. }) = &mut old.body
+        else {
+            return Err("pending count on a message without decisions".into());
+        };
+        let origin = old.id.0.to_string();
+        let (pending, rest) = std::mem::take(pages)
+            .into_iter()
+            .partition::<Vec<_>, _>(|p| p.state == DecisionState::Pending);
+        *pages = rest;
+        for page in pending {
+            moved.push((origin.clone(), page.id));
+            carried.push(page);
+        }
+        append(db, &old, None)?;
+    }
+    carried.append(morning);
+    *morning = carried;
+    Ok(moved)
+}
+
+fn follow_page(db: &Connection, mut link: ChatLink, before: i64) -> Result<ChatLink> {
+    let Some(page) = link.page else {
+        return Ok(link);
+    };
+    let mut stmt = db.prepare(
+        "SELECT destination FROM chat_page_move WHERE message=?1 AND page=?2 AND position<?3",
+    )?;
+    while let Some(next) = stmt
+        .query_row(
+            params![link.message.0.to_string(), page.0.to_string(), before],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+    {
+        link.message = MessageId(Uuid::parse_str(&next)?);
+    }
+    Ok(link)
+}
+
+fn snapshot_at(db: &Connection, link: ChatLink, before: i64) -> Result<Option<ChatMessage>> {
+    let link = follow_page(db, link, before)?;
+    let json = db
+        .query_row(
+            "SELECT message FROM chat_event WHERE id=?1 AND seq<?2 ORDER BY seq DESC LIMIT 1",
+            params![link.message.0.to_string(), before],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?;
+    decode_link(json, link)
+}
+
 fn next_reply(db: &Connection) -> Result<Option<ChatMessage>> {
     let cursor: i64 = db
         .query_row(
@@ -472,6 +572,10 @@ fn lookup(db: &Connection, link: ChatLink) -> Result<Option<ChatMessage>> {
             |r| r.get::<_, String>(0),
         )
         .optional()?;
+    decode_link(data, link)
+}
+
+fn decode_link(data: Option<String>, link: ChatLink) -> Result<Option<ChatMessage>> {
     let msg: Option<ChatMessage> = data.map(|s| serde_json::from_str(&s)).transpose()?;
     Ok(msg.filter(|m| {
         link.page
@@ -552,4 +656,124 @@ fn reversal_at(db: &Connection, id: PageId) -> Result<Option<i64>> {
         )
         .optional()?
         .flatten())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn morning_moves_authored_approval_but_preserves_reply_snapshots() -> Result<()> {
+        let chat = ChatStore::open(Path::new(":memory:"))?;
+        let pending = DecisionPage {
+            id: PageId(Uuid::new_v4()),
+            revision: 1,
+            kind: DecisionKind::ExactApproval,
+            card: DecisionCard {
+                question: plain("Enable fixture workflow?"),
+                extra: None,
+                draft: None,
+                yes_label: "Enable".into(),
+                no_label: "Reject".into(),
+            },
+            previous_drafts: vec![],
+            state: DecisionState::Pending,
+            undoable: false,
+            change_until: None,
+            editable: None,
+        };
+        let decided = DecisionPage {
+            id: PageId(Uuid::new_v4()),
+            state: DecisionState::Rejected,
+            ..pending.clone()
+        };
+        let origin = chat.write(|db| {
+            let message = insert(
+                db,
+                1,
+                ChatBody::Decisions {
+                    pages: vec![pending.clone(), decided.clone()],
+                },
+                None,
+                None,
+            )?;
+            db.execute(
+                "INSERT INTO authored_proposal VALUES (?1,?2,'actor','fixture','commit','{}',NULL)",
+                params![pending.id.0.to_string(), message.id.0.to_string()],
+            )?;
+            Ok(message)
+        })?;
+        let old_link = ChatLink {
+            message: origin.id,
+            page: Some(pending.id),
+        };
+        let send_reply = || -> Result<ChatMessage> {
+            Ok(chat
+                .send(
+                    2,
+                    ChatSend {
+                        text: "Fixture reply".into(),
+                        reply_to: Some(old_link),
+                    },
+                )?
+                .expect("reply target"))
+        };
+        let before = send_reply()?;
+        let body = ChatBody::Morning {
+            date: "2026-12-11".into(),
+            time_zone: "Europe/Moscow".into(),
+            pages: vec![],
+            done: vec![],
+            day: vec![],
+        };
+        let morning = chat.publish(
+            "fixture/morning",
+            3,
+            body.clone(),
+            Some("Digest".into()),
+            &[],
+        )?;
+        let after = send_reply()?;
+        assert_eq!(after.reply_to, Some(old_link));
+        assert_eq!(morning.body.pages(), std::slice::from_ref(&pending));
+        for (reply, expected) in [(&before, origin.id), (&after, morning.id)] {
+            let snapshot = chat
+                .reply_snapshot(old_link, reply.position.parse()?)?
+                .unwrap();
+            assert_eq!(snapshot.id, expected);
+            assert_eq!(snapshot.body.pages()[0], pending);
+        }
+        let unchanged = chat
+            .get(ChatLink {
+                message: origin.id,
+                page: Some(decided.id),
+            })?
+            .unwrap();
+        assert_eq!(unchanged.body.pages(), &[decided]);
+        chat.decide_workflow(
+            "actor",
+            4,
+            ChatDecision {
+                target: ChatPageRevision {
+                    message: morning.id,
+                    page: pending.id,
+                    revision: pending.revision,
+                },
+                answer: ChatAnswer::No,
+            },
+            |_| panic!("rejecting must not check or enable the workflow"),
+        )?;
+        let replay = chat.publish("fixture/morning", 5, body, Some("Digest".into()), &[])?;
+        assert_eq!(replay.id, morning.id);
+        assert_eq!(replay.body.pages()[0].state, DecisionState::Rejected);
+        assert_eq!(chat.history(None, 10)?.pending_count, 0);
+        assert_eq!(
+            chat.changes(0, 20)?
+                .iter()
+                .filter(|event| event.notification.is_some())
+                .count(),
+            1
+        );
+        Ok(())
+    }
 }

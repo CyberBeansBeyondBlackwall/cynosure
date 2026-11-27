@@ -50,6 +50,30 @@ pub(crate) enum Wait {
         request: ApprovalRequest,
         names: Vec<SlotName>,
     },
+    ApprovalGrace {
+        request: ApprovalRequest,
+        names: Vec<SlotName>,
+        due_ms: i64,
+        approved: bool,
+    },
+}
+
+impl Wait {
+    pub fn pending_approval(&self) -> Option<(&ApprovalRequest, &[SlotName])> {
+        match self {
+            Self::Approval(request) => Some((request, &[])),
+            Self::SlotApproval { request, names } => Some((request, names)),
+            _ => None,
+        }
+    }
+
+    pub fn approval(request: ApprovalRequest, names: Vec<SlotName>) -> Self {
+        if names.is_empty() {
+            Self::Approval(request)
+        } else {
+            Self::SlotApproval { request, names }
+        }
+    }
 }
 
 impl State {
@@ -79,6 +103,14 @@ impl State {
             unreachable!("only an active node can wait")
         };
         *wait = next;
+    }
+
+    pub fn next_activation(&mut self) -> Result<()> {
+        self.activation = self
+            .activation
+            .checked_add(1)
+            .ok_or(Error::Invariant("activation counter exhausted"))?;
+        Ok(())
     }
 
     pub fn fail(&mut self, reason: String) {
@@ -113,12 +145,10 @@ impl State {
                 .ok_or(Error::Invariant("validated edge has no output"))?;
             inputs.insert(data.to.port.clone(), value.clone());
         }
-        self.activation = self
-            .activation
-            .checked_add(1)
-            .ok_or(Error::Invariant("activation counter exhausted"))?;
+        let to = edge.to.clone();
+        self.next_activation()?;
         self.phase = Phase::Active {
-            node: edge.to.clone(),
+            node: to,
             inputs,
             wait: Wait::Ready,
         };
@@ -142,6 +172,16 @@ impl State {
                 Wait::Approval(request) | Wait::SlotApproval { request, .. } => {
                     Status::AwaitingApproval(request.clone())
                 }
+                Wait::ApprovalGrace {
+                    request,
+                    due_ms,
+                    approved,
+                    ..
+                } => Status::ApprovalGrace {
+                    request: request.clone(),
+                    due_ms: *due_ms,
+                    approved: *approved,
+                },
             },
             Phase::Completed(outputs) => Status::Completed {
                 outputs: outputs.clone(),

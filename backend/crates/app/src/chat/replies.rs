@@ -174,11 +174,13 @@ async fn comment(host: &Arc<UserHost>, link: ChatLink, revision: u32, text: &str
     {
         return Ok(());
     }
-    if let Some((_, Authority::Ask { sequence, .. }, _)) = host
-        .chat
-        .authorities()?
-        .into_iter()
-        .find(|(l, _, _)| *l == link)
+    if let Some((_, Authority::Ask { sequence, .. }, _)) =
+        host.chat.authorities()?.into_iter().find(|(l, _, _)| {
+            *l == ChatLink {
+                message: message.id,
+                ..link
+            }
+        })
     {
         // The normal ingress rechecks the exact, still-unanswered invocation,
         // including races with legacy Inbox. Replays cannot comment on its successor.

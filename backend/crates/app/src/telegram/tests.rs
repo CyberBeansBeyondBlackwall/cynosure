@@ -99,6 +99,8 @@ async fn sends_only_opted_in_creations_and_keeps_independent_positions() {
                     previous_drafts: vec![],
                     state: DecisionState::Pending,
                     undoable: false,
+                    change_until: None,
+                    editable: None,
                 }],
             },
             Some(notice.into()),

@@ -365,7 +365,7 @@ async fn scheduled_chat_keeps_one_authority_per_page_and_reports_only_windowed_r
     clock.0.store(friday.timestamp_millis(), Ordering::Relaxed);
     let first = morning("2026-12-11").await;
     assert!(
-        matches!(first.body, ChatBody::Morning { pages, done, .. } if pages.is_empty() && done.is_empty())
+        matches!(first.body, ChatBody::Morning { pages, done, .. } if pages == original.body.pages() && done.is_empty())
     );
     driver.abort();
     let _ = driver.await;
@@ -406,7 +406,7 @@ async fn scheduled_chat_keeps_one_authority_per_page_and_reports_only_windowed_r
     let ChatBody::Morning { pages, done, .. } = &current.body else {
         unreachable!()
     };
-    assert_eq!(pages.len(), 2);
+    assert_eq!(pages.len(), 3);
     assert!(pages.iter().all(|p| p.state == DecisionState::Pending));
     let mut drafts = pages
         .iter()
@@ -415,7 +415,11 @@ async fn scheduled_chat_keeps_one_authority_per_page_and_reports_only_windowed_r
     drafts.sort_unstable();
     assert_eq!(
         drafts,
-        ["First unpublished review", "Second unpublished review"]
+        [
+            "Already-published review",
+            "First unpublished review",
+            "Second unpublished review"
+        ]
     );
     assert_eq!(
         done.iter().map(|d| d.action.clone()).collect::<Vec<_>>(),
@@ -438,15 +442,42 @@ async fn scheduled_chat_keeps_one_authority_per_page_and_reports_only_windowed_r
         after.iter().find(|m| m.id == current.id).unwrap().body,
         current.body
     );
-    assert_eq!(
-        after
-            .iter()
-            .find(|m| m.id == original_link.message)
-            .unwrap()
-            .body
-            .pages()[0]
-            .id,
-        original_link.page.unwrap()
-    );
+    for origin in [original.id, first.id] {
+        assert!(
+            after
+                .iter()
+                .find(|m| m.id == origin)
+                .unwrap()
+                .body
+                .pages()
+                .is_empty()
+        );
+    }
+    assert_eq!(host.chat.history(None, 100).unwrap().pending_count, 4);
+    let first_link = ChatLink {
+        message: first.id,
+        ..original_link
+    };
+    let wrong = ChatLink {
+        message: later.id,
+        ..original_link
+    };
+    assert!(host.chat.get(wrong).unwrap().is_none());
     driver.abort();
+    let _ = driver.await;
+    drop(host);
+    let reopened = UserHost::open(&storage, Arc::new(NoModel), |_| Ok(())).unwrap();
+    for old in [original_link, first_link] {
+        let found = reopened.chat.get(old).unwrap().unwrap();
+        assert_eq!(found.id, current.id);
+        assert_eq!(found.body.pages()[0], original.body.pages()[0]);
+    }
+    let bound = reopened.chat.authorities().unwrap();
+    assert_eq!(bound.len(), 4);
+    let entry = bound
+        .into_iter()
+        .find(|(link, _, _)| link.page == original_link.page)
+        .unwrap();
+    assert_eq!(entry.0.message, current.id);
+    assert_eq!(entry.2, DecisionState::Pending);
 }

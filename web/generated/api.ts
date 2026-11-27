@@ -10,7 +10,11 @@ export type ChatDraft = { caption: Array<TextPart>, text: string, };
 export type DecisionKind = "draft_review" | "exact_approval" | "structure";
 export type DecisionState = "pending" | "approved" | "rejected" | "revising" | "closed";
 export type DecisionCard = { question: Array<TextPart>, extra: Array<TextPart> | null, draft: ChatDraft | null, yes_label: string, no_label: string, };
-export type DecisionPage = { id: PageId, revision: number, kind: DecisionKind, card: DecisionCard, previous_drafts: Array<ChatDraft>, state: DecisionState, undoable: boolean, };
+export type DecisionPage = { id: PageId, revision: number, kind: DecisionKind, card: DecisionCard, previous_drafts: Array<ChatDraft>, state: DecisionState, undoable: boolean,
+/**
+ * Unix milliseconds; only present while an exact decision can be changed.
+ */
+change_until?: number, editable?: boolean, };
 export type DoneWithoutYou = { action: Array<TextPart>, reason: Array<TextPart>, rule: string, };
 export type DayEntry = { "kind": "meeting", title: string, start: string, end: string, } | { "kind": "free", start: string, end: string, };
 export type ChatBody = { "kind": "user", text: string, read_by_assistant: boolean, reaction: string | null, } | { "kind": "contact", name: string, telegram: string | null, phone: string | null, email: string | null, } | { "kind": "assistant", text: Array<TextPart>, } | { "kind": "service", text: Array<TextPart>, } | { "kind": "decisions", pages: Array<DecisionPage>, } | { "kind": "morning", date: string, time_zone: string, pages: Array<DecisionPage>, done: Array<DoneWithoutYou>, day: Array<DayEntry>, };
@@ -33,6 +37,7 @@ export type ChatHistory = { messages: Array<ChatMessage>, next_before: string | 
 export type ChatSend = { text: string, reply_to: ChatLink | null, };
 export type ChatPageRevision = { message: MessageId, page: PageId, revision: number, };
 export type ChatDecision = { target: ChatPageRevision, answer: ChatAnswer, };
+export type ChatDecisionRevision = { "action": "reopen", target: ChatPageRevision, } | { "action": "edit", target: ChatPageRevision, text: string, };
 export type ChatAnswer = "yes" | "no";
 export type WorkflowVersion = { name: string, commit: string, };
 export type WorkflowRule = { name: string, revision: string, version: WorkflowVersion, enabled: boolean, restore: Array<WorkflowVersion>, };

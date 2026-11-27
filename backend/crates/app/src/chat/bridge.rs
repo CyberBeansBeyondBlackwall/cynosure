@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use cynosure_contract::{
-    approval::ApprovalVerdict,
+    approval::{ApprovalRequest, ApprovalVerdict},
     channel::{Direction, InvocationRef, NodeOutcome, Payload, StreamKey},
     chat::*,
     journal::Journal,
@@ -83,11 +83,12 @@ pub(super) async fn update_existing(host: &UserHost) -> Result<Vec<(Authority, D
     let mut answers = None;
     for (link, authority, state) in host.chat.authorities()? {
         if !matches!(state, DecisionState::Pending | DecisionState::Revising)
-            && !matches!(authority, Authority::Structure { .. })
+            && matches!(authority, Authority::Ask { .. })
         {
             continue;
         }
         let mut reversal = None;
+        let mut change_until = None;
         let next = match &authority {
             Authority::Ask { invocation, .. } => {
                 if answers.is_none() {
@@ -139,6 +140,28 @@ pub(super) async fn update_existing(host: &UserHost) -> Result<Vec<(Authority, D
                         Some(ApprovalVerdict::Approved) => DecisionState::Approved,
                         Some(ApprovalVerdict::Denied) => DecisionState::Rejected,
                         None => match host.executor.status(&invocation.run).await {
+                            Ok(Status::ApprovalGrace {
+                                request,
+                                due_ms,
+                                approved,
+                            }) if request.invocation == *invocation => {
+                                change_until = Some(due_ms);
+                                if approved {
+                                    DecisionState::Approved
+                                } else {
+                                    DecisionState::Rejected
+                                }
+                            }
+                            Ok(Status::AwaitingApproval(ref request))
+                                if request.invocation != *invocation =>
+                            {
+                                if let Some(i) = pages.iter().position(|(a,_)| matches!(a, Authority::Approval(next) if *next == request.invocation)) {
+                                    let (next, page) = pages.remove(i);
+                                    host.chat.transition_timed(link, &authority, DecisionState::Pending, Some((next, page.card)), None, None)?;
+                                    continue;
+                                }
+                                DecisionState::Closed
+                            }
                             Ok(Status::AwaitingApproval(request))
                                 if request.invocation == *invocation =>
                             {
@@ -170,7 +193,7 @@ pub(super) async fn update_existing(host: &UserHost) -> Result<Vec<(Authority, D
             }
         };
         host.chat
-            .transition(link, &authority, next, None, reversal)?;
+            .transition_timed(link, &authority, next, None, reversal, change_until)?;
     }
     Ok(pages)
 }
@@ -249,6 +272,7 @@ async fn new_pages(
         match host.executor.status(&run).await {
             Ok(Status::AwaitingApproval(request)) => {
                 let invocation = request.invocation.clone();
+                let editable = approval_text_port(&request).is_some();
                 let approval = inbox::present_approval(request)?;
                 let caption = [approval.recipient, approval.subject]
                     .into_iter()
@@ -265,10 +289,9 @@ async fn new_pages(
                     yes_label: "Подтвердить действие".into(),
                     no_label: "Отказать".into(),
                 };
-                pages.push((
-                    Authority::Approval(invocation),
-                    page(DecisionKind::ExactApproval, card),
-                ));
+                let mut page = page(DecisionKind::ExactApproval, card);
+                page.editable = editable.then_some(true);
+                pages.push((Authority::Approval(invocation), page));
             }
             Ok(_) | Err(FlowError::MissingRun | FlowError::CatalogChanged) => (),
             Err(e) => return Err(e.into()),
@@ -370,5 +393,16 @@ fn page(kind: DecisionKind, card: DecisionCard) -> DecisionPage {
         previous_drafts: vec![],
         state: DecisionState::Pending,
         undoable: false,
+        change_until: None,
+        editable: None,
     }
+}
+
+// Never treat a calendar/date preview, recipient, slot, or model instructions
+// as editable body text. Known effect adapters declare a plain message port.
+pub(crate) fn approval_text_port(request: &ApprovalRequest) -> Option<&'static str> {
+    (request.node == crate::host::notification_node()
+        || request.node == crate::meeting_protocol::mail_node()
+        || (request.node.plugin == crate::triage::STUB && request.node.name == "reply"))
+        .then_some("message")
 }

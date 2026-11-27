@@ -38,17 +38,38 @@ export type CardActions = {
   profile: OpenProfile;
   select: (id: string) => void;
   discuss: (page: DecisionPage) => void;
-  decide: (page: DecisionPage, answer: ChatAnswer | "undo") => void;
+  decide: (page: DecisionPage, answer: ChatAnswer | "undo" | "reopen") => void;
+  edit: (page: DecisionPage) => void;
+  when: (ms: number) => string;
   blocked: (page: DecisionPage) => boolean;
 };
-function draft(d: ChatDraft, open: OpenProfile) {
+function draft(d: ChatDraft, open: OpenProfile, edit?: VNode, edited = false) {
   return h("div.chat-draft", [
-    h("small", rich(d.caption, open)),
+    h("div.chat-draft-meta", [
+      h("small", rich(d.caption, open)),
+      ...(edit ? [edit] : []),
+    ]),
+    ...(edited ? [h("small", "правка ваша")] : []),
     h("div.chat-draft-text", d.text),
   ]);
 }
 function decision(page: DecisionPage, active: boolean, a: CardActions) {
-  const { card, state } = page;
+  const { card, state, change_until: due } = page;
+  const editing = page.editable && (state === "pending" || due !== undefined);
+  const action = plain(card.question).replace(/\?$/, "");
+  const outcome =
+    page.kind !== "exact_approval" ||
+    state === "pending" ||
+    state === "revising" ||
+    state === "closed"
+      ? state === "pending"
+        ? ""
+        : outcomes[state]
+      : state === "rejected"
+        ? `Не выполняю: ${action}`
+        : due !== undefined
+          ? `Выполню в ${a.when(due)} · ${action}`
+          : `Подтверждено: ${action}`;
   return h(
     "div.chat-card",
     {
@@ -66,7 +87,25 @@ function decision(page: DecisionPage, active: boolean, a: CardActions) {
         ...(card.extra?.length
           ? [h("p.muted", rich(card.extra, a.profile))]
           : []),
-        ...(card.draft ? [draft(card.draft, a.profile)] : []),
+        ...(card.draft
+          ? [
+              draft(
+                card.draft,
+                a.profile,
+                editing
+                  ? h(
+                      "button.chat-inline.chat-draft-edit",
+                      {
+                        attrs: { type: "button", disabled: a.blocked(page) },
+                        on: { click: () => a.edit(page) },
+                      },
+                      "редактировать",
+                    )
+                  : undefined,
+                !!page.editable && page.previous_drafts.length > 0,
+              ),
+            ]
+          : []),
         ...page.previous_drafts.map((d) =>
           h("div.chat-previous", [
             h("small", "Предыдущий черновик"),
@@ -114,7 +153,16 @@ function decision(page: DecisionPage, active: boolean, a: CardActions) {
               ),
             ]
           : [
-              h("span", outcomes[state]),
+              h("span", outcome),
+              ...(due !== undefined
+                ? [
+                    button(
+                      "изменить",
+                      () => a.decide(page, "reopen"),
+                      a.blocked(page),
+                    ),
+                  ]
+                : []),
               ...(page.undoable
                 ? [
                     button(
@@ -164,6 +212,7 @@ export function decisionDeck(
                   key: p.id,
                   attrs: {
                     "data-state": p.state,
+                    "data-held": p.change_until !== undefined,
                     "aria-current": i === index ? "true" : false,
                     role: "img",
                     "aria-label": `${plain(p.card.question)} · ${p.state === "pending" ? "Ждёт ответа" : outcomes[p.state]}`,

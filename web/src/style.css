@@ -1005,3 +1005,25 @@ a[href^="tel:"] {
   letter-spacing: 0.04em;
   font-weight: 500;
 }
+
+.chat-dots > [data-held] {
+  background: transparent;
+  border: 1px solid currentColor;
+}
+.chat-draft-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.5em;
+}
+.chat-edit-label {
+  display: block;
+}
+.chat-decision-text {
+  width: 100%;
+  resize: vertical;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  padding: 0.75em;
+}

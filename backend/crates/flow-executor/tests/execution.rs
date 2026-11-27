@@ -520,3 +520,160 @@ fn tag_branch_selects_the_named_route_in_the_live_executor() {
         assert_eq!(poll(&exec, &id), ready_at(target));
     }
 }
+
+#[test]
+fn approved_grace_releases_exact_frozen_request_once_at_deadline_after_restart() {
+    let h = Harness::default();
+    let (flow, plugins) = required_send();
+    let (exec, approvals) = h.wire(plugins.clone());
+    let id = RunId("held-send".into());
+    let inputs = Bindings::from([("recipient".into(), recipient("committee"))]);
+    run(exec.start(id.clone(), flow, Start::Manual(inputs))).unwrap();
+    let action = pending(poll(&exec, &id));
+    let mut altered = action.clone();
+    altered
+        .inputs
+        .insert("recipient".into(), recipient("fixed:other@example.invalid"));
+    assert_eq!(
+        run(approvals.grace(&altered, 10, 20, true)).unwrap(),
+        ApprovalOutcome::Ignored
+    );
+    assert!(matches!(
+        run(approvals.grace(&action, 20, 20, true)),
+        Err(Error::Validation(_))
+    ));
+    assert_eq!(
+        run(approvals.grace(&action, 10, 20, true)).unwrap(),
+        ApprovalOutcome::Applied
+    );
+    drop((exec, approvals));
+    *h.domain.recipient.lock().unwrap() = Some(EntityId("fixed:changed@example.invalid".into()));
+    let (exec, approvals) = h.wire(plugins);
+    let held = Status::ApprovalGrace {
+        request: action.clone(),
+        due_ms: 20,
+        approved: true,
+    };
+    assert_eq!(run(exec.status(&id)).unwrap(), held);
+    assert_eq!(
+        run(approvals.grace(&action, 11, 30, false)).unwrap(),
+        ApprovalOutcome::Ignored
+    );
+    assert_eq!(
+        run(approvals.decide(&action, ApprovalVerdict::Approved)).unwrap(),
+        ApprovalOutcome::Ignored
+    );
+    let early = run(exec.poll(&id, 19)).unwrap();
+    assert_eq!(early.status, held);
+    assert!(!early.progressed);
+    assert!(run(exec.approval_decisions(&id)).unwrap().is_empty());
+    assert!(h.journal.outbound("mail").is_empty());
+    assert_eq!(
+        run(approvals.revise(&action, 20, None)).unwrap(),
+        ApprovalOutcome::Ignored
+    );
+    h.journal.conflict();
+    assert!(matches!(run(exec.poll(&id, 20)), Err(Error::Conflict)));
+    assert_eq!(run(exec.status(&id)).unwrap(), held);
+    assert!(h.journal.outbound("mail").is_empty());
+    assert!(run(exec.approval_decisions(&id)).unwrap().is_empty());
+    let settled = run(exec.poll(&id, 20)).unwrap();
+    assert!(settled.progressed);
+    assert_eq!(waiting_reply(settled.status), action);
+    let commit = h.journal.last();
+    assert_eq!(commit.state["decisions"][0]["verdict"], "approved");
+    assert_eq!(commit.outbox[0].inputs, action.inputs);
+    assert_eq!(commit.outbox[0].invocation, action.invocation);
+    assert!(!run(exec.poll(&id, 21)).unwrap().progressed);
+    assert_eq!(h.journal.outbound("mail").len(), 1);
+}
+
+#[test]
+fn undo_and_edit_replace_the_pending_invocation_without_dispatch() {
+    let h = Harness::default();
+    let (mut flow, _) = required_send();
+    let mail = plugin(
+        "mail",
+        "send",
+        Ports::from([("body".into(), Type::Text)]),
+        Ports::new(),
+        CapabilityApproval::Required,
+    );
+    let Node::Plugin { node, .. } = flow.nodes.get_mut("send").unwrap() else {
+        unreachable!()
+    };
+    *node = mail.nodes[0].key.clone();
+    let (exec, approvals) = h.wire(vec![mail]);
+    let id = RunId("revise-send".into());
+    let body = |text: &str| Bindings::from([("body".into(), Value::Text(text.into()))]);
+    run(exec.start(id.clone(), flow, Start::Manual(body("first")))).unwrap();
+    let original = pending(poll(&exec, &id));
+    assert_eq!(
+        run(approvals.grace(&original, 10, 20, false)).unwrap(),
+        ApprovalOutcome::Applied
+    );
+    assert_eq!(
+        run(exec.status(&id)).unwrap(),
+        Status::ApprovalGrace {
+            request: original.clone(),
+            due_ms: 20,
+            approved: false
+        }
+    );
+    assert_eq!(
+        run(approvals.decide(&original, ApprovalVerdict::Approved)).unwrap(),
+        ApprovalOutcome::Ignored
+    );
+    h.journal.conflict();
+    assert!(matches!(
+        run(approvals.revise(&original, 12, None)),
+        Err(Error::Conflict)
+    ));
+    assert_eq!(
+        run(approvals.revise(&original, 13, None)).unwrap(),
+        ApprovalOutcome::Applied
+    );
+    let reopened = pending(run(exec.status(&id)).unwrap());
+    assert_eq!(reopened.inputs, original.inputs);
+    assert_ne!(reopened.invocation, original.invocation);
+    assert_eq!(
+        run(approvals.decide(&original, ApprovalVerdict::Approved)).unwrap(),
+        ApprovalOutcome::Ignored
+    );
+    assert_eq!(
+        run(approvals.grace(&reopened, 14, 20, true)).unwrap(),
+        ApprovalOutcome::Applied
+    );
+    assert!(matches!(
+        run(approvals.revise(&reopened, 15, Some(Bindings::new()))),
+        Err(Error::Validation(_))
+    ));
+    assert_eq!(
+        run(approvals.revise(&reopened, 19, Some(body("edited")))).unwrap(),
+        ApprovalOutcome::Applied
+    );
+    let edited = pending(run(exec.status(&id)).unwrap());
+    assert_eq!(edited.inputs, body("edited"));
+    assert_ne!(edited.invocation, reopened.invocation);
+    assert_eq!(
+        run(approvals.grace(&reopened, 20, 30, true)).unwrap(),
+        ApprovalOutcome::Ignored
+    );
+    assert!(!run(exec.poll(&id, 20)).unwrap().progressed);
+    assert!(h.journal.outbound("mail").is_empty());
+    assert_eq!(
+        run(approvals.grace(&edited, 20, 30, false)).unwrap(),
+        ApprovalOutcome::Applied
+    );
+    assert!(!run(exec.poll(&id, 29)).unwrap().progressed);
+    assert_eq!(run(exec.poll(&id, 30)).unwrap().status, Status::Denied);
+    assert_eq!(
+        run(approvals.revise(&edited, 30, None)).unwrap(),
+        ApprovalOutcome::Ignored
+    );
+    let decisions = run(exec.approval_decisions(&id)).unwrap();
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0].invocation, edited.invocation);
+    assert_eq!(decisions[0].verdict, ApprovalVerdict::Denied);
+    assert!(h.journal.outbound("mail").is_empty());
+}

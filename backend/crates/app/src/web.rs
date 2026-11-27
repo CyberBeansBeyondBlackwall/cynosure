@@ -76,6 +76,7 @@ pub fn router(user: MockUser, assets: PathBuf) -> Router {
         .route("/chat/messages/{message}/read", post(chat::read))
         .route("/chat/decisions", post(chat::decide))
         .route("/chat/decisions/undo", post(chat::undo))
+        .route("/chat/decisions/revise", post(chat::revise))
         .route(
             "/chat/automation",
             get(chat::automation_rule).post(chat::set_automation),

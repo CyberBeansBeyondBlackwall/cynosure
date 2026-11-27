@@ -195,6 +195,7 @@ pub(crate) async fn publish_command(host: &UserHost, command: &ReceivedCommand) 
                     rule: effect.rule.label,
                 });
             }
+            // Reconcile before the store snapshots and moves published pending pages.
             let pages = super::bridge::update_existing(host).await?;
             let body = ChatBody::Morning {
                 date: digest.date,

@@ -13,6 +13,14 @@ CREATE VIEW IF NOT EXISTS chat_current AS
     SELECT e.* FROM chat_event e WHERE e.seq=(SELECT MAX(seq) FROM chat_event WHERE id=e.id);
 CREATE TABLE IF NOT EXISTS chat_publication (source TEXT PRIMARY KEY, message TEXT NOT NULL UNIQUE);
 CREATE TABLE IF NOT EXISTS chat_binding (page TEXT PRIMARY KEY, message TEXT NOT NULL, source TEXT NOT NULL UNIQUE, reversal INTEGER);
+-- Each move leaves a page-specific address, effective at the new morning's creation.
+CREATE TABLE IF NOT EXISTS chat_page_move (
+    message TEXT NOT NULL,
+    page TEXT NOT NULL,
+    destination TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    PRIMARY KEY(message, page)
+);
 CREATE TABLE IF NOT EXISTS chat_seen_authority (source TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS chat_reply_cursor (singleton INTEGER PRIMARY KEY CHECK (singleton=1), position INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS chat_reply_comment (singleton INTEGER PRIMARY KEY CHECK (singleton=1), message TEXT NOT NULL);

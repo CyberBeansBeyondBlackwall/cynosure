@@ -151,14 +151,32 @@ pub enum Start {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Status {
-    Ready { node: NodeId },
-    AwaitingEvent { plugin: String, event: String },
-    AwaitingTimer { deadline_ms: i64 },
-    AwaitingReply { request: ApprovalRequest },
+    Ready {
+        node: NodeId,
+    },
+    AwaitingEvent {
+        plugin: String,
+        event: String,
+    },
+    AwaitingTimer {
+        deadline_ms: i64,
+    },
+    AwaitingReply {
+        request: ApprovalRequest,
+    },
     AwaitingApproval(ApprovalRequest),
-    Completed { outputs: Bindings },
+    ApprovalGrace {
+        request: ApprovalRequest,
+        due_ms: i64,
+        approved: bool,
+    },
+    Completed {
+        outputs: Bindings,
+    },
     Denied,
-    Failed { message: String },
+    Failed {
+        message: String,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -348,7 +366,26 @@ impl Executor {
                     .await?;
                 true
             }
-            Wait::Approval(_) | Wait::SlotApproval { .. } => false,
+            Wait::ApprovalGrace {
+                request,
+                names,
+                due_ms,
+                approved,
+            } if now_ms >= *due_ms => {
+                let verdict = if *approved {
+                    ApprovalVerdict::Approved
+                } else {
+                    ApprovalVerdict::Denied
+                };
+                if *approved {
+                    self.host
+                        .validate_release(&state.plan, node, inputs, request, names)?;
+                }
+                let request = request.clone();
+                outbox = settle_approval(&mut state, request, verdict);
+                true
+            }
+            Wait::Approval(_) | Wait::SlotApproval { .. } | Wait::ApprovalGrace { .. } => false,
             Wait::Timer { deadline_ms } if now_ms >= *deadline_ms => {
                 state.complete(ControlRoute::Next, Bindings::new())?;
                 true
@@ -521,37 +558,19 @@ impl Executor {
             } => {
                 let reg = state.plan.registration(key)?;
                 let slots = self.host.required_slots(&state.plan, node, &inputs)?;
-                let mut request = ApprovalRequest {
+                let needs_approval = reg.approval.requires_approval(*add_approval);
+                let request = ApprovalRequest {
                     invocation: state.invocation(run),
                     node: key.clone(),
-                    inputs,
+                    inputs: self
+                        .host
+                        .freeze_command(reg, inputs, &slots, needs_approval)?,
                 };
-                let needs_approval = reg.approval.requires_approval(*add_approval);
-                if !slots.is_empty() {
-                    request.inputs = self
-                        .host
-                        .semantics
-                        .freeze_slot_command(reg, &request.inputs, &slots)
-                        .map_err(Error::Validation)?;
-                } else if needs_approval {
-                    request.inputs = self
-                        .host
-                        .semantics
-                        .freeze_for_approval(reg, &request.inputs)
-                        .map_err(Error::Validation)?;
-                }
-                if needs_approval || !slots.is_empty() {
-                    self.host.validate_bindings(&reg.inputs, &request.inputs)?;
-                }
                 if needs_approval {
-                    state.set_wait(if slots.is_empty() {
-                        Wait::Approval(request)
-                    } else {
-                        Wait::SlotApproval {
-                            request,
-                            names: slots.into_iter().map(|s| s.name).collect(),
-                        }
-                    });
+                    state.set_wait(Wait::approval(
+                        request,
+                        slots.into_iter().map(|s| s.name).collect(),
+                    ));
                 } else {
                     outbox.push(command(&request));
                     state.set_wait(Wait::Reply(request));
@@ -563,6 +582,106 @@ impl Executor {
 }
 
 impl ApprovalIngress {
+    /// Record a reversible decision on the exact pending snapshot. Only polling
+    /// at or after the deadline can settle it; a rejection never releases a command.
+    /// Use the same trusted UTC millisecond clock as polling.
+    pub async fn grace(
+        &self,
+        presented: &ApprovalRequest,
+        now_ms: i64,
+        due_ms: i64,
+        approved: bool,
+    ) -> Result<ApprovalOutcome> {
+        let run = &presented.invocation.run;
+        let Some((rev, mut state)) = self.host.load(run).await? else {
+            return Ok(ApprovalOutcome::Ignored);
+        };
+        let Phase::Active { wait, .. } = &state.phase else {
+            return Ok(ApprovalOutcome::Ignored);
+        };
+        let Some((request, names)) = wait
+            .pending_approval()
+            .filter(|(request, _)| *request == presented)
+        else {
+            return Ok(ApprovalOutcome::Ignored);
+        };
+        if due_ms <= now_ms {
+            return Err(invalid("approval grace deadline must be in the future"));
+        }
+        state.set_wait(Wait::ApprovalGrace {
+            request: request.clone(),
+            names: names.to_vec(),
+            due_ms,
+            approved,
+        });
+        self.host
+            .commit(run.clone(), Some(rev), &state, vec![], vec![])
+            .await?;
+        Ok(ApprovalOutcome::Applied)
+    }
+
+    /// Reopen the exact unexpired grace wait, or replace a pending/unexpired
+    /// request with trusted proposed bindings. Both require a fresh decision.
+    /// As with decide, authorize using the previously presented snapshot.
+    pub async fn revise(
+        &self,
+        presented: &ApprovalRequest,
+        now_ms: i64,
+        text: Option<Bindings>,
+    ) -> Result<ApprovalOutcome> {
+        let run = &presented.invocation.run;
+        let Some((rev, mut state)) = self.host.load(run).await? else {
+            return Ok(ApprovalOutcome::Ignored);
+        };
+        let Phase::Active { node, inputs, wait } = &mut state.phase else {
+            return Ok(ApprovalOutcome::Ignored);
+        };
+        let matched = match wait {
+            Wait::ApprovalGrace {
+                request,
+                names,
+                due_ms,
+                ..
+            } if now_ms < *due_ms => Some((&*request, names.as_slice())),
+            _ if text.is_some() => wait.pending_approval(),
+            _ => None,
+        };
+        let Some((request, names)) = matched.filter(|(request, _)| *request == presented) else {
+            return Ok(ApprovalOutcome::Ignored);
+        };
+        let mut request = request.clone();
+        let names = if let Some(mut proposed) = text {
+            let reg = state.plan.registration(&request.node)?;
+            self.host.validate_bindings(&reg.inputs, &proposed)?;
+            // An unchanged displayed binding may be an immutable reference,
+            // not the original entity used to look up required slots.
+            for requirement in &reg.slot_requirements {
+                let port = &requirement.input;
+                if request.inputs.get(port) == proposed.get(port) {
+                    proposed.insert(port.clone(), inputs[port].clone());
+                }
+            }
+            let slots =
+                self.host
+                    .required_slots(&state.plan, &state.plan.flow.nodes[node], &proposed)?;
+            request.inputs = self
+                .host
+                .freeze_command(reg, proposed.clone(), &slots, true)?;
+            *inputs = proposed;
+            slots.into_iter().map(|slot| slot.name).collect()
+        } else {
+            names.to_vec()
+        };
+        // Even an unchanged reopen must invalidate delayed decisions on the old request.
+        state.next_activation()?;
+        request.invocation = state.invocation(run);
+        state.set_wait(Wait::approval(request, names));
+        self.host
+            .commit(run.clone(), Some(rev), &state, vec![], vec![])
+            .await?;
+        Ok(ApprovalOutcome::Applied)
+    }
+
     /// Call only after authorizing the responder for the exact previously
     /// presented request. Pass that trusted snapshot, not client-supplied inputs.
     /// A conflict or journal error is not a durable acknowledgment; reload/retry.
@@ -578,48 +697,43 @@ impl ApprovalIngress {
         let Phase::Active { node, inputs, wait } = &state.phase else {
             return Ok(ApprovalOutcome::Ignored);
         };
-        let (request, expected_names) = match wait {
-            Wait::Approval(request) => (request, &[][..]),
-            Wait::SlotApproval { request, names } => (request, names.as_slice()),
-            _ => return Ok(ApprovalOutcome::Ignored),
-        };
-        if request != presented {
+        let Some((request, names)) = wait
+            .pending_approval()
+            .filter(|(request, _)| *request == presented)
+        else {
             return Ok(ApprovalOutcome::Ignored);
-        }
-        let outbox = match verdict {
-            ApprovalVerdict::Denied => {
-                state.phase = Phase::Denied;
-                vec![]
-            }
-            ApprovalVerdict::Approved => {
-                let reg = state.plan.registration(&request.node)?;
-                self.host.validate_bindings(&reg.inputs, &request.inputs)?;
-                let slots =
-                    self.host
-                        .required_slots(&state.plan, &state.plan.flow.nodes[node], inputs)?;
-                if !slots
-                    .iter()
-                    .map(|slot| &slot.name)
-                    .eq(expected_names.iter())
-                {
-                    return Err(Error::Slot(SlotLookupError::Invalid(
-                        "required slot selection changed since approval was requested".into(),
-                    )));
-                }
-                // Revalidation is a gate only: dispatch the original frozen bindings.
-                let outbox = vec![command(request)];
-                state.set_wait(Wait::Reply(request.clone()));
-                outbox
-            }
         };
-        state.decisions.push(ApprovalDecision {
-            invocation: presented.invocation.clone(),
-            verdict,
-        });
+        if verdict == ApprovalVerdict::Approved {
+            self.host
+                .validate_release(&state.plan, node, inputs, request, names)?;
+        }
+        let outbox = settle_approval(&mut state, presented.clone(), verdict);
         self.host
             .commit(run.clone(), Some(rev), &state, outbox, vec![])
             .await?;
         Ok(ApprovalOutcome::Applied)
+    }
+}
+
+fn settle_approval(
+    state: &mut State,
+    request: ApprovalRequest,
+    verdict: ApprovalVerdict,
+) -> Vec<OutboundCommand> {
+    state.decisions.push(ApprovalDecision {
+        invocation: request.invocation.clone(),
+        verdict,
+    });
+    match verdict {
+        ApprovalVerdict::Denied => {
+            state.phase = Phase::Denied;
+            vec![]
+        }
+        ApprovalVerdict::Approved => {
+            let outbox = vec![command(&request)];
+            state.set_wait(Wait::Reply(request));
+            outbox
+        }
     }
 }
 
@@ -632,6 +746,45 @@ fn command(request: &ApprovalRequest) -> OutboundCommand {
 }
 
 impl Host {
+    fn freeze_command(
+        &self,
+        reg: &NodeRegistration,
+        inputs: Bindings,
+        slots: &[CheckedSlot],
+        needs_approval: bool,
+    ) -> Result<Bindings> {
+        let frozen = if !slots.is_empty() {
+            self.semantics.freeze_slot_command(reg, &inputs, slots)
+        } else if needs_approval {
+            self.semantics.freeze_for_approval(reg, &inputs)
+        } else {
+            return Ok(inputs);
+        }
+        .map_err(Error::Validation)?;
+        self.validate_bindings(&reg.inputs, &frozen)?;
+        Ok(frozen)
+    }
+
+    fn validate_release(
+        &self,
+        plan: &Plan,
+        node: &NodeId,
+        inputs: &Bindings,
+        request: &ApprovalRequest,
+        names: &[SlotName],
+    ) -> Result<()> {
+        let reg = plan.registration(&request.node)?;
+        self.validate_bindings(&reg.inputs, &request.inputs)?;
+        let slots = self.required_slots(plan, &plan.flow.nodes[node], inputs)?;
+        if !slots.iter().map(|slot| &slot.name).eq(names.iter()) {
+            return Err(Error::Slot(SlotLookupError::Invalid(
+                "required slot selection changed since approval was requested".into(),
+            )));
+        }
+        // Revalidation is a gate only; dispatch still uses the frozen request.
+        Ok(())
+    }
+
     fn validate_bindings(&self, ports: &Ports, inputs: &Bindings) -> Result<()> {
         if ports.len() != inputs.len() {
             return Err(invalid("bindings do not match declared ports"));

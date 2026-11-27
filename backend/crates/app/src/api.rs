@@ -233,6 +233,7 @@ pub fn typescript() -> String {
         ChatSend,
         ChatPageRevision,
         ChatDecision,
+        ChatDecisionRevision,
         ChatAnswer
     );
     use crate::authored_workflows::*;

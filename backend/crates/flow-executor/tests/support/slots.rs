@@ -442,4 +442,24 @@ fn approval_does_not_follow_an_unnamed_requirement_to_a_different_slot() {
     ));
     assert!(h.journal.outbound("mail").is_empty());
     assert_eq!(pending(run(exec.status(&id)).unwrap()), request);
+
+    assert_eq!(
+        run(ingress.grace(&request, 0, 10, true)).unwrap(),
+        ApprovalOutcome::Applied
+    );
+    assert!(matches!(
+        run(exec.poll(&id, 10)),
+        Err(Error::Slot(SlotLookupError::Invalid(_)))
+    ));
+    assert!(h.journal.outbound("mail").is_empty());
+    assert!(run(exec.approval_decisions(&id)).unwrap().is_empty());
+    h.domain.slots.lock().unwrap().remove("personal");
+    set(&h, "corporate", text("different@example.invalid"));
+    assert_eq!(
+        run(exec.poll(&id, 11)).unwrap().status,
+        Status::AwaitingReply {
+            request: request.clone()
+        }
+    );
+    assert_eq!(h.journal.last().outbox[0].inputs, request.inputs);
 }

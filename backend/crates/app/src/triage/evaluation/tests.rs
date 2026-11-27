@@ -226,7 +226,16 @@ async fn inbox_approval_survives_restart_and_only_exact_action_is_recorded() {
     let (dir, path) = fixture(INBOX);
     let db = dir.path().join("manual.sqlite");
     demo_import::import(&path, &db).await.unwrap();
-    let storage = UserStorage::new(db, Arc::new(DemoClock::Fixed(0))).unwrap();
+    use std::sync::atomic::{AtomicI64, Ordering};
+    #[derive(Default)]
+    struct ManualClock(AtomicI64);
+    impl cynosure_contract::clock::Clock for ManualClock {
+        fn now_ms(&self) -> i64 {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+    let clock = Arc::new(ManualClock::default());
+    let storage = UserStorage::new(db, clock.clone()).unwrap();
     let open = || UserHost::open_triage(&storage, |r| Ok(Arc::new(Scripted(r)))).unwrap();
     let host = open();
     let (reply_run, _) = host.next_mail().await.unwrap().unwrap();
@@ -321,7 +330,8 @@ async fn inbox_approval_survives_restart_and_only_exact_action_is_recorded() {
     let _ = worker.await;
     drop(host);
 
-    // Resume with the durable command not yet dispatched, then force a second
+    clock.0.store(300_000, Ordering::SeqCst);
+    // Resume with the durable approval hold, then force a second
     // dispatcher pass and confirm the command and effect are both singular.
     let host = open();
     assert_eq!(drive_one(&host, &reply_run).await.unwrap(), End::Completed);
@@ -330,6 +340,7 @@ async fn inbox_approval_survives_restart_and_only_exact_action_is_recorded() {
     assert_eq!(audit[&reply_run].dispatches, 1);
     assert_eq!(audit[&reply_run].effects, 1);
     assert_eq!(audit[&forward_run].dispatches, 0);
+    host.poll_run(&forward_run).await.unwrap();
     assert_eq!(host.status(&forward_run).await.unwrap(), Status::Denied);
     let stream = StreamKey {
         plugin: STUB.into(),

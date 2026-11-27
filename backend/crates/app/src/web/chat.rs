@@ -12,7 +12,8 @@ use axum::{
         sse::{Event, KeepAlive},
     },
 };
-use cynosure_contract::chat::*;
+use cynosure_contract::{chat::*, types::Value};
+use cynosure_flow_executor::{Error as FlowError, Status};
 use serde::Deserialize;
 
 use super::{SelectedUser, WebError, WebResult, blocking, event_after, inbox, page_limit};
@@ -141,13 +142,28 @@ pub(super) async fn decide(
     SelectedUser(user): SelectedUser,
     body: Result<Json<ChatDecision>, JsonRejection>,
 ) -> WebResult<StatusCode> {
-    let Json(request) = body?;
+    let Json(mut request) = body?;
     // The HTTP client may disconnect while the underlying authority commits.
     // Keep reconciliation and revision checks serialized in the host task.
     tokio::spawn(async move {
         let host = user.host.clone();
         let _guard = host.chat_sync.lock().await;
         chat::reconcile(&host).await.map_err(WebError::internal)?;
+        let target = request.target;
+        if host
+            .chat
+            .is_workflow_page(target.page)
+            .map_err(WebError::internal)?
+            && let Some(message) = host
+                .chat
+                .get(ChatLink {
+                    message: target.message,
+                    page: Some(target.page),
+                })
+                .map_err(WebError::internal)?
+        {
+            request.target.message = message.id;
+        }
         if host
             .decide_workflow(&user.id, request)
             .await
@@ -155,19 +171,79 @@ pub(super) async fn decide(
         {
             return Ok(StatusCode::NO_CONTENT);
         }
-        let (link, page) = decision_page(&host, request.target)?;
+        let (link, page) = decision_page(&host, target)?;
         if page.state != DecisionState::Pending {
             return Err(WebError::stale());
         }
-        let a = host
-            .chat
-            .authorities()
-            .map_err(WebError::internal)?
-            .into_iter()
-            .find(|(target, _, _)| *target == link)
-            .ok_or_else(WebError::missing)?
-            .1;
+        let a = authority(&host, link)?;
         inbox::apply(user, a.decision(request.answer)).await?;
+        chat::reconcile(&host).await.map_err(WebError::internal)?;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
+    .map_err(WebError::internal)?
+}
+
+fn authority(host: &crate::UserHost, link: ChatLink) -> WebResult<chat::Authority> {
+    host.chat
+        .authorities()
+        .map_err(WebError::internal)?
+        .into_iter()
+        .find(|(target, _, _)| *target == link)
+        .map(|(_, authority, _)| authority)
+        .ok_or_else(WebError::missing)
+}
+
+pub(super) async fn revise(
+    SelectedUser(user): SelectedUser,
+    body: Result<Json<ChatDecisionRevision>, JsonRejection>,
+) -> WebResult<StatusCode> {
+    let Json(request) = body?;
+    let (target, text) = match request {
+        ChatDecisionRevision::Reopen { target } => (target, None),
+        ChatDecisionRevision::Edit { target, text } => {
+            if text.trim().is_empty() || text.len() > 16 * 1024 {
+                return Err(WebError::bad_request());
+            }
+            (target, Some(text))
+        }
+    };
+    tokio::spawn(async move {
+        let host = user.host;
+        let _guard = host.chat_sync.lock().await;
+        chat::reconcile(&host).await.map_err(WebError::internal)?;
+        let (link, page) = decision_page(&host, target)?;
+        let chat::Authority::Approval(invocation) = authority(&host, link)? else {
+            return Err(WebError::stale());
+        };
+        let request = match host.executor.status(&invocation.run).await {
+            Ok(Status::AwaitingApproval(request))
+                if text.is_some() && page.state == DecisionState::Pending =>
+            {
+                request
+            }
+            Ok(Status::ApprovalGrace { request, .. }) if page.change_until.is_some() => request,
+            Ok(_) | Err(FlowError::MissingRun | FlowError::CatalogChanged) => {
+                return Err(WebError::stale());
+            }
+            Err(err) => return Err(WebError::internal(err)),
+        };
+        if request.invocation != invocation {
+            return Err(WebError::stale());
+        }
+        let edit = text
+            .map(|text| {
+                let port = chat::approval_text_port(&request).ok_or_else(WebError::stale)?;
+                let mut bindings = request.inputs.clone();
+                bindings.insert(port.into(), Value::Text(text));
+                Ok::<_, WebError>(bindings)
+            })
+            .transpose()?;
+        let now = host.clock.now_ms();
+        let result = tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(host.approvals.revise(&request, now, edit))
+        });
+        inbox::approval_result(result)?;
         chat::reconcile(&host).await.map_err(WebError::internal)?;
         Ok(StatusCode::NO_CONTENT)
     })
@@ -240,7 +316,13 @@ fn decision_page(
     if page.revision != target.revision {
         return Err(WebError::stale());
     }
-    Ok((link, page.clone()))
+    Ok((
+        ChatLink {
+            message: msg.id,
+            ..link
+        },
+        page.clone(),
+    ))
 }
 
 pub(super) async fn automation_rule(

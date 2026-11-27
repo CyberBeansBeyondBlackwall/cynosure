@@ -42,7 +42,22 @@ that snapshot and pass it to `ApprovalIngress::decide` with the verdict; do
 not reconstruct the presented request from the reply payload or from current
 entity data. `Applied` means the decision is durable. `Ignored` means the
 exact request is no longer pending (or never was). On a conflict or a storage
-error, reload before retrying. Denial terminates the run without dispatch.
+error, reload before retrying. Immediate denial terminates the run without dispatch.
+
+For a reversible decision, call `ApprovalIngress::grace` instead of `decide`.
+It records `Status::ApprovalGrace` without publishing a command. `approved:
+false` represents a rejection that can still be reopened before `due_ms`.
+Use the same trusted clock for ingress and `poll`, and arrange to poll at or
+after `due_ms`, including after restart. Expiry atomically records the final
+verdict and either publishes the frozen command or terminates the run as
+`Denied`. `decide` cannot settle a grace wait early.
+
+`ApprovalIngress::revise` takes the exact presented snapshot. Use `None` to
+reopen a grace wait before its deadline or `Some(bindings)` to validate and
+freeze a complete trusted proposal for an awaiting or unexpired grace wait.
+Both produce a fresh invocation and require a new decision, even if reopened
+unchanged. Neither publishes a command. A stale request or an expired grace
+wait cannot be reopened or edited.
 
 At presentation, `Semantics::freeze_for_approval` must provide typed inputs
 that pin the entire effect, including actual recipients and any defaulted or

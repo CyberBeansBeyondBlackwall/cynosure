@@ -115,6 +115,19 @@ impl EventStream {
     }
 }
 
+#[derive(Default)]
+struct ManualClock(std::sync::atomic::AtomicI64);
+impl cynosure_contract::clock::Clock for ManualClock {
+    fn now_ms(&self) -> i64 {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+impl ManualClock {
+    fn set(&self, at: i64) {
+        self.0.store(at, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 fn storage(dir: &TempDir, db: &str) -> UserStorage {
     UserStorage::new(
         dir.path().join(db),
@@ -129,7 +142,8 @@ fn open(storage: &UserStorage) -> Arc<UserHost> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pending_approval_survives_restart_then_http_resumes_run() {
     let dir = scratch();
-    let storage = storage(&dir, "alice.sqlite");
+    let clock = Arc::new(ManualClock::default());
+    let storage = UserStorage::new(dir.path().join("alice.sqlite"), clock.clone()).unwrap();
     let assets = dir.path().join("assets");
     std::fs::create_dir(&assets).unwrap();
     std::fs::write(assets.join("index.html"), "<p>synthetic frontend</p>").unwrap();
@@ -216,6 +230,11 @@ async fn pending_approval_survives_restart_then_http_resumes_run() {
         server.post("/api/decisions", &decision).await.status(),
         StatusCode::NO_CONTENT
     );
+    assert!(matches!(
+        host.status(&run).await.unwrap(),
+        Status::ApprovalGrace { .. }
+    ));
+    clock.set(300_000);
     let note = stream
         .until::<api::Notification>("notification", |_| true)
         .await;
@@ -709,7 +728,8 @@ async fn chat_draft_yes_does_not_release_separate_exact_approval() {
         types::Type,
     };
     let dir = scratch();
-    let storage = storage(&dir, "chat.sqlite");
+    let clock = Arc::new(ManualClock::default());
+    let storage = UserStorage::new(dir.path().join("chat.sqlite"), clock.clone()).unwrap();
     let mut producer = None;
     let assembler = NodeKey {
         plugin: "fixture".into(),
@@ -936,10 +956,66 @@ async fn chat_draft_yes_does_not_release_separate_exact_approval() {
             .status(),
         StatusCode::NO_CONTENT
     );
+    let held: ChatChange = stream
+        .until("chat", |c: &ChatChange| {
+            c.message.id == gate.message.id && c.message.body.pages()[0].change_until.is_some()
+        })
+        .await;
+    assert_eq!(held.message.body.pages()[0].change_until, Some(300_000));
+    assert!(!held.message.body.pages()[0].undoable);
+    let target =
+        |revision| json!({"message":gate.message.id,"page":approval.id,"revision":revision});
+    let rev = held.message.body.pages()[0].revision;
+    assert_eq!(
+        server
+            .post(
+                "/api/chat/decisions/revise",
+                &json!({"action":"edit","target":target(rev),"text":"Edited exact action"})
+            )
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    let edited: ChatChange = stream
+        .until("chat", |c: &ChatChange| {
+            c.message.id == gate.message.id && c.message.body.pages()[0].revision > rev
+        })
+        .await;
+    let edited = &edited.message.body.pages()[0];
+    assert_eq!(edited.id, approval.id);
+    assert_eq!(edited.state, DecisionState::Pending);
+    assert_eq!(
+        edited.card.draft.as_ref().unwrap().text,
+        "Edited exact action"
+    );
+    clock.set(300_000);
+    assert!(matches!(
+        host.status(&run).await.unwrap(),
+        Status::AwaitingApproval(_)
+    ));
+    assert!(
+        !host
+            .chat
+            .changes(0, 100)
+            .unwrap()
+            .iter()
+            .any(|change| change.notification.is_some())
+    );
+    assert_eq!(
+        server
+            .post(
+                "/api/chat/decisions",
+                &json!({"target":target(edited.revision),"answer":"yes"})
+            )
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    clock.set(600_000);
     let note: ChatChange = stream
         .until("chat", |c: &ChatChange| c.notification.is_some())
         .await;
-    assert_eq!(note.notification.unwrap().text, "Frozen external effect");
+    assert_eq!(note.notification.unwrap().text, "Edited exact action");
     let gate_link = json!({"message":gate.message.id,"page":approval.id});
     let offer = server.post("/api/chat/automation/offer", &gate_link).await;
     assert_eq!(

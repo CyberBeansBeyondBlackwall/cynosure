@@ -96,6 +96,8 @@ impl ChatStore {
                         previous_drafts: vec![],
                         state: DecisionState::Pending,
                         undoable: false,
+        change_until: None,
+        editable: None,
                     }],
                 },
                 reply_to,
@@ -144,13 +146,28 @@ impl ChatStore {
         before: i64,
     ) -> Result<Option<AuthoredTurn>> {
         let db = self.0.lock().expect("chat database lock");
-        let row = db.query_row(
-            "SELECT t.source,p.name,p.commit_id,p.document FROM chat_authored_turn t
-            JOIN authored_proposal p ON p.page=t.page JOIN chat_event e ON e.id=p.message AND e.seq=e.position
-            WHERE p.actor=?1 AND e.seq<?4 AND ((?3 IS NULL AND t.source=?2) OR (p.message=?2 AND (?3 IS NULL OR p.page=?3)))",
-            params![actor,link.message.0.to_string(),link.page.map(|p| p.0.to_string()),before],
-            |r| Ok((r.get::<_, String>(0)?, snapshot(r, 1)?)),
-        ).optional()?;
+        let row = if let Some(page) = link.page {
+            if super::snapshot_at(&db, link, before)?.is_none() {
+                return Ok(None);
+            }
+            db.query_row(
+                "SELECT t.source,p.name,p.commit_id,p.document FROM chat_authored_turn t
+                 JOIN authored_proposal p ON p.page=t.page WHERE p.actor=?1 AND p.page=?2",
+                params![actor, page.0.to_string()],
+                |r| Ok((r.get::<_, String>(0)?, snapshot(r, 1)?)),
+            )
+            .optional()?
+        } else {
+            db.query_row(
+                "SELECT t.source,p.name,p.commit_id,p.document FROM chat_authored_turn t
+                 JOIN authored_proposal p ON p.page=t.page JOIN chat_event e ON (e.id=t.source OR e.id=?2)
+                 WHERE p.actor=?1 AND e.seq<?3 AND e.seq=e.position AND ((t.source=?2 AND e.id=t.source) OR
+                   (e.id=?2 AND json_extract(e.message,'$.body.kind')='decisions' AND
+                    json_extract(e.message,'$.body.pages[0].id')=p.page))",
+                params![actor, link.message.0.to_string(), before],
+                |r| Ok((r.get::<_, String>(0)?, snapshot(r, 1)?)),
+            ).optional()?
+        };
         row.map(|(source, snapshot)| {
             Ok(AuthoredTurn {
                 source: MessageId(Uuid::parse_str(&source)?),

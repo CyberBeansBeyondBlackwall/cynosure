@@ -85,6 +85,13 @@ pub struct DecisionPage {
     pub previous_drafts: Vec<ChatDraft>,
     pub state: DecisionState,
     pub undoable: bool,
+    /// Unix milliseconds; only present while an exact decision can be changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "number", optional)]
+    pub change_until: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub editable: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -220,4 +227,16 @@ pub struct ChatDecision {
 pub enum ChatAnswer {
     Yes,
     No,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, TS)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ChatDecisionRevision {
+    Reopen {
+        target: ChatPageRevision,
+    },
+    Edit {
+        target: ChatPageRevision,
+        text: String,
+    },
 }

@@ -13,7 +13,7 @@ use axum::{
     },
 };
 use cynosure_contract::{
-    approval::{ApprovalRequest, ApprovalVerdict},
+    approval::ApprovalRequest,
     channel::RunId,
     types::{EntityId, Value},
 };
@@ -240,18 +240,19 @@ pub(crate) async fn apply(user: MockUser, decision: api::Decision) -> WebResult<
                 }
                 Err(err) => return Err(WebError::internal(err)),
             };
-            let verdict = match verdict {
-                api::Verdict::Approved => ApprovalVerdict::Approved,
-                api::Verdict::Denied => ApprovalVerdict::Denied,
-            };
-            match user.host.approvals.decide(&request, verdict).await {
-                Ok(ApprovalOutcome::Applied) => (),
-                Ok(ApprovalOutcome::Ignored)
-                | Err(FlowError::Conflict | FlowError::Validation(_)) => {
-                    return Err(WebError::stale());
-                }
-                Err(err) => return Err(WebError::internal(err)),
-            }
+            let now = user.host.clock.now_ms();
+            let due = decision_due(now, response_deadline(&request));
+            approval_result(
+                user.host
+                    .approvals
+                    .grace(
+                        &request,
+                        now,
+                        due,
+                        matches!(verdict, api::Verdict::Approved),
+                    )
+                    .await,
+            )?;
         }
         api::Decision::Ask { token, decision } => {
             let sequence = token
@@ -371,5 +372,44 @@ pub(super) fn curation_error(err: MemoryError) -> WebError {
     match err {
         MemoryError::Invalid(_) => WebError::stale(),
         err => WebError::internal(err),
+    }
+}
+
+fn response_deadline(request: &ApprovalRequest) -> Option<i64> {
+    // A capability that supplies a typed respond_by input defines the
+    // deadline. Do not infer it from the body, subject, or task due date.
+    match request.inputs.get("respond_by") {
+        Some(Value::Time(at)) => chrono::DateTime::parse_from_rfc3339(at)
+            .ok()
+            .map(|at| at.timestamp_millis()),
+        _ => None,
+    }
+}
+
+fn decision_due(now: i64, response_deadline: Option<i64>) -> i64 {
+    let demo_delay = now.saturating_add(5 * 60 * 1000);
+    response_deadline.map_or(demo_delay, |deadline| demo_delay.min(deadline))
+}
+
+pub(super) fn approval_result(result: Result<ApprovalOutcome, FlowError>) -> WebResult<()> {
+    match result {
+        Ok(ApprovalOutcome::Applied) => Ok(()),
+        Ok(ApprovalOutcome::Ignored) | Err(FlowError::Conflict | FlowError::Validation(_)) => {
+            Err(WebError::stale())
+        }
+        Err(err) => Err(WebError::internal(err)),
+    }
+}
+
+#[cfg(test)]
+mod grace_tests {
+    use super::decision_due;
+
+    #[test]
+    fn clamps_to_response_deadline() {
+        assert_eq!(decision_due(10, None), 300_010);
+        assert_eq!(decision_due(10, Some(59)), 59);
+        assert_eq!(decision_due(10, Some(9)), 9);
+        assert_eq!(decision_due(10, Some(400_000)), 300_010);
     }
 }

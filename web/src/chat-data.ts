@@ -5,6 +5,7 @@ import type {
   ChatBody,
   ChatChange,
   ChatDecision,
+  ChatDecisionRevision,
   ChatHistory,
   ChatLink,
   ChatMessage,
@@ -40,6 +41,8 @@ export const chatApi = {
   send: (input: ChatSend) => request<ChatMessage>("/api/chat", input),
   decide: (input: ChatDecision) =>
     request<unknown>("/api/chat/decisions", input),
+  revise: (input: ChatDecisionRevision) =>
+    request<unknown>("/api/chat/decisions/revise", input),
   undo: (input: ChatPageRevision) =>
     request<unknown>("/api/chat/decisions/undo", input),
   profile: (id: string) => get<EntityProfile>("entity-profile", { id }),
