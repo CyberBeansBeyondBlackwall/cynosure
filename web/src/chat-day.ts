@@ -112,7 +112,7 @@ export function dayView(body: Morning, open: (details: DayDetails) => void) {
                   attrs: {
                     "data-kind": entry.kind,
                     "data-tone":
-                      entry.kind === "meeting" ? meeting++ % 4 : false,
+                      entry.kind === "meeting" ? meeting++ % 3 : false,
                   },
                   style: {
                     top: `${px(start - origin)}px`,

@@ -19,7 +19,7 @@ export const rich = (parts: TextPart[], open: OpenProfile) =>
     p.kind === "text"
       ? p.text
       : h(
-          "button.chat-inline",
+          "button.chat-inline.person-link",
           {
             attrs: { type: "button" },
             on: { click: () => open(p.id, p.label) },
@@ -281,10 +281,15 @@ function swipe(view: HTMLElement, go: (delta: number) => void) {
   );
 }
 
-export const sectionTitle = (text: string, attention?: "pending" | "review") =>
+type SectionRole = "decision" | "task" | "assistant" | "day";
+export const sectionTitle = (
+  text: string,
+  role?: SectionRole,
+  attention = false,
+) =>
   h(
     "h2.chat-section-title",
-    { attrs: { "data-attention": attention ?? "" } },
+    { attrs: { "data-section": role ?? false, "data-attention": attention } },
     text,
   );
 export function doneRow(

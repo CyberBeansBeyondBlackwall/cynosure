@@ -1,0 +1,89 @@
+/* Semantic colors are independent of component states. In particular, brand
+   chrome is not a rejection, and calendar groups are not section roles. */
+:root {
+  color-scheme: dark;
+  --paper: #131313;
+  --surface: #171717;
+  --raised: #1b1b1b;
+  --sunk: #272727;
+  --sunk-hover: #353535;
+  --ink: #f2f2f1;
+  --muted: #b2b2ae;
+  --line: #303030;
+  --strong-line: #555551;
+  --brand: #ff8994;
+  --brand-fill: #b92b3b;
+  --on-brand: #fff;
+  --reject: #ff8994;
+  --reject-soft: #42262b;
+  --section-decision: #f0a070;
+  --section-task: #f0c75e;
+  --section-assistant: #8aa6ff;
+  --section-day: #7fd0de;
+  --external-link: #8aa6ff;
+  --approved: #7fcf9a;
+  --approved-soft: #17301f;
+  --quiet: var(--muted);
+  --calendar-violet: #c6a8ff;
+  --calendar-violet-fill: #2c2240;
+  --calendar-teal: #7fd0de;
+  --calendar-teal-fill: #18343a;
+  --calendar-gray: #9a9a95;
+  --calendar-gray-fill: #242424;
+  --scrim: rgb(0 0 0 / 60%);
+  --draft-accent: var(--strong-line);
+  --decision-yes: #b4b4af;
+  --decision-yes-hover: #f7f7f5;
+  --on-decision-yes: #1a1a19;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --paper: #f5f5f4;
+  --surface: #fff;
+  --raised: #f7f7f6;
+  --sunk: #efefee;
+  --sunk-hover: #e2e2df;
+  --ink: #1d1d1c;
+  --muted: #5d5d5a;
+  --line: #e3e3e0;
+  --strong-line: #c9c9c5;
+  --brand: #b42336;
+  --brand-fill: #b42336;
+  --reject: #b42336;
+  --reject-soft: #faeded;
+  --section-decision: #b8541c;
+  --section-task: #8a6a00;
+  --section-assistant: #2457c5;
+  --section-day: #1b6f80;
+  --external-link: #2457c5;
+  --approved: #2b7a4b;
+  --approved-soft: #e4f3e9;
+  --calendar-violet: #7340b8;
+  --calendar-violet-fill: #f1eafb;
+  --calendar-teal: #1b6f80;
+  --calendar-teal-fill: #e3f2f4;
+  --calendar-gray: #8a8a84;
+  --calendar-gray-fill: #f1f1ef;
+  --decision-yes: #252524;
+  --decision-yes-hover: #444442;
+  --on-decision-yes: #fff;
+}
+:root {
+  /* Component aliases: section/chip accents share the same section role. */
+  --focus: var(--brand);
+  --bubble-own: var(--brand-fill);
+  --send-fill: var(--brand-fill);
+  --on-chip: var(--surface);
+  --display: "Oswald", "Arial Narrow", sans-serif;
+  --radius: 3px;
+  --radius-card: 6px;
+  --radius-sheet: 8px;
+  --slant: polygon(9px 0, 100% 0, calc(100% - 9px) 100%, 0 100%);
+  --slant-mark: polygon(5px 0, 100% 0, calc(100% - 5px) 100%, 0 100%);
+  --app-width: 440px;
+  --gutter: 14px;
+}
+
+:root.display-fallback {
+  --display: "Arial Narrow", sans-serif;
+}

@@ -585,9 +585,8 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
       h("div.chat-section", [
         sectionTitle(
           "Решения",
-          pages(message.body).some((p) => p.state === "pending")
-            ? "pending"
-            : undefined,
+          "decision",
+          pages(message.body).some((p) => p.state === "pending"),
         ),
         pages(message.body).length
           ? deck()
@@ -602,10 +601,7 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
         content = h("div.chat-morning", [
           decisionSection(),
           h("div.chat-section", [
-            sectionTitle(
-              "Сделано без вас",
-              body.done.length && unread(message) ? "review" : undefined,
-            ),
+            sectionTitle("Сделано без вас", "assistant"),
             ...(body.done.length
               ? body.done.map((item, i) =>
                   doneRow(
@@ -624,7 +620,7 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
               : [h("p.chat-section-empty.muted", "Нет выполненных действий.")]),
           ]),
           h("div.chat-section", [
-            sectionTitle("День"),
+            sectionTitle("День", "day"),
             dayView(body, (details) => show({ kind: "calendar", details })),
           ]),
         ]);
@@ -778,9 +774,11 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
             ...(error ? [alert(error)] : []),
             ...(ready && count
               ? [
-                  h("div.chat-pending", [
-                    button(pendingLabel(count), jumpPending, !firstPending()),
-                  ]),
+                  h(
+                    "div.chat-pending",
+                    { attrs: { "data-section": "decision" } },
+                    [button(pendingLabel(count), jumpPending, !firstPending())],
+                  ),
                 ]
               : []),
             ...(reply

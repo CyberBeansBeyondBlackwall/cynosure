@@ -1,28 +1,7 @@
+@import "./fonts/oswald.css";
+@import "./tokens.css";
+
 :root {
-  color-scheme: dark;
-  --paper: #121312;
-  --surface: #1b1c1b;
-  --sunk: #272826;
-  --ink: #ececea;
-  --muted: #aaa9a2;
-  --line: #3b3c38;
-  --accent: #a1b6ff;
-  --primary: #365aca;
-  --on-primary: #fff;
-  --tint: #202b46;
-  --warm: #ffb488;
-  --warm-bg: #35241b;
-  --success: #8bd8a5;
-  --success-bg: #193022;
-  --error: #ffa4a4;
-  --error-bg: #382020;
-  --scrim: #0009;
-  --event-blue: #263657;
-  --event-green: #223d2d;
-  --event-tan: #412d20;
-  --event-purple: #352b49;
-  --app-width: 440px;
-  --gutter: 14px;
   font:
     16px / 1.52 system-ui,
     sans-serif;
@@ -53,7 +32,18 @@ main {
   padding-block: 0.65rem;
 }
 .brand {
-  font-weight: 750;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--ink);
+  font-size: 17px;
+  font-weight: 600;
+}
+.brand::before {
+  content: "";
+  width: 32px;
+  height: 32px;
+  background: center / contain no-repeat url("./icon.svg");
 }
 nav,
 .heading,
@@ -66,15 +56,16 @@ nav,
 }
 nav a {
   padding: 0.45rem 0.75rem;
-  border-radius: 0.35rem;
+  border-radius: var(--radius);
 }
 nav [aria-current] {
-  background: var(--tint);
+  background: var(--sunk);
   font-weight: 650;
   text-decoration: none;
 }
 a {
-  color: var(--accent);
+  color: inherit;
+  text-decoration-thickness: 1px;
   text-underline-offset: 0.18em;
 }
 main {
@@ -115,7 +106,7 @@ main section {
 .filters {
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 0.42rem;
+  border-radius: var(--radius);
   padding: 0.9rem 1rem;
   margin-block: 0.5rem 0.65rem;
 }
@@ -127,7 +118,7 @@ select {
   color: inherit;
   padding: 0.46rem 0.7rem;
   border: 1px solid var(--line);
-  border-radius: 0.35rem;
+  border-radius: var(--radius);
   background: var(--surface);
 }
 button,
@@ -135,19 +126,19 @@ summary {
   cursor: pointer;
 }
 button:hover:not(:disabled) {
-  border-color: var(--accent);
+  border-color: var(--ink);
 }
 button:disabled {
   opacity: 0.65;
   cursor: default;
 }
 .primary {
-  color: var(--on-primary);
-  background: var(--primary);
-  border-color: var(--primary);
+  color: var(--on-brand);
+  background: var(--brand-fill);
+  border-color: var(--brand-fill);
 }
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 .actions,
@@ -179,9 +170,9 @@ select {
 }
 .source-text,
 .feedback {
-  background: var(--tint);
+  background: var(--sunk);
   padding: 0.65rem 0.85rem;
-  border-radius: 0.25rem;
+  border-radius: var(--radius);
 }
 .source-text {
   white-space: pre-wrap;
@@ -190,7 +181,8 @@ select {
   overflow: auto;
 }
 .feedback.error {
-  color: var(--error);
+  color: var(--ink);
+  border-inline-start: 3px solid var(--strong-line);
 }
 .fields,
 .fields dl {
@@ -229,8 +221,8 @@ dd {
   margin-block: 0.4rem;
 }
 .tags li {
-  background: var(--tint);
-  border-radius: 0.35rem;
+  background: var(--sunk);
+  border-radius: var(--radius);
   padding: 0.25rem 0.55rem;
 }
 
@@ -268,7 +260,7 @@ dd {
 }
 .calendar-column {
   border: 1px solid var(--line);
-  border-radius: 0.45rem;
+  border-radius: var(--radius);
   padding: 0.55rem;
 }
 .calendar-column h5 {
@@ -294,11 +286,11 @@ dd {
   font-size: 0.88rem;
 }
 .calendar-change {
-  background: var(--tint);
-  border-radius: 0.25rem;
+  background: var(--sunk);
+  border-radius: var(--radius);
 }
 .calendar-change strong {
-  color: var(--accent);
+  color: var(--ink);
 }
 .calendar-time {
   font-variant-numeric: tabular-nums;
@@ -316,18 +308,22 @@ dd {
     "Segoe UI",
     sans-serif;
 }
-.chat-app header {
-  background: none;
-  border: 0;
-}
 .chat-app .top {
   max-width: var(--app-width);
   justify-content: space-between;
   gap: 6px;
   padding: 10px 16px 9px;
 }
-.chat-app .brand {
-  font-weight: 650;
+.top-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.theme-toggle {
+  font-weight: 500;
+  padding: 4px 7px;
+  color: var(--muted);
+  font-size: 12px;
 }
 .chat-app .top nav {
   gap: 4px;
@@ -365,11 +361,13 @@ dd {
 .chat-inline {
   display: inline;
   font: inherit;
-  text-decoration-color: var(--accent);
-  text-decoration-thickness: 2px;
+  text-decoration-thickness: 1px;
   max-width: 100%;
   overflow-wrap: anywhere;
   text-align: inherit;
+}
+.chat-inline.person-link {
+  text-decoration-style: dashed;
 }
 .chat-thread {
   flex: 1;
@@ -401,10 +399,12 @@ dd {
   max-width: 86%;
   padding: 8px 12px;
   background: var(--surface);
-  border-radius: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
 }
 .chat-service .chat-bubble {
   background: none;
+  border: 0;
   padding: 2px;
 }
 .chat-contact dl {
@@ -414,12 +414,14 @@ dd {
   margin-bottom: 4px;
 }
 .chat-user .chat-bubble {
-  background: var(--tint);
+  background: var(--bubble-own);
+  border-color: var(--bubble-own);
+  color: var(--on-brand);
 }
 .chat-widget {
   width: 100%;
   max-width: none;
-  border-radius: 18px;
+  border-radius: var(--radius-card);
   padding: 12px 14px;
 }
 .chat-date {
@@ -436,12 +438,11 @@ dd {
   font-size: 11px;
   margin: 3px 4px 0;
 }
-.chat-unread,
-.chat-dots > span {
+.chat-unread {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--accent);
+  background: var(--brand);
 }
 .chat-text,
 .chat-draft {
@@ -452,7 +453,7 @@ dd {
   bottom: -8px;
   left: -7px;
   padding: 0 3px;
-  border-radius: 999px;
+  border-radius: var(--radius);
   background: var(--surface);
   font-size: 13px;
 }
@@ -465,7 +466,8 @@ dd {
   gap: 10px;
   margin: 0 0 8px;
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 500;
+  color: var(--section-color, var(--ink));
 }
 .chat-section-title::after {
   content: "";
@@ -473,11 +475,25 @@ dd {
   height: 1px;
   flex: 1;
 }
-.chat-section-title[data-attention="pending"] {
-  color: var(--warm);
+[data-section="decision"] {
+  --section-color: var(--section-decision);
 }
-.chat-section-title[data-attention="review"] {
-  color: var(--accent);
+[data-section="task"] {
+  --section-color: var(--section-task);
+}
+[data-section="assistant"] {
+  --section-color: var(--section-assistant);
+}
+[data-section="day"] {
+  --section-color: var(--section-day);
+}
+.chat-section-title[data-attention]::before {
+  content: "";
+  flex: 0 0 12px;
+  height: 14px;
+  margin-inline-end: -2px;
+  background: currentColor;
+  clip-path: var(--slant-mark);
 }
 .chat-pager {
   display: grid;
@@ -506,20 +522,25 @@ dd {
   flex-wrap: wrap;
 }
 .chat-dots > span {
-  background: var(--line);
+  display: block;
+  width: 14px;
+  height: 4px;
+  border-radius: 0;
+  transform: skewX(-20deg);
+  background: var(--strong-line);
 }
 .chat-dots [aria-current] {
   background: var(--ink);
-  transform: scale(1.25);
+  transform: skewX(-20deg) scaleX(1.35);
 }
 .chat-dots [data-state="approved"] {
-  background: var(--success);
+  background: var(--approved);
 }
 .chat-dots [data-state="rejected"] {
-  background: var(--error);
+  background: var(--reject);
 }
 .chat-dots [data-state="revising"] {
-  background: var(--accent);
+  background: var(--section-assistant);
 }
 .chat-dots [aria-current]:not([data-state="pending"]) {
   outline: 1px solid var(--ink);
@@ -545,16 +566,19 @@ dd {
   min-height: 210px;
   display: flex;
   flex-direction: column;
-  border-radius: 14px;
+  border-radius: var(--radius);
   padding: 8px 6px;
+  border: 1px solid transparent;
 }
 .chat-card[data-state="approved"] {
-  background: var(--success-bg);
-  --outcome: var(--success);
+  background: var(--approved-soft);
+  border-color: color-mix(in srgb, var(--approved) 45%, transparent);
+  --outcome: var(--approved);
 }
 .chat-card[data-state="rejected"] {
-  background: var(--error-bg);
-  --outcome: var(--error);
+  background: var(--reject-soft);
+  border-color: color-mix(in srgb, var(--reject) 45%, transparent);
+  --outcome: var(--reject);
 }
 .chat-question {
   flex: 1;
@@ -579,8 +603,10 @@ dd {
   margin-top: 8px;
   text-align: left;
   padding: 8px 10px;
-  border-radius: 12px;
-  background: var(--sunk);
+  border-radius: var(--radius);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-inline-start: 3px solid var(--draft-accent);
   font-size: 14px;
   line-height: 1.4;
 }
@@ -605,10 +631,25 @@ dd {
 .chat-answer button,
 .chat-pending button {
   border: 0;
-  border-radius: 999px;
+}
+.chat-answer .primary {
+  color: var(--on-decision-yes);
+  background: var(--decision-yes);
+}
+.chat-answer .primary:hover:not(:disabled) {
+  background: var(--decision-yes-hover);
+}
+.chat-answer:not(.chat-outcome) button:not(.chat-discuss):not(:focus-visible),
+.chat-pending button:not(:focus-visible),
+.chat-input button:not(:focus-visible) {
+  clip-path: var(--slant);
 }
 .chat-answer button:not(.chat-discuss, .primary) {
   background: var(--sunk);
+}
+.chat-answer:not(.chat-outcome)
+  button:not(.chat-discuss, .primary):hover:not(:disabled) {
+  background: var(--sunk-hover);
 }
 .chat-answer:not(.chat-outcome) button:first-child,
 .chat-answer:not(.chat-outcome) button:last-child {
@@ -640,8 +681,9 @@ dd {
   padding: 4px;
   font-size: 12px;
   font-weight: 400;
-  color: var(--muted);
-  background: none;
+  color: var(--ink);
+  background: var(--raised);
+  border: 1px solid var(--strong-line);
 }
 .chat-done {
   display: grid;
@@ -650,8 +692,9 @@ dd {
   align-items: start;
   margin-inline: -6px;
   padding: 7px 6px;
-  border-radius: 12px;
+  border-radius: var(--radius);
   cursor: pointer;
+  color: var(--quiet);
   font-size: 14px;
 }
 .chat-done + .chat-done {
@@ -715,20 +758,20 @@ dd {
   content: "";
   position: absolute;
   inset: 0 0 0 4px;
-  border-radius: 7px;
-  background: var(--event, var(--event-blue));
+  border-radius: var(--radius);
+  background: var(--event-fill, var(--calendar-violet-fill));
+  border-inline-start: 3px solid var(--event-line, var(--calendar-violet));
 }
 .chat-day-entry[data-tone="1"] {
-  --event: var(--event-green);
+  --event-line: var(--calendar-teal);
+  --event-fill: var(--calendar-teal-fill);
 }
 .chat-day-entry[data-tone="2"] {
-  --event: var(--event-tan);
-}
-.chat-day-entry[data-tone="3"] {
-  --event: var(--event-purple);
+  --event-line: var(--calendar-gray);
+  --event-fill: var(--calendar-gray-fill);
 }
 .chat-day-entry[data-kind="free"]::before {
-  border: 1px dashed var(--line);
+  border: 1px dashed var(--strong-line);
   background: none;
 }
 .chat-day-label {
@@ -742,7 +785,7 @@ dd {
   font-size: 12px;
   line-height: 1.25;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--radius);
   background: none;
   padding: 0 7px;
 }
@@ -758,7 +801,7 @@ dd {
 .chat-quote,
 .chat-reply {
   display: block;
-  border-left: 2px solid var(--accent);
+  border-left: 2px solid var(--brand);
   padding-left: 6px;
   color: var(--muted);
   font-size: 12px;
@@ -776,9 +819,9 @@ dd {
   padding: 6px var(--gutter) max(12px, env(safe-area-inset-bottom));
 }
 .chat-pending button {
-  background: var(--warm-bg);
-  color: var(--warm);
-  padding: 4px 11px;
+  background: var(--section-color);
+  color: var(--on-chip);
+  padding: 4px 16px;
   font-size: 13px;
 }
 .chat-input,
@@ -801,7 +844,8 @@ dd {
   text-overflow: ellipsis;
 }
 .chat-input {
-  border-radius: 22px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
   background: var(--surface);
   padding: 4px 4px 4px 14px;
 }
@@ -816,11 +860,12 @@ dd {
   color: var(--muted);
 }
 .chat-input button {
-  flex: 0 0 34px;
+  flex: 0 0 42px;
+  background: var(--send-fill);
   height: 34px;
   padding: 0;
   border: 0;
-  border-radius: 50%;
+  border-radius: 0;
   font-size: 19px;
 }
 .chat-views:not(:empty) {
@@ -829,7 +874,7 @@ dd {
   inset: auto var(--gutter) 62px;
   display: grid;
   border: 1px solid var(--line);
-  border-radius: 16px;
+  border-radius: var(--radius);
   background: var(--surface);
   padding: 6px;
 }
@@ -849,7 +894,7 @@ dd {
   max-height: 82dvh;
   padding: 0;
   border: 0;
-  border-radius: 18px 18px 0 0;
+  border-radius: var(--radius-sheet) var(--radius-sheet) 0 0;
   color: var(--ink);
   background: var(--surface);
 }
@@ -863,7 +908,7 @@ dd {
 .chat-sheet-handle {
   width: 38px;
   height: 5px;
-  border-radius: 3px;
+  border-radius: var(--radius);
   background: var(--line);
   margin: 2px auto 12px;
 }
@@ -880,7 +925,7 @@ dd {
 .chat-sheet-head button {
   font-size: 12px;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--radius);
   color: var(--muted);
   background: var(--sunk);
 }
@@ -893,7 +938,6 @@ dd {
   border-top: 1px solid var(--line);
   border-radius: 0;
   background: none;
-  color: var(--accent);
 }
 .chat-sheet ul {
   padding: 0;
@@ -926,4 +970,38 @@ dd {
 .workflow-rule button {
   display: block;
   margin-block: 4px 8px;
+}
+
+/* Links out of the application are the only links with blue ink. */
+a.external-link,
+a[href^="mailto:"],
+a[href^="tel:"] {
+  color: var(--external-link);
+}
+.chat-quote {
+  text-decoration-thickness: 1px;
+}
+.chat-user .chat-quote {
+  color: inherit;
+  border-color: currentColor;
+}
+.brand,
+.theme-toggle,
+.chat-section-title,
+.chat-pending button,
+.chat-sheet-head button,
+.chat-sheet-content button:not(.chat-inline),
+.chat-outcome button {
+  font-family: var(--display);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+.chat-date,
+.chat-meta time,
+.chat-day-tick span,
+.chat-day-label time,
+.calendar-time {
+  font-family: var(--display);
+  letter-spacing: 0.04em;
+  font-weight: 500;
 }

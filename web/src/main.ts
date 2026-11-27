@@ -25,6 +25,32 @@ let node: VNode | Element = mount;
 let model = initial;
 let closeChat: (() => void) | undefined;
 
+type Theme = "dark" | "light";
+const themeKey = "cynosure-theme";
+const root = document.documentElement;
+function savedTheme(): Theme {
+  try {
+    if (localStorage.getItem(themeKey) === "light") return "light";
+  } catch {
+    // A denied storage permission should not prevent opening the app.
+  }
+  return "dark";
+}
+root.dataset.theme = savedTheme();
+function toggleTheme(event: Event) {
+  const next = root.dataset.theme === "dark" ? "light" : "dark";
+  root.dataset.theme = next;
+  (event.currentTarget as HTMLButtonElement).setAttribute(
+    "aria-pressed",
+    String(next === "light"),
+  );
+  try {
+    localStorage.setItem(themeKey, next);
+  } catch {
+    // The theme still applies for this page when persistence is unavailable.
+  }
+}
+
 function send(message: Message) {
   const [next, ...effects] = update(model, message);
   model = next;
@@ -44,21 +70,36 @@ function render(view: VNode, memory: boolean, profile?: VNode) {
             h("span.brand", "Cynosure"),
             ...(profile ? [profile] : []),
           ]),
-          h("nav", { attrs: { "aria-label": "Разделы" } }, [
+          h("div.top-controls", [
+            h("nav", { attrs: { "aria-label": "Разделы" } }, [
+              h(
+                "a",
+                {
+                  attrs: { href: "/", "aria-current": memory ? false : "page" },
+                },
+                "Чат",
+              ),
+              h(
+                "a",
+                {
+                  attrs: {
+                    href: "#memory",
+                    "aria-current": memory ? "page" : false,
+                  },
+                },
+                "Память",
+              ),
+            ]),
             h(
-              "a",
-              { attrs: { href: "/", "aria-current": memory ? false : "page" } },
-              "Чат",
-            ),
-            h(
-              "a",
+              "button.theme-toggle",
               {
                 attrs: {
-                  href: "#memory",
-                  "aria-current": memory ? "page" : false,
+                  type: "button",
+                  "aria-pressed": String(root.dataset.theme === "light"),
                 },
+                on: { click: toggleTheme },
               },
-              "Память",
+              "Светлая тема",
             ),
           ]),
         ]),
@@ -82,5 +123,21 @@ function navigate() {
     closeChat = mountChat((view, profile) => render(view, false, profile));
   }
 }
-window.addEventListener("hashchange", navigate);
-navigate();
+async function start() {
+  // Match every served unicode range before mounting the UI. This keeps label
+  // and chip geometry stable from the first render, including a cold cache.
+  const text = "Cynosure Решения Ł Ґ Ҙ";
+  try {
+    await Promise.all(
+      [500, 600].map((weight) =>
+        document.fonts.load(`${weight} 16px Oswald`, text),
+      ),
+    );
+  } catch {
+    // Keep the fallback consistent when a bundled font cannot be loaded.
+    root.classList.add("display-fallback");
+  }
+  window.addEventListener("hashchange", navigate);
+  navigate();
+}
+void start();

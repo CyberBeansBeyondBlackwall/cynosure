@@ -239,7 +239,7 @@ test("dark morning digest is one surface and the day grid places typed calendar 
               i === 0
                 ? [
                     text("Отправить материалы "),
-                    { kind: "entity", id: person, label: "лаборатории" },
+                    { kind: "entity", id: person, label: "Ольге" },
                     text("?"),
                   ]
                 : [text("Подтвердить бронирование?")],
@@ -273,6 +273,7 @@ test("dark morning digest is one surface and the day grid places typed calendar 
     next_before: null,
     cursor: "1",
   };
+  await page.setViewportSize({ width: 390, height: 844 });
   await page.emulateMedia({ colorScheme: "light" });
   await page.route(/\/api\/chat\?/, (r) => r.fulfill({ json: history }));
   await page.route("**/api/chat/events?*", (r) =>
@@ -288,7 +289,7 @@ test("dark morning digest is one surface and the day grid places typed calendar 
   ]);
   await expect(widget.locator(".chat-deck")).toHaveCount(1);
   await expect(page.locator("html")).toHaveCSS("color-scheme", "dark");
-  await expect(widget).toHaveCSS("background-color", "rgb(27, 28, 27)");
+  await expect(widget).toHaveCSS("background-color", "rgb(23, 23, 23)");
   const form = page.locator(".chat-compose");
   await form.getByRole("button", { name: "2 решения ↑" }).click();
   await expect(
@@ -324,6 +325,26 @@ test("dark morning digest is one surface and the day grid places typed calendar 
   const entry = grid.getByRole("button", { name: new RegExp(longTitle) });
   const screenshot = process.env.CYNOSURE_MORNING_SCREENSHOT;
   if (screenshot) await page.screenshot({ path: screenshot });
+  const lightScreenshot = process.env.CYNOSURE_MORNING_LIGHT_SCREENSHOT;
+  const decision = widget.getByRole("heading", { name: "Решения" });
+  const chip = form.getByRole("button", { name: "2 решения ↑" });
+  await expect(decision).toHaveAttribute("data-section", "decision");
+  await expect(decision).toHaveAttribute("data-attention", "");
+  await expect(decision).toHaveCSS("color", "rgb(240, 160, 112)");
+  await expect(chip).toHaveCSS("background-color", "rgb(240, 160, 112)");
+  await expect(widget.getByRole("button", { name: "Ольге" })).toHaveCSS(
+    "text-decoration-style",
+    "dashed",
+  );
+  await expect(widget.getByRole("heading", { name: "День" })).toHaveCSS(
+    "color",
+    "rgb(127, 208, 222)",
+  );
+  await page.getByRole("button", { name: "Светлая тема" }).click();
+  await expect(widget).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  await expect(decision).toHaveCSS("color", "rgb(184, 84, 28)");
+  await expect(chip).toHaveCSS("background-color", "rgb(184, 84, 28)");
+  if (lightScreenshot) await page.screenshot({ path: lightScreenshot });
   await page.setViewportSize({ width: 320, height: 700 });
   expect(
     await page.locator(".chat-thread").evaluate((el) => el.scrollWidth),
