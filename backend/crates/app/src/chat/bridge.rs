@@ -1,0 +1,374 @@
+use std::collections::{HashMap, HashSet};
+
+use cynosure_contract::{
+    approval::ApprovalVerdict,
+    channel::{Direction, InvocationRef, NodeOutcome, Payload, StreamKey},
+    chat::*,
+    journal::Journal,
+    types::Value,
+};
+use cynosure_flow_executor::{Error as FlowError, Status};
+use cynosure_memory_store::QuestionAnswer;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use super::widget;
+use crate::{Result, UserHost, api, web::inbox, web_ask};
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub(crate) enum Authority {
+    Ask {
+        sequence: u64,
+        invocation: InvocationRef,
+    },
+    Approval(InvocationRef),
+    Structure {
+        event: i64,
+        yes: String,
+        no: String,
+    },
+}
+
+impl Authority {
+    pub(crate) fn decision(self, answer: ChatAnswer) -> api::Decision {
+        let yes_answer = matches!(answer, ChatAnswer::Yes);
+        match self {
+            Self::Ask { sequence, .. } => api::Decision::Ask {
+                token: sequence.to_string(),
+                decision: if yes_answer {
+                    api::AskDecision::Approve
+                } else {
+                    api::AskDecision::Reject
+                },
+            },
+            Self::Approval(invocation) => api::Decision::Approval {
+                run: invocation.run.0,
+                invocation: invocation.invocation.0,
+                verdict: if yes_answer {
+                    api::Verdict::Approved
+                } else {
+                    api::Verdict::Denied
+                },
+            },
+            Self::Structure { event, yes, no } => api::Decision::Structure {
+                event: event.to_string(),
+                key: if yes_answer { yes } else { no },
+                target: None,
+            },
+        }
+    }
+}
+
+pub(crate) async fn sync(host: &UserHost) -> Result<()> {
+    let _guard = host.chat_sync.lock().await;
+    reconcile(host).await
+}
+
+pub(crate) async fn reconcile(host: &UserHost) -> Result<()> {
+    for (authority, page) in update_existing(host).await? {
+        let key = format!("decision/{}", serde_json::to_string(&authority)?);
+        let body = ChatBody::Decisions {
+            pages: vec![page.clone()],
+        };
+        host.chat
+            .publish(&key, host.clock.now_ms(), body, None, &[(authority, page)])?;
+    }
+    Ok(())
+}
+
+pub(super) async fn update_existing(host: &UserHost) -> Result<Vec<(Authority, DecisionPage)>> {
+    let structures = structures(host).await?;
+    let live: HashSet<_> = structures.iter().map(|(a, _)| a.clone()).collect();
+    let mut pages = new_pages(host, structures).await?;
+    let mut answers = None;
+    for (link, authority, state) in host.chat.authorities()? {
+        if !matches!(state, DecisionState::Pending | DecisionState::Revising)
+            && !matches!(authority, Authority::Structure { .. })
+        {
+            continue;
+        }
+        let mut reversal = None;
+        let next = match &authority {
+            Authority::Ask { invocation, .. } => {
+                if answers.is_none() {
+                    answers = Some(ask_answers(host).await?);
+                }
+                match answers
+                    .as_ref()
+                    .and_then(|answers| answers.get(invocation))
+                    .map(String::as_str)
+                {
+                    Some("approve") => DecisionState::Approved,
+                    Some("reject") => DecisionState::Rejected,
+                    Some("comment") => {
+                        // Existing review loops issue the replacement as a new
+                        // command in the same run. Never approve altered text
+                        // against the original immutable command.
+                        if let Some(i) = pages.iter().position(|(a,_)| matches!(a, Authority::Ask {invocation: next, ..} if next.run == invocation.run)) {
+                            let (next, page) = pages.remove(i);
+                            host.chat.transition(link, &authority, DecisionState::Pending, Some((next, page.card)), None)?;
+                            continue;
+                        }
+                        match host.status(&invocation.run).await {
+                            Ok(
+                                Status::Completed { .. } | Status::Failed { .. } | Status::Denied,
+                            ) => DecisionState::Closed,
+                            Err(e) if inactive(&e) => DecisionState::Closed,
+                            Err(e) => return Err(e),
+                            _ => DecisionState::Revising,
+                        }
+                    }
+                    _ => match host.status(&invocation.run).await {
+                        Ok(Status::AwaitingReply { request })
+                            if request.invocation == *invocation =>
+                        {
+                            DecisionState::Pending
+                        }
+                        Err(e) if !inactive(&e) => return Err(e),
+                        _ => DecisionState::Closed,
+                    },
+                }
+            }
+            Authority::Approval(invocation) => {
+                match host.executor.approval_decisions(&invocation.run).await {
+                    Ok(decisions) => match decisions
+                        .into_iter()
+                        .find(|d| d.invocation == *invocation)
+                        .map(|d| d.verdict)
+                    {
+                        Some(ApprovalVerdict::Approved) => DecisionState::Approved,
+                        Some(ApprovalVerdict::Denied) => DecisionState::Rejected,
+                        None => match host.executor.status(&invocation.run).await {
+                            Ok(Status::AwaitingApproval(request))
+                                if request.invocation == *invocation =>
+                            {
+                                DecisionState::Pending
+                            }
+                            Ok(_) | Err(FlowError::MissingRun | FlowError::CatalogChanged) => {
+                                DecisionState::Closed
+                            }
+                            Err(e) => return Err(e.into()),
+                        },
+                    },
+                    Err(FlowError::MissingRun | FlowError::CatalogChanged) => DecisionState::Closed,
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            Authority::Structure { .. } if live.contains(&authority) => DecisionState::Pending,
+            Authority::Structure { event, .. } => {
+                let reader = host.memory.reader();
+                let event = *event;
+                match tokio::task::spawn_blocking(move || reader.question_answer(event)).await?? {
+                    Some(QuestionAnswer::Accepted) => DecisionState::Approved,
+                    Some(QuestionAnswer::SynonymMerge(event)) => {
+                        reversal = Some(event);
+                        DecisionState::Approved
+                    }
+                    Some(QuestionAnswer::Rejected) => DecisionState::Rejected,
+                    None => DecisionState::Closed,
+                }
+            }
+        };
+        host.chat
+            .transition(link, &authority, next, None, reversal)?;
+    }
+    Ok(pages)
+}
+
+fn inactive(error: &crate::Error) -> bool {
+    matches!(
+        error.downcast_ref(),
+        Some(FlowError::MissingRun | FlowError::CatalogChanged)
+    )
+}
+
+pub(crate) async fn publish(
+    host: &UserHost,
+    command: &cynosure_plugin_channels::ReceivedCommand,
+) -> Result<()> {
+    let _guard = host.chat_sync.lock().await;
+    widget::publish_command(host, command).await
+}
+
+async fn ask_answers(host: &UserHost) -> Result<HashMap<InvocationRef, String>> {
+    let mut cursor = 0;
+    let mut answers = HashMap::new();
+    loop {
+        let rows = host
+            .journal
+            .read_after(
+                StreamKey {
+                    plugin: "web".into(),
+                    direction: Direction::Inbound,
+                },
+                cursor,
+                128,
+            )
+            .await?;
+        if rows.is_empty() {
+            return Ok(answers);
+        }
+        for row in rows {
+            cursor = row.sequence;
+            if let Payload::Result {
+                invocation,
+                outcome: NodeOutcome::Succeeded { outputs },
+            } = row.payload
+                && let Some(Value::Sum { variant, .. }) = outputs.get("decision")
+            {
+                answers.entry(invocation).or_insert_with(|| variant.clone());
+            }
+        }
+    }
+}
+
+async fn new_pages(
+    host: &UserHost,
+    structures: Vec<(Authority, DecisionPage)>,
+) -> Result<Vec<(Authority, DecisionPage)>> {
+    let mut pages = vec![];
+    for (ask, invocation) in web_ask::pending_with_invocation(host).await? {
+        let a = Authority::Ask {
+            sequence: ask.token.parse()?,
+            invocation,
+        };
+        let extra = None;
+        let card = DecisionCard {
+            question: plain("Одобрить этот черновик?"),
+            extra,
+            draft: Some(ChatDraft {
+                caption: plain(ask.draft.recipient),
+                text: ask.draft.text,
+            }),
+            yes_label: "Одобрить".into(),
+            no_label: "Отклонить".into(),
+        };
+        pages.push((a, page(DecisionKind::DraftReview, card)));
+    }
+    for run in host.executor.runs().await? {
+        match host.executor.status(&run).await {
+            Ok(Status::AwaitingApproval(request)) => {
+                let invocation = request.invocation.clone();
+                let approval = inbox::present_approval(request)?;
+                let caption = [approval.recipient, approval.subject]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                let card = DecisionCard {
+                    question: plain(format!("{}?", approval.title)),
+                    extra: Some(plain(approval.reason)),
+                    draft: Some(ChatDraft {
+                        caption: plain(caption),
+                        text: approval.text,
+                    }),
+                    yes_label: "Подтвердить действие".into(),
+                    no_label: "Отказать".into(),
+                };
+                pages.push((
+                    Authority::Approval(invocation),
+                    page(DecisionKind::ExactApproval, card),
+                ));
+            }
+            Ok(_) | Err(FlowError::MissingRun | FlowError::CatalogChanged) => (),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    pages.extend(structures);
+    let mut new = vec![];
+    for (a, p) in pages {
+        if !host.chat.seen(&a)? {
+            new.push((a, p));
+        }
+    }
+    Ok(new)
+}
+
+async fn structures(host: &UserHost) -> Result<Vec<(Authority, DecisionPage)>> {
+    use cynosure_memory_store::{ChoiceKind, QuestionKind};
+    let reader = host.memory.reader();
+    tokio::task::spawn_blocking(move || {
+        let mut cursor = 0;
+        let mut pages = vec![];
+        loop {
+            let questions = reader.open_questions(cursor, 128)?;
+            if questions.is_empty() {
+                return Ok(pages);
+            }
+            for q in questions {
+                cursor = q.event;
+                let [one, two] = q.choices;
+                let (yes, no) = if matches!(
+                    one.kind(),
+                    ChoiceKind::ApproveTag | ChoiceKind::ConfirmMatch
+                ) {
+                    (one, two)
+                } else {
+                    (two, one)
+                };
+                let (question, yes_label, no_label) = match q.kind {
+                    QuestionKind::PhantomTag { label } => (
+                        plain(format!("Добавить метку «{label}»?")),
+                        "Добавить",
+                        "Отклонить",
+                    ),
+                    QuestionKind::UncertainMatch { from, into } => {
+                        let link = |id: String, label: &str| {
+                            Uuid::parse_str(&id).map_or_else(
+                                |_| TextPart::Text { text: label.into() },
+                                |id| TextPart::Entity {
+                                    id: ChatEntityId(id),
+                                    label: label.into(),
+                                },
+                            )
+                        };
+                        (
+                            vec![
+                                TextPart::Text {
+                                    text: "Подтвердить совпадение: ".into(),
+                                },
+                                link(from.0, "исходная запись"),
+                                TextPart::Text {
+                                    text: " и ".into()
+                                },
+                                link(into.0, "основная запись"),
+                                TextPart::Text { text: "?".into() },
+                            ],
+                            "Объединить",
+                            "Оставить отдельно",
+                        )
+                    }
+                };
+                let evidence = reader.source(&q.evidence)?;
+                let card = DecisionCard {
+                    question,
+                    extra: evidence.map(plain),
+                    draft: None,
+                    yes_label: yes_label.into(),
+                    no_label: no_label.into(),
+                };
+                pages.push((
+                    Authority::Structure {
+                        event: cursor,
+                        yes: yes.presentation_key(),
+                        no: no.presentation_key(),
+                    },
+                    page(DecisionKind::Structure, card),
+                ));
+            }
+        }
+    })
+    .await?
+}
+
+fn page(kind: DecisionKind, card: DecisionCard) -> DecisionPage {
+    DecisionPage {
+        id: PageId(Uuid::new_v4()),
+        revision: 1,
+        kind,
+        card,
+        previous_drafts: vec![],
+        state: DecisionState::Pending,
+        undoable: false,
+    }
+}

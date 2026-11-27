@@ -23,7 +23,7 @@ macro_rules! record {
             fn encode(self) -> Value {
                 Value::Record([ $((stringify!($field).into(), record!(@encode self.$field, $kind $(($nested))?))),* ].into())
             }
-            fn decode(value: &Value) -> Result<Self> {
+            pub(crate) fn decode(value: &Value) -> Result<Self> {
                 let Value::Record(fields) = value else { return Err("invalid digest record".into()); };
                 Ok(Self { $($field: record!(@decode fields.get(stringify!($field)).ok_or("missing digest field")?, $kind $(($nested))?) ),* })
             }

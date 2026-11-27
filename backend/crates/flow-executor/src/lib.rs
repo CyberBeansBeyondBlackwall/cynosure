@@ -292,6 +292,17 @@ impl Executor {
             .map_err(Error::Journal)
     }
 
+    /// Accepted decisions used by read-only presentations after restart.
+    pub async fn approval_decisions(&self, run: &RunId) -> Result<Vec<ApprovalDecision>> {
+        Ok(self
+            .host
+            .load(run)
+            .await?
+            .ok_or(Error::MissingRun)?
+            .1
+            .decisions)
+    }
+
     pub async fn status(&self, run: &RunId) -> Result<Status> {
         let (_, state) = self.host.load(run).await?.ok_or(Error::MissingRun)?;
         Ok(state.status())
@@ -616,12 +627,15 @@ impl Host {
             return Ok(None);
         };
         let state: State = serde_json::from_value(cp.state).map_err(Error::Checkpoint)?;
-        if state
-            .plan
-            .catalog
-            .iter()
-            .any(|(plugin, pinned)| self.catalog.get(plugin) != Some(pinned))
-        {
+        if state.plan.catalog.iter().any(|(plugin, pinned)| {
+            self.catalog.get(plugin).is_none_or(|live| {
+                pinned.nodes.iter().any(|node| !live.nodes.contains(node))
+                    || pinned
+                        .events
+                        .iter()
+                        .any(|(name, schema)| live.events.get(name) != Some(schema))
+            })
+        }) {
             return Err(Error::CatalogChanged);
         }
         for (id, schema) in &state.plan.slot_schemas {

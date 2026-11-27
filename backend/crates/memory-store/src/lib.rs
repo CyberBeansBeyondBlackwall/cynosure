@@ -23,8 +23,8 @@ pub use slots::{
     SlotSearchHit, SlotVersion,
 };
 pub use structure::{
-    ChoiceKind, CurationChoice, Curator, OpenQuestion, ProposalWriter, QuestionKind,
-    register_structure_components,
+    ChoiceKind, CurationChoice, Curator, OpenQuestion, ProposalWriter, QuestionAnswer,
+    QuestionKind, register_structure_components,
 };
 pub use write::{FlowSlotWriter, SlotEventKind};
 

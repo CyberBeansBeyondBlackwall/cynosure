@@ -195,6 +195,25 @@ async fn scheduled_digest_counts_exact_boundaries_and_exposes_live_choices() {
             .collect::<Vec<_>>(),
         questions[..3].iter().collect::<Vec<_>>()
     );
+    let morning = wait(|| async {
+        host.chat
+            .history(None, 100)
+            .unwrap()
+            .messages
+            .into_iter()
+            .find(|msg| matches!(msg.body, cynosure_contract::chat::ChatBody::Morning { .. }))
+    })
+    .await;
+    let cynosure_contract::chat::ChatBody::Morning { date, day, .. } = morning.body else {
+        unreachable!()
+    };
+    assert_eq!(date, "2026-12-08");
+    assert_eq!(day.len(), 2);
+    assert!(host.chat.changes(0, 100).unwrap().iter().any(|c| {
+        c.notification
+            .as_ref()
+            .is_some_and(|n| n.target.message == morning.id)
+    }));
     let q = &shown.digest_questions[0];
     let response = client.post(format!("{url}/decisions"))
         .json(&serde_json::json!({"kind":"structure", "event":q.event, "key":q.choices[0].key, "target":null}))

@@ -1,0 +1,195 @@
+use cynosure_contract::{
+    approval::CapabilityApproval,
+    chat::*,
+    plugin::{NodeKey, NodeRegistration},
+    types::{Bindings, EntityId, Type, Value},
+};
+use cynosure_plugin_channels::ReceivedCommand;
+use uuid::Uuid;
+
+use crate::{Result, UserHost, morning_digest};
+
+pub(super) const SHOW: &str = "show";
+
+/// Ordinary data-edge input, not a privileged plugin or an approval request.
+pub fn show_registration() -> NodeRegistration {
+    let variants = [
+        ("text".into(), Some(Type::Text)),
+        (
+            "entity".into(),
+            Some(Type::Record(
+                [("id".into(), Type::EntityRef), ("label".into(), Type::Text)].into(),
+            )),
+        ),
+    ]
+    .into();
+    NodeRegistration {
+        key: NodeKey {
+            plugin: "web".into(),
+            name: SHOW.into(),
+        },
+        inputs: [
+            ("text".into(), Type::List(Box::new(Type::Sum(variants)))),
+            ("service".into(), Type::Bool),
+            ("notification".into(), Type::Optional(Box::new(Type::Text))),
+        ]
+        .into(),
+        outputs: Default::default(),
+        slot_requirements: vec![],
+        approval: CapabilityApproval::NotRequired,
+    }
+}
+
+pub fn show_inputs(text: ChatText, service: bool, notification: Option<String>) -> Bindings {
+    let parts = text
+        .into_iter()
+        .map(|part| {
+            let (variant, value) = match part {
+                TextPart::Text { text } => ("text", Value::Text(text)),
+                TextPart::Entity { id, label } => (
+                    "entity",
+                    Value::Record(
+                        [
+                            ("id".into(), Value::EntityRef(EntityId(id.0.to_string()))),
+                            ("label".into(), Value::Text(label)),
+                        ]
+                        .into(),
+                    ),
+                ),
+            };
+            Value::Sum {
+                variant: variant.into(),
+                payload: Some(Box::new(value)),
+            }
+        })
+        .collect();
+    [
+        ("text".into(), Value::List(parts)),
+        ("service".into(), Value::Bool(service)),
+        (
+            "notification".into(),
+            Value::Optional(notification.map(|s| Box::new(Value::Text(s)))),
+        ),
+    ]
+    .into()
+}
+
+pub(super) fn show(inputs: &Bindings) -> Result<(ChatBody, Option<String>)> {
+    let (Some(Value::List(parts)), Some(Value::Bool(service)), Some(Value::Optional(notification))) = (
+        inputs.get("text"),
+        inputs.get("service"),
+        inputs.get("notification"),
+    ) else {
+        return Err("invalid show input".into());
+    };
+    let text = parts
+        .iter()
+        .map(|v| match v {
+            Value::Sum {
+                variant,
+                payload: Some(v),
+            } => match (variant.as_str(), v.as_ref()) {
+                ("text", Value::Text(text)) => Ok(TextPart::Text { text: text.clone() }),
+                ("entity", Value::Record(fields)) => {
+                    match (fields.get("id"), fields.get("label")) {
+                        (Some(Value::EntityRef(id)), Some(Value::Text(label)))
+                            if !label.trim().is_empty() =>
+                        {
+                            Ok(TextPart::Entity {
+                                id: ChatEntityId(Uuid::parse_str(&id.0)?),
+                                label: label.clone(),
+                            })
+                        }
+                        _ => Err("invalid entity link".into()),
+                    }
+                }
+                _ => Err("invalid text part".into()),
+            },
+            _ => Err("invalid show text".into()),
+        })
+        .collect::<Result<_>>()?;
+    let notification = match notification.as_deref() {
+        None => None,
+        Some(Value::Text(text)) => Some(text.clone()),
+        _ => return Err("invalid chat notification".into()),
+    };
+    Ok((
+        if *service {
+            ChatBody::Service { text }
+        } else {
+            ChatBody::Assistant { text }
+        },
+        notification,
+    ))
+}
+
+pub(crate) async fn publish_command(host: &UserHost, command: &ReceivedCommand) -> Result<()> {
+    let key = format!("web/{}", command.sequence());
+    if host.chat.published(&key)? {
+        return Ok(());
+    }
+    let (body, notification, pages) = match command.node() {
+        SHOW => {
+            let (body, notification) = show(command.inputs())?;
+            (body, notification, vec![])
+        }
+        "notify" => {
+            let Some(Value::Text(text)) = command.inputs().get("message") else {
+                return Err("missing notification".into());
+            };
+            (
+                ChatBody::Assistant { text: plain(text) },
+                Some(text.clone()),
+                vec![],
+            )
+        }
+        morning_digest::WIDGET => {
+            let digest = morning_digest::DigestDay::decode(
+                command.inputs().get("day").ok_or("missing morning day")?,
+            )?;
+            let mut meetings = digest
+                .meetings
+                .into_iter()
+                .map(|m| {
+                    Ok((
+                        m.start.parse::<chrono::DateTime<chrono::FixedOffset>>()?,
+                        m.end.parse::<chrono::DateTime<chrono::FixedOffset>>()?,
+                        m,
+                    ))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            meetings.sort_by_key(|(start, _, _)| *start);
+            let mut day = vec![];
+            let mut end: Option<chrono::DateTime<chrono::FixedOffset>> = None;
+            for (start, until, meeting) in meetings {
+                if let Some(previous) = end
+                    && previous < start
+                {
+                    day.push(DayEntry::Free {
+                        start: previous.to_rfc3339(),
+                        end: start.to_rfc3339(),
+                    });
+                }
+                end = Some(end.map_or(until, |previous| previous.max(until)));
+                day.push(DayEntry::Meeting {
+                    title: meeting.title,
+                    start: meeting.start,
+                    end: meeting.end,
+                });
+            }
+            let pages = super::bridge::update_existing(host).await?;
+            let body = ChatBody::Morning {
+                date: digest.date,
+                time_zone: digest.time_zone,
+                pages: pages.iter().map(|(_, page)| page.clone()).collect(),
+                done: vec![],
+                day,
+            };
+            (body, Some("Утренняя сводка".into()), pages)
+        }
+        _ => return Ok(()),
+    };
+    host.chat
+        .publish(&key, host.clock.now_ms(), body, notification, &pages)?;
+    Ok(())
+}

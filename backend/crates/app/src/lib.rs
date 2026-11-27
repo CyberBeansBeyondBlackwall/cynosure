@@ -3,6 +3,7 @@
 pub mod api;
 pub mod assignment_followup;
 pub mod calendar_reschedule;
+pub mod chat;
 pub mod demo_import;
 mod host;
 pub mod mail;

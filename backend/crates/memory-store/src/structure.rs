@@ -135,6 +135,13 @@ pub enum QuestionKind {
 }
 
 #[derive(Clone, Debug)]
+pub enum QuestionAnswer {
+    Accepted,
+    Rejected,
+    SynonymMerge(EventId),
+}
+
+#[derive(Clone, Debug)]
 pub struct OpenQuestion {
     pub id: EntityId,
     /// Proposal event (and exclusive pagination cursor).
@@ -285,6 +292,29 @@ impl MemoryReader {
                 |row| row.get(0).map(EntityId),
             )?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    pub fn question_answer(&self, proposal: EventId) -> Result<Option<QuestionAnswer>> {
+        self.0.read_tx(|db| {
+            let mut stmt = db.prepare("SELECT e.seq, target.entity, e.change FROM memory_event_entity target JOIN memory_event_entity related ON related.entity=target.entity JOIN memory_event e ON e.seq=related.seq WHERE target.seq=?1 AND related.seq>?1 AND NOT EXISTS (SELECT 1 FROM memory_event undo WHERE undo.undo_of=e.seq) ORDER BY related.seq")?;
+            let rows = stmt.query_map([proposal], |r| Ok((r.get::<_, EventId>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?;
+            for row in rows {
+                let (event, entity, change) = row?;
+                match serde_json::from_str::<SlotEventKind>(&change)? {
+                    SlotEventKind::Set {slot, ..} if matches!(slot.type_id.0.as_str(), TAG | MATCH) => {
+                        let data = structure_data(&serde_json::to_string(&slot.value)?)?;
+                        match status(&data)? {
+                            APPROVED | SAME => return Ok(Some(QuestionAnswer::Accepted)),
+                            REJECTED | DISTINCT => return Ok(Some(QuestionAnswer::Rejected)),
+                            _ => (),
+                        }
+                    }
+                    SlotEventKind::MergeTag {from, ..} if from.0 == entity => return Ok(Some(QuestionAnswer::SynonymMerge(event))),
+                    _ => (),
+                }
+            }
+            Ok(None)
         })
     }
 

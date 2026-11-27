@@ -208,6 +208,9 @@ async fn assert_deadline_through_revision_and_approval(
     assert!(first.draft.text.contains("ответственный: не определён"));
     assert!(first.draft.text.contains("july.txt#2 (00:00:10)"));
     assert_no_mail(&host).await?;
+    crate::chat::sync(&host).await?;
+    let card = host.chat.history(None, 1)?.messages.remove(0);
+    let original = card.body.pages()[0].clone();
     let token = first.token.parse()?;
     assert!(
         web_ask::decide(
@@ -223,6 +226,16 @@ async fn assert_deadline_through_revision_and_approval(
     reach(&host, &run, asks).await?;
     assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 4);
     let second = web_ask::pending(&host).await?.remove(0);
+    crate::chat::sync(&host).await?;
+    let revised = host.chat.history(None, 2)?.messages;
+    assert_eq!(revised.len(), 1);
+    assert_eq!(revised[0].id, card.id);
+    let page = &revised[0].body.pages()[0];
+    assert_eq!(page.id, original.id);
+    assert!(page.revision > original.revision);
+    assert_eq!(page.state, cynosure_contract::chat::DecisionState::Pending);
+    assert_eq!(page.previous_drafts, vec![original.card.draft.unwrap()]);
+    assert_eq!(page.card.draft.as_ref().unwrap().text, second.draft.text);
     assert_ne!(first.token, second.token);
     assert!(second.draft.text.contains("Prepare brief"));
     assert!(second.draft.text.contains(rendered));

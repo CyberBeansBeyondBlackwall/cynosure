@@ -276,6 +276,8 @@ pub(crate) fn notification_node() -> NodeKey {
 }
 
 pub struct UserHost {
+    pub chat: crate::chat::ChatStore,
+    pub(crate) chat_sync: tokio::sync::Mutex<()>,
     pub(crate) memory: Arc<MemoryStore>,
     pub(crate) executor: Executor,
     pub(crate) approvals: ApprovalIngress,
@@ -287,7 +289,7 @@ pub struct UserHost {
     scheduler: Option<scheduler::Installed>,
     calendar: Option<calendar_reschedule::Installed>,
     digest: Option<morning_digest::Installed>,
-    clock: Arc<dyn Clock>,
+    pub(crate) clock: Arc<dyn Clock>,
 }
 
 impl UserHost {
@@ -357,6 +359,7 @@ impl UserHost {
                         approval: CapabilityApproval::NotRequired,
                     },
                     crate::web_ask::registration(),
+                    crate::chat::show_registration(),
                 ]
                 .into_iter()
                 .chain(
@@ -407,6 +410,8 @@ impl UserHost {
             scheduler.validate(&executor)?;
         }
         Ok(Arc::new(Self {
+            chat: crate::chat::ChatStore::open(&storage.path)?,
+            chat_sync: Default::default(),
             memory,
             executor,
             approvals,
@@ -558,6 +563,9 @@ impl UserHost {
             if let Err(err) = self.dispatch_web().await {
                 eprintln!("web dispatch: {err}");
             }
+            if let Err(err) = crate::chat::sync(self).await {
+                eprintln!("chat projection: {err}");
+            }
         }
     }
 
@@ -566,9 +574,8 @@ impl UserHost {
         for command in self.web.read_after(cursor, 128).await? {
             // Interactive commands have an independent consumer: a decision
             // replies to the exact command even after this reader advances.
-            if matches!(command.node(), "notify" | morning_digest::WIDGET) {
-                // The committed command is itself the browser notification.
-                // No external side effect to repeat if a reply is replayed.
+            if matches!(command.node(), "notify" | "show" | morning_digest::WIDGET) {
+                crate::chat::publish(self, &command).await?;
                 self.web
                     .reply(
                         &command,

@@ -120,6 +120,16 @@ async fn waiting(host: &UserHost, command: &ReceivedCommand) -> Result<bool> {
 }
 
 pub(crate) async fn pending(host: &UserHost) -> Result<Vec<api::Ask>> {
+    Ok(pending_with_invocation(host)
+        .await?
+        .into_iter()
+        .map(|(ask, _)| ask)
+        .collect())
+}
+
+pub(crate) async fn pending_with_invocation(
+    host: &UserHost,
+) -> Result<Vec<(api::Ask, InvocationRef)>> {
     let mut cursor = 0;
     let mut cards = Vec::new();
     let answered = answered(host).await?;
@@ -129,13 +139,16 @@ pub(crate) async fn pending(host: &UserHost) -> Result<Vec<api::Ask>> {
         for command in commands {
             cursor = command.sequence();
             if !answered.contains(command.invocation()) && waiting(host, &command).await? {
-                cards.push(api::Ask {
-                    token: cursor.to_string(),
-                    draft: draft(command.inputs())?,
-                    calendar: (command.node() == calendar_reschedule::ASK_NODE)
-                        .then(|| calendar_reschedule::preview(command.inputs()))
-                        .transpose()?,
-                });
+                cards.push((
+                    api::Ask {
+                        token: cursor.to_string(),
+                        draft: draft(command.inputs())?,
+                        calendar: (command.node() == calendar_reschedule::ASK_NODE)
+                            .then(|| calendar_reschedule::preview(command.inputs()))
+                            .transpose()?,
+                    },
+                    command.invocation().clone(),
+                ));
             }
         }
         if len < PAGE {

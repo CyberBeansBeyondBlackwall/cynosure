@@ -4,6 +4,7 @@
 
 pub mod approval;
 pub mod channel;
+pub mod chat;
 pub mod clock;
 pub mod flow;
 pub mod journal;

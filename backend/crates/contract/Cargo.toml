@@ -7,3 +7,5 @@ publish.workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+ts-rs = { version = "11", features = ["no-serde-warnings"] }
+uuid = { version = "1", features = ["serde"] }

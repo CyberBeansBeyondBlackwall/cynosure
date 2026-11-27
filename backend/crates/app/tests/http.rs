@@ -63,7 +63,10 @@ impl Server {
             .unwrap()
     }
     async fn events(&self, after: Option<&str>) -> EventStream {
-        let mut req = self.http.get(format!("{}/api/events", self.url));
+        self.stream("/api/events", after).await
+    }
+    async fn stream(&self, path: &str, after: Option<&str>) -> EventStream {
+        let mut req = self.http.get(format!("{}{path}", self.url));
         if let Some(after) = after {
             req = req.header("Last-Event-ID", after);
         }
@@ -499,4 +502,545 @@ async fn ask_replies_survive_restart_and_resolve_only_the_exact_widget() {
             }
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chat_replays_typed_flow_publication_and_receipts_across_restart() {
+    use cynosure_app::chat::show_registration;
+    use cynosure_contract::{
+        chat::*,
+        flow::{ControlEdge, ControlRoute, DataEdge, PortRef},
+        plugin::{NodeRegistration, PluginRegistration},
+    };
+    let dir = scratch();
+    let storage = storage(&dir, "alice.sqlite");
+    let register = |channels: &mut cynosure_plugin_channels::Channels| -> cynosure_app::Result<_> {
+        Ok(channels.register(
+            PluginRegistration {
+                plugin: "fixture".into(),
+                events: Default::default(),
+                nodes: vec![NodeRegistration {
+                    key: NodeKey {
+                        plugin: "fixture".into(),
+                        name: "assemble".into(),
+                    },
+                    inputs: Default::default(),
+                    outputs: show_registration().inputs,
+                    slot_requirements: vec![],
+                    approval: cynosure_contract::approval::CapabilityApproval::NotRequired,
+                }],
+            },
+            "fixture/assemble",
+        )?)
+    };
+    let make_host = || {
+        let mut fixture = None;
+        let host = UserHost::open(&storage, Arc::new(NoModel), |channels| {
+            fixture = Some(register(channels)?);
+            Ok(())
+        })
+        .unwrap();
+        (host, fixture.unwrap())
+    };
+    let (host, fixture) = make_host();
+    let assets = dir.path().join("unused");
+    let server = Server::start(host.clone(), assets.clone()).await;
+    let mut stream = server.stream("/api/chat/events?after=0", None).await;
+    let text = vec![
+        TextPart::Text {
+            text: "<literal> ".into(),
+        },
+        TextPart::Entity {
+            id: ChatEntityId(uuid::Uuid::new_v4()),
+            label: "Synthetic person".into(),
+        },
+    ];
+    let run = RunId("chat-from-data-edge".into());
+    host.start(
+        run.clone(),
+        Flow {
+            trigger: Trigger::Manual,
+            entry: "assemble".into(),
+            nodes: [
+                (
+                    "assemble".into(),
+                    Node::Plugin {
+                        node: NodeKey {
+                            plugin: "fixture".into(),
+                            name: "assemble".into(),
+                        },
+                        add_approval: false,
+                        overrides: vec![],
+                    },
+                ),
+                (
+                    "show".into(),
+                    Node::Plugin {
+                        node: show_registration().key,
+                        add_approval: false,
+                        overrides: vec![],
+                    },
+                ),
+            ]
+            .into(),
+            control_edges: [(
+                "show-next".into(),
+                ControlEdge {
+                    from: "assemble".into(),
+                    to: "show".into(),
+                    route: ControlRoute::Next,
+                },
+            )]
+            .into(),
+            data_edges: ["text", "service", "notification"]
+                .into_iter()
+                .map(|port| DataEdge {
+                    from: PortRef {
+                        node: "assemble".into(),
+                        port: port.into(),
+                    },
+                    to: PortRef {
+                        node: "show".into(),
+                        port: port.into(),
+                    },
+                    on: None,
+                })
+                .collect(),
+        },
+        Start::Manual(Default::default()),
+    )
+    .await
+    .unwrap();
+    let command = timeout(Duration::from_secs(3), async {
+        loop {
+            if let Some(cmd) = fixture.read_after(0, 1).await.unwrap().pop() {
+                break cmd;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .unwrap();
+    fixture
+        .reply(
+            &command,
+            cynosure_contract::channel::NodeOutcome::Succeeded {
+                outputs: cynosure_app::chat::show_inputs(
+                    text.clone(),
+                    false,
+                    Some("New update".into()),
+                ),
+            },
+        )
+        .await
+        .unwrap();
+    let added: ChatChange = stream.until("chat", |_| true).await;
+    assert!(added.created);
+    assert_eq!(added.message.body, ChatBody::Assistant { text });
+    assert_eq!(added.notification.unwrap().target.message, added.message.id);
+    let message = added.message.id;
+    let read_path = format!("/api/chat/messages/{}/read", message.0);
+    let read: ChatMessage = server
+        .post(&read_path, &json!(null))
+        .await
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(read.read_by_user);
+    let reply: ChatMessage = server
+        .post(
+            "/api/chat",
+            &json!({"text":"ok","reply_to":{"message":message,"page":null}}),
+        )
+        .await
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(host.chat.unread_user_messages(10).unwrap()[0].id, reply.id);
+    host.chat
+        .consume_user_message(reply.id, Some("👍".into()))
+        .unwrap();
+    let first: ChatHistory = server.get("/api/chat?limit=1").await.json().await.unwrap();
+    assert_eq!(first.messages[0].id, reply.id);
+    let second: ChatHistory = server
+        .get(&format!("/api/chat?before={}", first.next_before.unwrap()))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(second.messages[0].id, message);
+    drop(stream);
+    drop(server);
+    drop(host);
+    let (host, _) = make_host();
+    let server = Server::start(host.clone(), assets).await;
+    let mut replay = server
+        .stream("/api/chat/events?after=0", Some(&added.sequence))
+        .await;
+    let updated: ChatChange = replay.until("chat", |_| true).await;
+    assert!(!updated.created);
+    assert_eq!(updated.message, read);
+    assert!(updated.notification.is_none());
+    let sent: ChatChange = replay.until("chat", |_| true).await;
+    assert!(sent.created);
+    assert_eq!(sent.message.id, reply.id);
+    let acknowledged: ChatChange = replay.until("chat", |_| true).await;
+    assert_eq!(acknowledged.message.id, reply.id);
+    assert!(
+        matches!(acknowledged.message.body,ChatBody::User {read_by_assistant:true,reaction:Some(r),..} if r=="👍")
+    );
+    assert!(host.chat.unread_user_messages(10).unwrap().is_empty());
+    let history: ChatHistory = server.get("/api/chat").await.json().await.unwrap();
+    assert_eq!(history.messages.len(), 2);
+    assert_eq!(history.cursor, acknowledged.sequence);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chat_draft_yes_does_not_release_separate_exact_approval() {
+    use cynosure_app::web_ask;
+    use cynosure_contract::{
+        chat::*,
+        flow::{ControlEdge, ControlRoute, DataEdge, PortRef},
+        plugin::{NodeRegistration, PluginRegistration},
+        types::Type,
+    };
+    let dir = scratch();
+    let storage = storage(&dir, "chat.sqlite");
+    let mut producer = None;
+    let assembler = NodeKey {
+        plugin: "fixture".into(),
+        name: "prepare".into(),
+    };
+    let host = UserHost::open(&storage, Arc::new(NoModel), |channels| {
+        let endpoint = channels.register(
+            PluginRegistration {
+                plugin: "fixture".into(),
+                events: Default::default(),
+                nodes: vec![NodeRegistration {
+                    key: assembler.clone(),
+                    inputs: Default::default(),
+                    outputs: [
+                        ("draft".into(), web_ask::draft_type()),
+                        ("message".into(), Type::Text),
+                    ]
+                    .into(),
+                    slot_requirements: vec![],
+                    approval: cynosure_contract::approval::CapabilityApproval::NotRequired,
+                }],
+            },
+            "fixture/prepare",
+        )?;
+        producer = Some(endpoint);
+        Ok(())
+    })
+    .unwrap();
+    let producer = producer.unwrap();
+    let server = Server::start(host.clone(), dir.path().join("unused")).await;
+    let mut stream = server.stream("/api/chat/events", None).await;
+    let run = RunId("draft-and-exact-gate".into());
+    host.start(
+        run.clone(),
+        Flow {
+            trigger: Trigger::Manual,
+            entry: "prepare".into(),
+            nodes: [
+                (
+                    "prepare".into(),
+                    Node::Plugin {
+                        node: assembler,
+                        add_approval: false,
+                        overrides: vec![],
+                    },
+                ),
+                (
+                    "review".into(),
+                    Node::Plugin {
+                        node: web_ask::registration().key,
+                        add_approval: false,
+                        overrides: vec![],
+                    },
+                ),
+                (
+                    "protect".into(),
+                    Node::Plugin {
+                        node: NodeKey {
+                            plugin: "web".into(),
+                            name: "notify".into(),
+                        },
+                        add_approval: true,
+                        overrides: vec![],
+                    },
+                ),
+            ]
+            .into(),
+            control_edges: [
+                (
+                    "to-review".into(),
+                    ControlEdge {
+                        from: "prepare".into(),
+                        to: "review".into(),
+                        route: ControlRoute::Next,
+                    },
+                ),
+                (
+                    "to-gate".into(),
+                    ControlEdge {
+                        from: "review".into(),
+                        to: "protect".into(),
+                        route: ControlRoute::Next,
+                    },
+                ),
+            ]
+            .into(),
+            data_edges: [("draft", "review"), ("message", "protect")]
+                .into_iter()
+                .map(|(port, node)| DataEdge {
+                    from: PortRef {
+                        node: "prepare".into(),
+                        port: port.into(),
+                    },
+                    to: PortRef {
+                        node: node.into(),
+                        port: port.into(),
+                    },
+                    on: None,
+                })
+                .collect(),
+        },
+        Start::Manual(Default::default()),
+    )
+    .await
+    .unwrap();
+    let command = timeout(Duration::from_secs(3), async {
+        loop {
+            if let Some(cmd) = producer.read_after(0, 1).await.unwrap().pop() {
+                break cmd;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .unwrap();
+    producer
+        .reply(
+            &command,
+            cynosure_contract::channel::NodeOutcome::Succeeded {
+                outputs: [
+                    (
+                        "draft".into(),
+                        web_ask::draft_value(api::MessageDraft {
+                            recipient: "Synthetic recipient".into(),
+                            text: "Review this".into(),
+                        }),
+                    ),
+                    (
+                        "message".into(),
+                        Value::Text("Frozen external effect".into()),
+                    ),
+                ]
+                .into(),
+            },
+        )
+        .await
+        .unwrap();
+    let ask: ChatChange = stream
+        .until("chat", |c: &ChatChange| {
+            c.message
+                .body
+                .pages()
+                .first()
+                .is_some_and(|p| p.kind == DecisionKind::DraftReview)
+        })
+        .await;
+    let p = &ask.message.body.pages()[0];
+    let link = ChatLink {
+        message: ask.message.id,
+        page: Some(p.id),
+    };
+    let user: ChatMessage = server
+        .post("/api/chat", &json!({"text":"yes","reply_to":link}))
+        .await
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(user.reply_to, Some(link));
+    let legacy: api::Inbox = server.get("/api/inbox").await.json().await.unwrap();
+    let request = json!({"target":{"message":ask.message.id,"page":p.id,"revision":p.revision},"answer":"yes"});
+    assert_eq!(
+        server.post("/api/chat/decisions", &request).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    let legacy_ask =
+        json!({"kind":"ask","token":legacy.asks[0].token,"decision":{"action":"reject"}});
+    assert_eq!(
+        server.post("/api/decisions", &legacy_ask).await.status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        server.post("/api/chat/decisions", &request).await.status(),
+        StatusCode::CONFLICT
+    );
+    let approved: ChatChange = stream
+        .until("chat", |c: &ChatChange| {
+            c.message.id == ask.message.id
+                && c.message.body.pages()[0].state == DecisionState::Approved
+        })
+        .await;
+    assert_eq!(approved.message.body.pages()[0].id, p.id);
+    let gate: ChatChange = stream
+        .until("chat", |c: &ChatChange| {
+            c.message
+                .body
+                .pages()
+                .first()
+                .is_some_and(|p| p.kind == DecisionKind::ExactApproval)
+        })
+        .await;
+    assert!(matches!(
+        host.status(&run).await.unwrap(),
+        Status::AwaitingApproval(_)
+    ));
+    assert!(
+        !host
+            .chat
+            .changes(0, 100)
+            .unwrap()
+            .iter()
+            .any(|change| change.notification.is_some())
+    );
+    let approval = gate.message.body.pages().first().unwrap();
+    assert_eq!(
+        approval.card.draft.as_ref().unwrap().text,
+        "Frozen external effect"
+    );
+    let mut gate_request = json!({"target":{"message":gate.message.id,"page":approval.id,"revision":approval.revision},"answer":"yes"});
+    gate_request["inputs"] = json!({"message":"tampered"});
+    assert_eq!(
+        server
+            .post("/api/chat/decisions", &gate_request)
+            .await
+            .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    gate_request.as_object_mut().unwrap().remove("inputs");
+    assert_eq!(
+        server
+            .post("/api/chat/decisions", &gate_request)
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    let note: ChatChange = stream
+        .until("chat", |c: &ChatChange| c.notification.is_some())
+        .await;
+    assert_eq!(note.notification.unwrap().text, "Frozen external effect");
+    let current = host
+        .chat
+        .get(ChatLink {
+            message: gate.message.id,
+            page: Some(approval.id),
+        })
+        .unwrap()
+        .unwrap();
+    let undo = json!({"message":gate.message.id,"page":approval.id,"revision":current.body.pages()[0].revision});
+    assert_eq!(
+        server
+            .post("/api/chat/decisions/undo", &undo)
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chat_undo_runs_the_curator_for_the_exact_synonym_merge() {
+    use cynosure_contract::chat::*;
+    let dir = scratch();
+    let storage = storage(&dir, "undo.sqlite");
+    let memory = storage.open_memory().unwrap();
+    memory
+        .put_source("fixture", "Synthetic tag suggestions")
+        .unwrap();
+    let known = memory.reserve_entity("fixture", "known").unwrap();
+    let alias = memory.reserve_entity("fixture", "alias").unwrap();
+    let proposer = memory.proposal_writer().unwrap();
+    proposer
+        .propose_tag("fixture", &known, "Primary label")
+        .unwrap();
+    let approve = memory
+        .reader()
+        .open_questions(0, 1)
+        .unwrap()
+        .remove(0)
+        .choices
+        .into_iter()
+        .find(|c| c.kind() == cynosure_memory_store::ChoiceKind::ApproveTag)
+        .unwrap();
+    memory
+        .curator()
+        .unwrap()
+        .decide("fixture", &approve)
+        .unwrap();
+    let event = proposer
+        .propose_tag("fixture", &alias, "Followup label")
+        .unwrap();
+    let host = open(&storage);
+    let server = Server::start(host.clone(), dir.path().join("unused")).await;
+    let mut stream = server.stream("/api/chat/events", None).await;
+    let created: ChatChange = stream.until("chat", |c: &ChatChange| c.created).await;
+    let tag = &created.message.body.pages()[0];
+    let inbox: api::Inbox = server.get("/api/inbox").await.json().await.unwrap();
+    let approve_key = &inbox.questions[0]
+        .choices
+        .iter()
+        .find(|c| matches!(c.action, api::ChoiceAction::ApproveTag))
+        .unwrap()
+        .key;
+    let preview: api::Choice = server
+        .post(
+            "/api/decisions/synonym-preview",
+            &json!({"event":event.to_string(),"key":approve_key,"target":known.0}),
+        )
+        .await
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(server.post("/api/decisions",&json!({"kind":"structure","event":event.to_string(),"key":preview.key,"target":known.0})).await.status(),StatusCode::NO_CONTENT);
+    let merged: ChatChange = stream
+        .until("chat", |c: &ChatChange| {
+            c.message.id == created.message.id && c.message.body.pages()[0].undoable
+        })
+        .await;
+    let undo = json!({"message":created.message.id,"page":tag.id,"revision":merged.message.body.pages()[0].revision});
+    assert_eq!(
+        memory.reader().slot_entity(&alias).unwrap().unwrap().id,
+        known
+    );
+    assert_eq!(
+        server
+            .post("/api/chat/decisions/undo", &undo)
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        memory.reader().slot_entity(&alias).unwrap().unwrap().id,
+        alias
+    );
+    assert_eq!(
+        server
+            .post("/api/chat/decisions/undo", &undo)
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(host.chat.history(None, 50).unwrap().pending_count, 1);
 }

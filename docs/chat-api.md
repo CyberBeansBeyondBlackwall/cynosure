@@ -1,0 +1,80 @@
+# Chat backend
+
+The chat API uses the same local selected user and SQLite database as Inbox
+and Memory. It does not introduce a new authentication mechanism. Shared
+Rust types are in `cynosure_contract::chat`; the browser imports the generated
+`web/generated/api.ts`. Text parts are literal text or an opaque UUID with a
+visible entity label. Render text as text; entity links go to the existing
+memory entity view, not to a URL supplied by a producer.
+
+## Browser API
+
+| Request | Contract |
+| --- | --- |
+| `GET /api/chat?before=&limit=` | `ChatHistory`. Omit `before` on the first request; pass `next_before` for older pages. Messages within a page are oldest first. |
+| `GET /api/chat/events?after=` | SSE `chat` events containing `ChatChange`. Start at the history `cursor`; on reconnect `Last-Event-ID` takes precedence over `after`. |
+| `GET /api/chat/messages/{message}?page=` | Fetch a message by UUID, optionally verifying that a page belongs to it. |
+| `POST /api/chat` | `ChatSend` with literal text and optional message/page reply. Returns `201` and the stored message. |
+| `POST /api/chat/messages/{message}/read` | Mark one assistant/service message read. Returns its current `ChatMessage`. |
+| `POST /api/chat/decisions` | `ChatDecision` with message/page UUIDs, displayed page revision, and `yes` or `no`. |
+| `POST /api/chat/decisions/undo` | `ChatPageRevision`. A stale or non-reversible decision returns `409`. |
+
+Apply each SSE event as an upsert by message UUID; never reposition a message
+on update. A reconnect can replay changes, so retain the highest applied
+sequence. `position` and `sequence` are decimal strings, not JS numbers.
+The history cursor and pending count describe the same committed journal
+snapshot. SSE carries the pending count after each change. The state of a card
+is the outcome of its **decision**, not a receipt for a downstream effect.
+
+## Producers and readers
+
+`web.show` accepts data edges from any node, with `text` (list of text/entity
+parts), `service` (bool) and `notification` (optional plain text). In Rust,
+`cynosure_app::chat::show_registration` and `show_inputs` describe the ports
+and encode those values. Existing `web.notify` remains an explicit notification
+request. Web command replay deduplicates publication by committed stream
+sequence, even if the process stops before acknowledging the command. An
+upgrade does not copy old, already acknowledged `web.notify` or digest
+commands into chat. Pending decisions are discovered from their current owners.
+
+The opt-in scheduled morning digest produces a single `Morning` message with a
+typed calendar; free slots are gaps between known meetings, not assumed work
+hours. Unpublished pending pages can be attached to it. Pages already shown
+elsewhere are not copied or moved: the original message/page link remains their
+only location. The producer does not infer any actions done under a rule, so
+`done` is empty until there is an authoritative producer for those rows.
+
+The agent consumer can use `UserHost::chat.unread_user_messages(limit)` in
+creation order, `history` for a bounded recent window, and `get` to resolve
+the replied-to page even outside that window. `consume_user_message` records
+the assistant read receipt and optional reaction durably; a single consumer
+should record its own durable result before acknowledging. This does not
+start a model or authorize anything. A typed `web.show` can publish assistant
+output. Telegram can use `changes(after, limit)` and store its own delivery
+cursor; only `notification` on creation is a request to notify. The relative
+link format is `/?chat=<message>&page=<page>` (page optional), produced by
+`ChatLink::href`. Resolving this link in the browser is UI work, and actual
+delivery/retry policy belongs to the Telegram transport.
+
+## Decisions, draft replacement, and undo
+
+Chat and legacy Inbox submit to the same owners. Draft-review buttons resolve
+the exact `web.ask` result once. A comment is not an approval: existing review
+loops produce a new, immutable ask invocation in the same run; chat rebinds
+the existing page to that invocation and retains the old draft. Free-text
+messages, including “yes,” never submit a decision. A required exact-action
+approval is always a separate card and invokes trusted approval ingress with
+the same frozen request as Inbox. Curation uses the displayed choice keys and
+the memory curator's revision checks. A successful response on one UI makes
+that decision stale on the other.
+
+The reference prototype's decision undo only sets status back to pending;
+its “done without you” calendar undo is explicitly simulated. Neither defines
+compensation for a committed effect. Here the only wired reversal is a still
+active synonym merge made through the existing curation route; chat calls
+`undo_tag_merge` on the exact recorded merge, and curation supplies fresh
+choices if the proposal is reopened. The protocol does not reopen consumed
+flow results, restore old approval invocations, or claim to undo a calendar
+move, an entity-match decision, or any external effect. The product fork is
+whether to defer commits briefly to allow cancellation or to define
+compensation per capability. This backend does neither implicitly.

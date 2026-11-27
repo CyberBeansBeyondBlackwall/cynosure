@@ -1,0 +1,237 @@
+use std::time::Duration;
+
+use axum::{
+    Json,
+    extract::{
+        Path, Query,
+        rejection::{JsonRejection, QueryRejection},
+    },
+    http::{HeaderMap, StatusCode},
+    response::{
+        Sse,
+        sse::{Event, KeepAlive},
+    },
+};
+use cynosure_contract::chat::*;
+use serde::Deserialize;
+
+use super::{SelectedUser, WebError, WebResult, blocking, event_after, inbox, page_limit};
+use crate::chat;
+
+#[derive(Deserialize)]
+pub(super) struct HistoryQuery {
+    before: Option<String>,
+    limit: Option<u32>,
+}
+
+pub(super) async fn history(
+    SelectedUser(user): SelectedUser,
+    query: Result<Query<HistoryQuery>, QueryRejection>,
+) -> WebResult<Json<ChatHistory>> {
+    let Query(query) = query?;
+    let before = query
+        .before
+        .as_deref()
+        .map(|b| event_after(Some(b)))
+        .transpose()?;
+    let limit = page_limit(query.limit)?;
+    blocking(move || {
+        user.host
+            .chat
+            .history(before, limit)
+            .map(Json)
+            .map_err(WebError::internal)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+pub(super) struct LinkQuery {
+    page: Option<PageId>,
+}
+
+pub(super) async fn message(
+    SelectedUser(user): SelectedUser,
+    Path(message): Path<MessageId>,
+    query: Result<Query<LinkQuery>, QueryRejection>,
+) -> WebResult<Json<ChatMessage>> {
+    let Query(LinkQuery { page }) = query?;
+    blocking(move || {
+        user.host
+            .chat
+            .get(ChatLink { message, page })
+            .map_err(WebError::internal)?
+            .map(Json)
+            .ok_or_else(WebError::missing)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+pub(super) struct EventsQuery {
+    after: Option<String>,
+}
+
+pub(super) async fn events(
+    SelectedUser(user): SelectedUser,
+    headers: HeaderMap,
+    query: Result<Query<EventsQuery>, QueryRejection>,
+) -> WebResult<Sse<impl futures_util::Stream<Item = WebResult<Event>>>> {
+    let Query(query) = query?;
+    let mut cursor = event_after(
+        headers
+            .get("last-event-id")
+            .map(|id| id.to_str())
+            .transpose()
+            .map_err(|_| WebError::bad_request())?
+            .or(query.after.as_deref()),
+    )?;
+    let stream = async_stream::try_stream! {
+        let mut tick = tokio::time::interval(Duration::from_millis(250));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            let host = user.host.clone();
+            let changes = blocking(move || host.chat.changes(cursor,128).map_err(WebError::internal)).await?;
+            if changes.is_empty() { tick.tick().await; }
+            for change in changes {
+                cursor = change.sequence.parse().map_err(WebError::internal)?;
+                yield Event::default().event("chat").id(&change.sequence).json_data(change).map_err(WebError::internal)?;
+            }
+        }
+    };
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+}
+
+pub(super) async fn send(
+    SelectedUser(user): SelectedUser,
+    body: Result<Json<ChatSend>, JsonRejection>,
+) -> WebResult<(StatusCode, Json<ChatMessage>)> {
+    let Json(send) = body?;
+    if send.text.trim().is_empty() || send.text.len() > 16 * 1024 {
+        return Err(WebError::bad_request());
+    }
+    let at = user.host.clock.now_ms();
+    blocking(move || {
+        user.host
+            .chat
+            .send(at, send)
+            .map_err(WebError::internal)?
+            .map(|m| (StatusCode::CREATED, Json(m)))
+            .ok_or_else(WebError::missing)
+    })
+    .await
+}
+
+pub(super) async fn read(
+    SelectedUser(user): SelectedUser,
+    Path(id): Path<MessageId>,
+) -> WebResult<Json<ChatMessage>> {
+    blocking(move || {
+        user.host
+            .chat
+            .read(id)
+            .map_err(WebError::internal)?
+            .map(Json)
+            .ok_or_else(WebError::missing)
+    })
+    .await
+}
+
+pub(super) async fn decide(
+    SelectedUser(user): SelectedUser,
+    body: Result<Json<ChatDecision>, JsonRejection>,
+) -> WebResult<StatusCode> {
+    let Json(request) = body?;
+    // The HTTP client may disconnect while the underlying authority commits.
+    // Keep reconciliation and revision checks serialized in the host task.
+    tokio::spawn(async move {
+        let host = user.host.clone();
+        let _guard = host.chat_sync.lock().await;
+        chat::reconcile(&host).await.map_err(WebError::internal)?;
+        let (link, page) = decision_page(&host, request.target)?;
+        if page.state != DecisionState::Pending {
+            return Err(WebError::stale());
+        }
+        let a = host
+            .chat
+            .authorities()
+            .map_err(WebError::internal)?
+            .into_iter()
+            .find(|(target, _, _)| *target == link)
+            .ok_or_else(WebError::missing)?
+            .1;
+        inbox::apply(user, a.decision(request.answer)).await?;
+        chat::reconcile(&host).await.map_err(WebError::internal)?;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
+    .map_err(WebError::internal)?
+}
+
+pub(super) async fn undo(
+    SelectedUser(user): SelectedUser,
+    body: Result<Json<ChatPageRevision>, JsonRejection>,
+) -> WebResult<StatusCode> {
+    let Json(target) = body?;
+    tokio::spawn(async move {
+        let host = user.host.clone();
+        let _guard = host.chat_sync.lock().await;
+        chat::reconcile(&host).await.map_err(WebError::internal)?;
+        let (_, page) = decision_page(&host, target)?;
+        let reversal = if page.undoable {
+            host.chat.reversal(page.id).map_err(WebError::internal)?
+        } else {
+            None
+        };
+        let event = reversal.ok_or(WebError(
+            StatusCode::CONFLICT,
+            "this decision cannot be undone",
+        ))?;
+        blocking(move || {
+            let source = format!("web-undo/{}", uuid::Uuid::new_v4());
+            user.host
+                .memory
+                .put_source(
+                    &source,
+                    &serde_json::json!({"user":user.id,"undo":event}).to_string(),
+                )
+                .map_err(WebError::internal)?;
+            user.host
+                .memory
+                .curator()
+                .and_then(|curator| curator.undo_tag_merge(&source, event))
+                .map_err(inbox::curation_error)?;
+            Ok(())
+        })
+        .await?;
+        chat::reconcile(&host).await.map_err(WebError::internal)?;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
+    .map_err(WebError::internal)?
+}
+
+fn decision_page(
+    host: &crate::UserHost,
+    target: ChatPageRevision,
+) -> WebResult<(ChatLink, DecisionPage)> {
+    let link = ChatLink {
+        message: target.message,
+        page: Some(target.page),
+    };
+    let msg = host
+        .chat
+        .get(link)
+        .map_err(WebError::internal)?
+        .ok_or_else(WebError::missing)?;
+    let page = msg
+        .body
+        .pages()
+        .iter()
+        .find(|page| page.id == target.page)
+        .ok_or_else(WebError::missing)?;
+    if page.revision != target.revision {
+        return Err(WebError::stale());
+    }
+    Ok((link, page.clone()))
+}

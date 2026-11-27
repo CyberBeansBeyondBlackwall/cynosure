@@ -1,0 +1,217 @@
+//! Data rendered by chat clients as text and entity links, never markup.
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+use uuid::Uuid;
+
+macro_rules! id {
+    ($name:ident) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+        #[serde(transparent)]
+        pub struct $name(#[ts(type = "string")] pub Uuid);
+    };
+}
+id!(MessageId);
+id!(PageId);
+id!(ChatEntityId);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TextPart {
+    Text { text: String },
+    Entity { id: ChatEntityId, label: String },
+}
+pub type ChatText = Vec<TextPart>;
+
+pub fn plain(text: impl Into<String>) -> ChatText {
+    vec![TextPart::Text { text: text.into() }]
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ChatLink {
+    pub message: MessageId,
+    pub page: Option<PageId>,
+}
+
+impl ChatLink {
+    /// Relative destination; transport supplies the deployment's origin.
+    pub fn href(self) -> String {
+        match self.page {
+            Some(page) => format!("/?chat={}&page={}", self.message.0, page.0),
+            None => format!("/?chat={}", self.message.0),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ChatDraft {
+    pub caption: ChatText,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum DecisionState {
+    Pending,
+    Approved,
+    Rejected,
+    Revising,
+    Closed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum DecisionKind {
+    DraftReview,
+    ExactApproval,
+    Structure,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct DecisionCard {
+    pub question: ChatText,
+    pub extra: Option<ChatText>,
+    pub draft: Option<ChatDraft>,
+    pub yes_label: String,
+    pub no_label: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct DecisionPage {
+    pub id: PageId,
+    pub revision: u32,
+    pub kind: DecisionKind,
+    pub card: DecisionCard,
+    pub previous_drafts: Vec<ChatDraft>,
+    pub state: DecisionState,
+    pub undoable: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct DoneWithoutYou {
+    pub action: ChatText,
+    pub reason: ChatText,
+    pub rule: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DayEntry {
+    Meeting {
+        title: String,
+        start: String,
+        end: String,
+    },
+    Free {
+        start: String,
+        end: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ChatBody {
+    User {
+        text: String,
+        read_by_assistant: bool,
+        reaction: Option<String>,
+    },
+    Assistant {
+        text: ChatText,
+    },
+    Service {
+        text: ChatText,
+    },
+    Decisions {
+        pages: Vec<DecisionPage>,
+    },
+    Morning {
+        date: String,
+        time_zone: String,
+        pages: Vec<DecisionPage>,
+        done: Vec<DoneWithoutYou>,
+        day: Vec<DayEntry>,
+    },
+}
+
+impl ChatBody {
+    pub fn pages(&self) -> &[DecisionPage] {
+        match self {
+            Self::Decisions { pages } | Self::Morning { pages, .. } => pages,
+            _ => &[],
+        }
+    }
+    pub fn page_mut(&mut self, id: PageId) -> Option<&mut DecisionPage> {
+        match self {
+            Self::Decisions { pages } | Self::Morning { pages, .. } => {
+                pages.iter_mut().find(|p| p.id == id)
+            }
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ChatMessage {
+    pub id: MessageId,
+    /// Creation sequence (for keyset pagination); not changed by updates.
+    pub position: String,
+    /// Unix milliseconds from the provisioned user clock.
+    pub at_ms: String,
+    pub read_by_user: bool,
+    pub reply_to: Option<ChatLink>,
+    pub body: ChatBody,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct ChatChange {
+    pub sequence: String,
+    pub created: bool,
+    pub message: ChatMessage,
+    /// Set only on creation and only by an opted-in producer.
+    pub notification: Option<ChatNotification>,
+    pub pending_count: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct ChatNotification {
+    pub text: String,
+    pub target: ChatLink,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct ChatHistory {
+    pub messages: Vec<ChatMessage>,
+    pub next_before: Option<String>,
+    pub cursor: String,
+    pub pending_count: u32,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ChatSend {
+    pub text: String,
+    pub reply_to: Option<ChatLink>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ChatPageRevision {
+    pub message: MessageId,
+    pub page: PageId,
+    pub revision: u32,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ChatDecision {
+    pub target: ChatPageRevision,
+    pub answer: ChatAnswer,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatAnswer {
+    Yes,
+    No,
+}

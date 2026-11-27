@@ -1,4 +1,5 @@
-mod inbox;
+mod chat;
+pub(crate) mod inbox;
 mod memory;
 
 use std::{path::PathBuf, sync::Arc};
@@ -67,6 +68,12 @@ impl FromRequestParts<MockUser> for SelectedUser {
 
 pub fn router(user: MockUser, assets: PathBuf) -> Router {
     let api = Router::new()
+        .route("/chat", get(chat::history).post(chat::send))
+        .route("/chat/events", get(chat::events))
+        .route("/chat/messages/{message}", get(chat::message))
+        .route("/chat/messages/{message}/read", post(chat::read))
+        .route("/chat/decisions", post(chat::decide))
+        .route("/chat/decisions/undo", post(chat::undo))
         .route("/inbox", get(inbox::get_inbox))
         .route("/events", get(inbox::events))
         .route("/decisions", post(inbox::decide))
@@ -110,7 +117,7 @@ async fn local_request(request: Request, next: Next) -> Response {
 }
 
 #[derive(Debug)]
-struct WebError(StatusCode, &'static str);
+pub(crate) struct WebError(StatusCode, &'static str);
 
 type WebResult<T> = Result<T, WebError>;
 
@@ -122,7 +129,7 @@ impl WebError {
         Self(StatusCode::NOT_FOUND, "not found")
     }
     fn stale() -> Self {
-        Self(StatusCode::CONFLICT, "decision is stale; refresh the inbox")
+        Self(StatusCode::CONFLICT, "decision is stale; refresh")
     }
     fn internal(err: impl std::fmt::Display) -> Self {
         eprintln!("web request: {err}");

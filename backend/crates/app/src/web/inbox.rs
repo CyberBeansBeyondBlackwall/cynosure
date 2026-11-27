@@ -109,7 +109,7 @@ fn question_dto(q: cynosure_memory_store::OpenQuestion) -> api::Question {
     }
 }
 
-fn present_approval(request: ApprovalRequest) -> WebResult<api::Approval> {
+pub(crate) fn present_approval(request: ApprovalRequest) -> WebResult<api::Approval> {
     let text = |key| match request.inputs.get(key) {
         Some(Value::Text(value)) => Some(value.clone()),
         _ => None,
@@ -206,6 +206,23 @@ pub(super) async fn decide(
     body: Result<Json<api::Decision>, JsonRejection>,
 ) -> WebResult<StatusCode> {
     let Json(decision) = body?;
+    tokio::spawn(async move {
+        let host = user.host.clone();
+        let _guard = host.chat_sync.lock().await;
+        crate::chat::reconcile(&host)
+            .await
+            .map_err(WebError::internal)?;
+        apply(user, decision).await?;
+        crate::chat::reconcile(&host)
+            .await
+            .map_err(WebError::internal)?;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
+    .map_err(WebError::internal)?
+}
+
+pub(crate) async fn apply(user: MockUser, decision: api::Decision) -> WebResult<()> {
     match decision {
         api::Decision::Approval {
             run,
@@ -259,7 +276,7 @@ pub(super) async fn decide(
             blocking(move || decide_structure(user, event, &key, target.as_deref())).await?;
         }
     }
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
 
 fn required_event(event: &str) -> WebResult<i64> {
@@ -350,7 +367,7 @@ pub(super) async fn preview(
     .await
 }
 
-fn curation_error(err: MemoryError) -> WebError {
+pub(super) fn curation_error(err: MemoryError) -> WebError {
     match err {
         MemoryError::Invalid(_) => WebError::stale(),
         err => WebError::internal(err),

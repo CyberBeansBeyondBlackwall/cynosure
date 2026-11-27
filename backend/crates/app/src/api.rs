@@ -208,6 +208,30 @@ pub fn typescript() -> String {
         <Json as TS>::name() + " = " + &<Json as TS>::inline()
     )
     .unwrap();
+    use cynosure_contract::chat::*;
+    emit!(
+        MessageId,
+        PageId,
+        ChatEntityId,
+        TextPart,
+        ChatLink,
+        ChatDraft,
+        DecisionKind,
+        DecisionState,
+        DecisionCard,
+        DecisionPage,
+        DoneWithoutYou,
+        DayEntry,
+        ChatBody,
+        ChatMessage,
+        ChatChange,
+        ChatNotification,
+        ChatHistory,
+        ChatSend,
+        ChatPageRevision,
+        ChatDecision,
+        ChatAnswer
+    );
     emit!(
         Inbox,
         crate::morning_digest::DigestDay,

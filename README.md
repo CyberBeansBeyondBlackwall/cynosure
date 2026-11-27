@@ -207,3 +207,9 @@ create schedules, and the offline examples do not send mail.
 When calendar reschedule and the digest are enabled in the same host, the
 Inbox shows the digest alongside pending requests. A digest notification
 completes automatically; a calendar request still waits for a browser decision.
+
+## Chat backend
+
+The local browser server exposes a durable typed chat API alongside the
+existing Inbox. See [the chat API contract](docs/chat-api.md) for pagination,
+streaming, decisions, producer inputs, and downstream integration points.
