@@ -70,6 +70,10 @@ pub struct Counts {
     pub tasks: usize,
     pub meetings: usize,
     pub mail: usize,
+    pub linked_senders: usize,
+    pub attendee_rows: usize,
+    pub linked_attendees: usize,
+    pub meetings_with_attendees: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,25 +88,27 @@ struct Plan {
     changes: Vec<PlannedSlot>,
     inbound: Vec<Value>,
     counts: Counts,
+    mailboxes: BTreeSet<String>,
+    directory: BTreeMap<String, String>,
 }
 
 #[derive(serde::Serialize)]
 struct PlannedSlot {
     source: String,
     key: String,
-    name: &'static str,
+    name: String,
     type_id: &'static str,
     fields: Bindings,
-    owner_key: Option<String>,
+    reference: Option<(&'static str, String)>,
 }
 
 impl PlannedSlot {
     fn write(self, memory: &MemoryStore) -> Result<()> {
         let entity = memory.reserve_entity(NAMESPACE, &self.key)?;
         let mut fields = self.fields;
-        if let Some(key) = self.owner_key {
+        if let Some((field, key)) = self.reference {
             fields.insert(
-                "owner".into(),
+                field.into(),
                 Value::EntityRef(memory.reserve_entity(NAMESPACE, &key)?),
             );
         }
@@ -110,7 +116,7 @@ impl PlannedSlot {
             &self.source,
             SlotChange::Set {
                 entity,
-                name: self.name.try_into()?,
+                name: self.name.as_str().try_into()?,
                 slot: Slot {
                     type_id: self.type_id.into(),
                     value: Value::Record(fields),
@@ -180,22 +186,20 @@ impl Plan {
         plan.sources.insert(PROFILE_SOURCE.into(), profile);
         let calendar_text = member(&mut zip, "calendar.ics")?;
         let meetings = calendar::parse(&calendar_text)?;
-        let mut addresses = BTreeMap::<&str, BTreeMap<&str, &str>>::new();
-        for meeting in &meetings {
-            for (person, email) in &meeting.attendees {
-                addresses
-                    .entry(person)
-                    .or_default()
-                    .insert(email, &meeting.uid);
-            }
-        }
         let org = member(&mut zip, "org_structure.csv")?;
         let mut people = BTreeMap::new();
-        for row in csv_rows(
-            &org,
-            "org_structure.csv",
-            &["id", "name", "position", "role_for_leader", "reports_to"],
-        )? {
+        let mut org_reader = csv::Reader::from_reader(org.as_bytes());
+        let has_email = org_reader
+            .headers()
+            .map_err(|_| "org_structure.csv: invalid header")?
+            .iter()
+            .any(|h| h == "email");
+        let mut columns = vec!["id", "name", "position", "role_for_leader", "reports_to"];
+        if has_email {
+            columns.push("email");
+        }
+        let mut explicit = BTreeMap::<String, Vec<(String, String)>>::new();
+        for row in csv_rows(&org, "org_structure.csv", &columns)? {
             let id = identity("person", row.fields[0].as_str());
             let source = plan.source(
                 "org_structure.csv",
@@ -218,19 +222,28 @@ impl Plan {
                     ("reports_to", text(row.fields[4].as_str())),
                 ],
             );
-            if let Some(emails) = addresses.get(row.fields[1].as_str())
-                && emails.len() == 1
-                && let Some((email, uid)) = emails.first_key_value()
-            {
+            if let Some(email) = row.fields.get(5).and_then(|value| normalize_mailbox(value)) {
+                explicit.entry(email).or_default().push((id, source));
+            }
+            plan.counts.people += 1;
+        }
+        for (email, rows) in explicit {
+            if let [(id, source)] = rows.as_slice() {
+                plan.directory.insert(email.clone(), id.clone());
                 plan.set(
-                    &source_id("calendar.ics", uid),
-                    &id,
+                    source,
+                    id,
                     (CONTACT_SLOT, "Contact"),
-                    [("email", text(email))],
+                    [("email", text(&email))],
+                );
+                plan.set(
+                    source,
+                    id,
+                    ("mailbox", "ProfileMailbox"),
+                    [("email", text(&email))],
                 );
                 plan.counts.contacts += 1;
             }
-            plan.counts.people += 1;
         }
         let tasks = member(&mut zip, "tasks.csv")?;
         for row in csv_rows(
@@ -259,7 +272,7 @@ impl Plan {
             plan.changes
                 .last_mut()
                 .expect("assignment was planned")
-                .owner_key = Some(owner.clone());
+                .reference = Some(("owner", owner.clone()));
             plan.set(
                 &source,
                 &id,
@@ -273,16 +286,48 @@ impl Plan {
         }
         for meeting in meetings {
             let source = plan.source("calendar.ics", &meeting.uid, meeting.original.into())?;
+            let key = identity("meeting", &meeting.uid);
+            let start = timestamp(meeting.start)?;
+            let end = timestamp(meeting.end)?;
             plan.set(
                 &source,
-                &identity("meeting", &meeting.uid),
+                &key,
                 ("meeting", "Meeting"),
                 [
-                    ("summary", Value::Text(meeting.summary)),
-                    ("start", timestamp(meeting.start)?),
-                    ("end", timestamp(meeting.end)?),
+                    ("summary", text(&meeting.summary)),
+                    ("start", start.clone()),
+                    ("end", end.clone()),
                 ],
             );
+            plan.set(
+                &source,
+                &key,
+                ("profile_meeting", "ProfileMeeting"),
+                [
+                    ("title", text(&meeting.summary)),
+                    ("start", start),
+                    ("end", end),
+                    ("about", text(&meeting.about)),
+                ],
+            );
+            let mut seen = BTreeSet::new();
+            for (index, address) in meeting.attendees.iter().enumerate() {
+                plan.counts.attendee_rows += 1;
+                if let Some(target) = plan.mailbox(&source, address) {
+                    plan.counts.linked_attendees += 1;
+                    if seen.insert(target.clone()) {
+                        plan.link(
+                            &source,
+                            &key,
+                            format!("attendee_{index}"),
+                            "ProfileAttendee",
+                            [],
+                            target,
+                        );
+                    }
+                }
+            }
+            plan.counts.meetings_with_attendees += usize::from(!seen.is_empty());
             plan.counts.meetings += 1;
         }
         let inbox = member(&mut zip, "inbox.csv")?;
@@ -299,6 +344,17 @@ impl Plan {
             )
             .map_err(|_| "inbox.csv: invalid received timestamp")?;
             let source = plan.source("inbox.csv", id, serde_json::to_string_pretty(&allowed)?)?;
+            if let Some(target) = plan.mailbox(&source, allowed["from_email"]) {
+                plan.link(
+                    &source,
+                    &identity("mail-source", id),
+                    "sender".into(),
+                    "ProfileSender",
+                    [("evidence", text(&source))],
+                    target,
+                );
+                plan.counts.linked_senders += 1;
+            }
             let mut fields: Bindings = allowed
                 .into_iter()
                 .map(|(k, v)| (k.into(), text(v)))
@@ -322,23 +378,54 @@ impl Plan {
         Ok(id)
     }
 
+    fn mailbox(&mut self, source: &str, address: &str) -> Option<String> {
+        let email = normalize_mailbox(address)?;
+        if let Some(key) = self.directory.get(&email) {
+            return Some(key.clone());
+        }
+        let key = identity("mailbox", &email);
+        if self.mailboxes.insert(email.clone()) {
+            self.set(
+                source,
+                &key,
+                ("mailbox", "ProfileMailbox"),
+                [("email", text(&email))],
+            );
+            self.counts.contacts += 1;
+        }
+        Some(key)
+    }
+
+    fn link<const N: usize>(
+        &mut self,
+        source: &str,
+        key: &str,
+        slot: String,
+        kind: &'static str,
+        fields: [(&'static str, Value); N],
+        target: String,
+    ) {
+        self.set(source, key, (slot, kind), fields);
+        self.changes.last_mut().expect("link planned").reference = Some(("target", target));
+    }
+
     fn set(
         &mut self,
         source: &str,
         key: &str,
-        (name, type_id): (&'static str, &'static str),
+        (name, type_id): (impl Into<String>, &'static str),
         fields: impl IntoIterator<Item = (&'static str, Value)>,
     ) {
         self.changes.push(PlannedSlot {
             source: source.into(),
             key: key.into(),
-            name,
+            name: name.into(),
             type_id,
             fields: fields
                 .into_iter()
                 .map(|(key, value)| (key.into(), value))
                 .collect(),
-            owner_key: None,
+            reference: None,
         });
     }
 
@@ -390,6 +477,32 @@ impl Plan {
             already_imported: false,
         })
     }
+}
+
+// Conservative bare addr-spec subset. Do not fold the local part, strip
+// plus tags, infer from display names, or interpret URI query parameters.
+pub(crate) fn normalize_mailbox(address: &str) -> Option<String> {
+    let address = address.trim();
+    let (local, domain) = address.split_once('@')?;
+    if address.len() > 254
+        || local.is_empty()
+        || local.len() > 64
+        || local.split('.').any(str::is_empty)
+        || !local
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._+-".contains(&c))
+        || !domain.contains('.')
+        || !domain.split('.').all(|part| {
+            !part.is_empty()
+                && part.len() <= 63
+                && !part.starts_with('-')
+                && !part.ends_with('-')
+                && part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        })
+    {
+        return None;
+    }
+    Some(format!("{local}@{}", domain.to_ascii_lowercase()))
 }
 
 fn text(value: &str) -> Value {

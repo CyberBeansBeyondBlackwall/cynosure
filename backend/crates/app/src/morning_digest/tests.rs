@@ -167,6 +167,9 @@ async fn scheduled_digest_counts_exact_boundaries_and_exposes_live_choices() {
         Ordering::Relaxed,
     );
     assert!(inbox().await.morning_digest.is_none());
+    let day_url = format!("{url}/chat/day");
+    let before = client.get(&day_url).send().await.unwrap();
+    assert_eq!(before.status(), reqwest::StatusCode::NOT_FOUND);
     clock.0.store(
         at("2026-12-08T08:30:00+03:00").timestamp_millis(),
         Ordering::Relaxed,
@@ -209,6 +212,17 @@ async fn scheduled_digest_counts_exact_boundaries_and_exposes_live_choices() {
     };
     assert_eq!(date, "2026-12-08");
     assert_eq!(day.len(), 2);
+    // `/день` reads the same widget afresh; the collector does not group.
+    let fresh: cynosure_contract::chat::ChatDay = client
+        .get(&day_url)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!((fresh.date.as_str(), &fresh.day), ("2026-12-08", &day));
+    assert!(fresh.day_groups.is_empty());
     assert!(host.chat.changes(0, 100).unwrap().iter().any(|c| {
         c.notification
             .as_ref()

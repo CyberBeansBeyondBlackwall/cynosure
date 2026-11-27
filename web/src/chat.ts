@@ -5,6 +5,7 @@ import type {
   AutomationRule,
   ChatAnswer,
   ChatChange,
+  ChatDay,
   ChatDecisionRevision,
   ChatLink,
   ChatMessage,
@@ -37,7 +38,6 @@ import {
   contactView,
   decisionDeck,
   plain,
-  profileDetails,
   rich,
   sectionTitle,
 } from "./chat-cards";
@@ -50,7 +50,13 @@ import {
   pendingLabel,
   unread,
 } from "./chat-data";
-import { type DayDetails, dayView } from "./chat-day";
+import {
+  type DayDetails,
+  dayApi,
+  dayCommandView,
+  dayView,
+  meetingFallback,
+} from "./chat-day";
 import {
   accountHeaders,
   chatOutbox,
@@ -69,6 +75,7 @@ import {
   todoLists,
   todoWidget,
 } from "./chat-todo";
+import { type EntityOpen, entityApi, entityBody } from "./entity-sheet";
 import {
   type ScenarioSheet,
   scenarioApi,
@@ -77,6 +84,7 @@ import {
   scenarioLine,
   scenarioList,
 } from "./scenario-views";
+import { sheetHandle, sheetStack } from "./sheet-stack";
 import { slashComposer } from "./slash-menu";
 import { alert, button } from "./ui";
 
@@ -98,9 +106,14 @@ type Sheet =
     }
   | TodoSheet
   | ScenarioSheet
-  | { kind: "entity"; label: string; data?: Result<EntityProfile> }
+  | {
+      kind: "entity";
+      request: EntityOpen;
+      data?: Result<EntityProfile>;
+      fallback?: DayDetails;
+    }
   | WorkSheet
-  | { kind: "calendar"; details: DayDetails }
+  | { kind: "calendar"; details: DayDetails; pending?: boolean }
   | { kind: "assistant" }
   | { kind: "offer"; target: ChatLink }
   | { kind: "edit-rule" };
@@ -112,6 +125,17 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
   const log = chatLog();
   const selected = new Map<string, string>();
   const workReports = new Map<string, Result<AssistantWork> | undefined>();
+  const days = new Map<string, Result<ChatDay> | undefined>();
+  async function loadDay(id: string) {
+    if (days.has(id)) return;
+    days.set(id, undefined);
+    const day = await dayApi.latest();
+    if (!active) return;
+    const follow = atEnd();
+    days.set(id, day);
+    render();
+    if (follow) end();
+  }
   async function loadWork(id: string, saved = false) {
     workReports.set(id, undefined);
     const report = await (saved ? workApi.savedReport(id) : workApi.report(id));
@@ -135,7 +159,12 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
   const deciding = new Set<string>();
   let openedFrom: HTMLElement | null = null;
   let sheet: Sheet | null = null;
-  const sheetParents: Sheet[] = [];
+  const stack = sheetStack<Sheet>();
+  const pageKeys = new WeakMap<Sheet, number>();
+  let pageKey = 0;
+  let entering = false;
+  const titleElement = () =>
+    document.querySelector<HTMLElement>("#chat-sheet-title");
   let preferences: Result<AssistantProfile> | undefined;
   let preferencesBusy = false;
   let preferencesRead = 0;
@@ -193,9 +222,8 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
   }
   function reloadPreferences() {
     // A rule's line number may now refer to a different rule.
-    while (sheetParents.at(-1)?.kind === "assistant-preference")
-      sheetParents.pop();
-    sheet = sheetParents.pop() ?? null;
+    stack.discard((page) => page.kind === "assistant-preference");
+    backSheet();
     void refreshPreferences();
   }
   let todos: TodoView | undefined;
@@ -222,14 +250,13 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
     render();
   }
   function pushSheet(next: Sheet) {
-    if (sheet) sheetParents.push(sheet);
+    if (sheet) stack.push(sheet, titleElement()?.textContent ?? "Назад");
     show(next);
   }
   function todoSender(row: TodoRow) {
     if (row.content.kind !== "mail") return;
     const { person, sender } = row.content;
-    if (person) void profile(person, sender, Boolean(sheet));
-    else pushSheet({ kind: "todo-sender", row });
+    if (person) profile(person, sender);
   }
   function todoActions(message: string) {
     return {
@@ -622,12 +649,16 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
     end();
   }
   function show(next: Sheet) {
-    if (!sheet) openedFrom = document.activeElement as HTMLElement;
+    entering = !sheet;
+    if (entering) openedFrom = document.activeElement as HTMLElement;
+    if (!pageKeys.has(next)) pageKeys.set(next, ++pageKey);
     sheet = next;
     ruleError = null;
     render();
     const modal = document.querySelector<HTMLDialogElement>(".chat-sheet");
     if (modal && !modal.open) modal.showModal();
+    if (modal?.hasAttribute("data-fixed"))
+      titleElement()?.focus({ preventScroll: true });
   }
   function requestDismiss() {
     if (sheet?.kind === "offer") void saveRule("ask");
@@ -770,29 +801,63 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
   function dismiss() {
     document.querySelector<HTMLDialogElement>(".chat-sheet")?.close();
     sheet = null;
-    sheetParents.length = 0;
+    stack.clear();
     render();
     openedFrom?.focus({ preventScroll: true });
     openedFrom = null;
   }
-  async function profile(id: string, label: string, nested = false) {
-    const opening: Sheet = { kind: "entity", label };
-    if (nested) pushSheet(opening);
-    else show(opening);
-    const data = await chatApi.profile(id);
-    if (sheet === opening) {
-      sheet = { ...opening, data };
+  async function openEntity(request: EntityOpen, fallback?: DayDetails) {
+    const opening: Sheet = { kind: "entity", request, fallback };
+    pushSheet(opening);
+    opening.data = await entityApi.load(request);
+    if (active && sheet === opening) render();
+  }
+  function profile(id: string, label: string) {
+    void openEntity({ id, label });
+  }
+  async function openMeeting(details: DayDetails) {
+    const opening: Sheet = {
+      kind: "calendar",
+      details,
+      pending: Boolean(details.meeting),
+    };
+    pushSheet(opening);
+    if (!details.meeting) return;
+    const identity = await entityApi.meeting(details.meeting);
+    if (!active || sheet !== opening) return;
+    if (!identity.ok) {
+      opening.pending = false;
       render();
+      return;
     }
+    const request: EntityOpen = {
+      id: identity.value.id,
+      label: details.title,
+      context: "calendar",
+      focus: ["agenda"],
+      heading: {
+        timeZone: details.zone,
+        ...(details.group ? { group: { label: details.group } } : {}),
+      },
+    };
+    const data = await entityApi.load(request);
+    if (!active || sheet !== opening) return;
+    const resolved: Sheet = {
+      kind: "entity",
+      request,
+      data,
+      fallback: details,
+    };
+    pageKeys.set(resolved, pageKeys.get(opening) ?? ++pageKey);
+    sheet = resolved;
+    render();
   }
   function backSheet() {
-    sheet = sheetParents.pop() ?? null;
-    render();
-    const modal = document.querySelector<HTMLDialogElement>(".chat-sheet");
-    if (modal) modal.scrollTop = 0;
-    modal
-      ?.querySelector<HTMLElement>(".chat-sheet-head button")
-      ?.focus({ preventScroll: true });
+    if (!stack.parent()) return dismiss();
+    stack.back((page) => {
+      sheet = page;
+      render();
+    });
   }
   function sheetView(open: Sheet) {
     let title: string;
@@ -830,23 +895,17 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
         title = "Списки";
         content = todoLists(todos, todoActions(open.message));
         break;
-      case "todo-sender":
-        title =
-          open.row.content.kind === "mail"
-            ? open.row.content.sender
-            : "Отправитель";
-        content = [
-          h(
-            "p",
-            open.row.content.kind === "mail" ? open.row.content.email : "",
-          ),
-        ];
-        break;
       case "todo-detail": {
         const item = open.row.content;
         title = item.kind === "mail" ? item.subject : item.title;
         content = todoDetails(open, {
-          profile: (id, label) => void profile(id, label, true),
+          profile: (id, label) =>
+            void openEntity({
+              id,
+              label,
+              context: "tasks",
+              focus: ["status", "due"],
+            }),
           sender: () => todoSender(open.row),
           discuss: () => {
             dismiss();
@@ -859,24 +918,32 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
         break;
       }
       case "entity":
-        title = open.data?.ok ? open.data.value.name.text : open.label;
+        title = open.data?.ok ? open.data.value.name.text : open.request.label;
         content = open.data?.ok
-          ? profileDetails(open.data.value)
-          : open.data
-            ? [
-                alert(
-                  open.data.status === 404
-                    ? "Профиль недоступен."
-                    : open.data.message,
-                ),
-              ]
-            : [h("p.muted", { attrs: { role: "status" } }, "Загрузка…")];
+          ? entityBody(
+              open.data.value,
+              open.request,
+              (request) => void openEntity(request),
+            )
+          : open.fallback && open.data?.status === 404
+            ? meetingFallback(open.fallback)
+            : open.data
+              ? [
+                  alert(
+                    open.data.status === 404
+                      ? "Профиль недоступен."
+                      : open.data.message,
+                  ),
+                ]
+              : [h("p.muted", { attrs: { role: "status" } }, "Загрузка…")];
         break;
       case "calendar":
         title = open.details.title;
         content = [
-          h("p", open.details.interval),
-          h("p.muted", open.details.zone),
+          ...meetingFallback(open.details),
+          ...(open.pending
+            ? [h("p.muted", { attrs: { role: "status" } }, "Загрузка…")]
+            : []),
         ];
         break;
       case "work-details":
@@ -1037,35 +1104,58 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
         open.kind === "edit-rule")
     )
       content.push(alert(ruleError));
+    const playEnter = entering;
+    entering = false;
+    const fixed = !["decision-edit", "offer", "edit-rule"].includes(open.kind);
+    const parent = stack.parent();
+    const back = backSheet;
+    const previous =
+      parent && button(`‹ ${parent.title}`, back, preferencesBusy);
     return h(
       "dialog.chat-sheet",
       {
-        attrs: { "aria-labelledby": "chat-sheet-title" },
+        attrs: {
+          "aria-labelledby": "chat-sheet-title",
+          "data-fixed": fixed,
+          "data-enter": playEnter && fixed,
+        },
         on: {
-          cancel: (e: Event) => {
-            e.preventDefault();
-            requestDismiss();
+          cancel: (event: Event) => {
+            event.preventDefault();
+            if (parent) back();
+            else requestDismiss();
           },
-          click: (e: MouseEvent) => {
-            if (e.target === e.currentTarget) requestDismiss();
+          click: (event: MouseEvent) => {
+            if (event.target === event.currentTarget) requestDismiss();
           },
         },
       },
       [
-        h("div.chat-sheet-content", [
-          h("div.chat-sheet-handle", { attrs: { "aria-hidden": "true" } }),
-          h("div.chat-sheet-head", [
-            h("h2#chat-sheet-title", title),
-            sheetParents.length
-              ? button(
-                  `‹ ${sheetParents.at(-1)?.kind === "todo-lists" ? "Списки" : "Назад"}`,
-                  backSheet,
-                  preferencesBusy,
-                )
-              : button("Закрыть", requestDismiss, ruleBusy),
-          ]),
-          ...content,
-        ]),
+        h(
+          "div.chat-sheet-content",
+          fixed
+            ? [
+                sheetHandle(requestDismiss),
+                h(
+                  "div.chat-sheet-nav.chat-sheet-head",
+                  previous ? [previous] : [],
+                ),
+                h("div.chat-sheet-scroll", { key: pageKeys.get(open) }, [
+                  h("h2#chat-sheet-title", { attrs: { tabindex: -1 } }, title),
+                  ...content,
+                ]),
+              ]
+            : [
+                h("div.chat-sheet-handle", {
+                  attrs: { "aria-hidden": "true" },
+                }),
+                h("div.chat-sheet-head", [
+                  h("h2#chat-sheet-title", title),
+                  ...(previous ? [previous] : []),
+                ]),
+                ...content,
+              ],
+        ),
       ],
     );
   }
@@ -1205,7 +1295,7 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
           ),
           h("div.chat-section", [
             sectionTitle("День", "day"),
-            dayView(body, (details) => show({ kind: "calendar", details })),
+            dayView(body, (details) => void openMeeting(details)),
           ]),
         ]);
         break;
@@ -1246,6 +1336,11 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
         sectionTitle("Списки", "task"),
         ...todoLists(todos, todoActions(id)),
       ]);
+    if (dayCommand)
+      content = dayCommandView(
+        days.get(id),
+        (details) => void openMeeting(details),
+      );
     if (workCommand)
       content = workView(
         workReports.get(id),
@@ -1270,28 +1365,11 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
           : [h("p.chat-section-empty.muted", "Нет решений.")]),
       ]);
     }
-    if (dayCommand) {
-      // The day lives in the morning summary; show today's, never a stale one.
-      const morning = log
-        .ordered()
-        .map((m) => m.body)
-        .filter((b) => b.kind === "morning")
-        .at(-1);
-      const today =
-        morning &&
-        new Intl.DateTimeFormat("en-CA", {
-          timeZone: morning.time_zone,
-        }).format(instant(message)) === morning.date;
-      content = h("section.chat-section", [
-        sectionTitle("День", "day"),
-        morning && today
-          ? dayView(morning, (details) => show({ kind: "calendar", details }))
-          : h(
-              "p.chat-section-empty.muted",
-              "Расписание на сегодня появится с утренней сводкой.",
-            ),
-      ]);
-    }
+    if (dayCommand)
+      content = dayCommandView(
+        days.get(id),
+        (details) => void openMeeting(details),
+      );
     const commandWidget =
       dayCommand ||
       todoCommand ||
@@ -1314,7 +1392,8 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
         class: { "chat-user": isUser, "chat-service": isService && !widget },
         hook: {
           insert: () => {
-            if (isService && !commandWidget) {
+            if (dayCommand) void loadDay(id);
+            else if (isService && !commandWidget) {
               void loadRuleLinks(id);
               void loadPreferenceNotice(id);
             }

@@ -123,6 +123,63 @@ pub(super) fn show(inputs: &Bindings) -> Result<(ChatBody, Option<String>)> {
     ))
 }
 
+/// Meetings in time order with the agent's grouping. The gaps stay in the
+/// payload for older readers; the widget draws only meetings.
+pub(crate) fn day_entries(
+    digest: &morning_digest::DigestDay,
+) -> Result<(Vec<DayEntry>, Vec<DayGroup>)> {
+    if digest.groups.len() > DAY_GROUPS_MAX {
+        return Err(format!("day has more than {DAY_GROUPS_MAX} groups").into());
+    }
+    if digest.groups.iter().any(|g| g.label.trim().is_empty()) {
+        return Err("day group without a legend label".into());
+    }
+    let mut meetings = digest
+        .meetings
+        .iter()
+        .map(|m| {
+            if m.group
+                .is_some_and(|g| usize::from(g) >= digest.groups.len())
+            {
+                return Err(format!("meeting «{}» names a missing day group", m.title).into());
+            }
+            Ok((
+                m.start.parse::<chrono::DateTime<chrono::FixedOffset>>()?,
+                m.end.parse::<chrono::DateTime<chrono::FixedOffset>>()?,
+                m,
+            ))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    meetings.sort_by_key(|(start, _, _)| *start);
+    let mut day = vec![];
+    let mut end: Option<chrono::DateTime<chrono::FixedOffset>> = None;
+    for (start, until, meeting) in meetings {
+        if let Some(previous) = end
+            && previous < start
+        {
+            day.push(DayEntry::Free {
+                start: previous.to_rfc3339(),
+                end: start.to_rfc3339(),
+            });
+        }
+        end = Some(end.map_or(until, |previous| previous.max(until)));
+        day.push(DayEntry::Meeting {
+            title: meeting.title.clone(),
+            start: meeting.start.clone(),
+            end: meeting.end.clone(),
+            group: meeting.group,
+        });
+    }
+    let groups = digest
+        .groups
+        .iter()
+        .map(|g| DayGroup {
+            label: g.label.clone(),
+        })
+        .collect();
+    Ok((day, groups))
+}
+
 pub(crate) async fn publish_command(host: &UserHost, command: &ReceivedCommand) -> Result<()> {
     let key = format!("web/{}", command.sequence());
     if host.chat.published(&key)? {
@@ -148,36 +205,7 @@ pub(crate) async fn publish_command(host: &UserHost, command: &ReceivedCommand) 
             let digest = morning_digest::DigestDay::decode(
                 command.inputs().get("day").ok_or("missing morning day")?,
             )?;
-            let mut meetings = digest
-                .meetings
-                .into_iter()
-                .map(|m| {
-                    Ok((
-                        m.start.parse::<chrono::DateTime<chrono::FixedOffset>>()?,
-                        m.end.parse::<chrono::DateTime<chrono::FixedOffset>>()?,
-                        m,
-                    ))
-                })
-                .collect::<Result<Vec<_>>>()?;
-            meetings.sort_by_key(|(start, _, _)| *start);
-            let mut day = vec![];
-            let mut end: Option<chrono::DateTime<chrono::FixedOffset>> = None;
-            for (start, until, meeting) in meetings {
-                if let Some(previous) = end
-                    && previous < start
-                {
-                    day.push(DayEntry::Free {
-                        start: previous.to_rfc3339(),
-                        end: start.to_rfc3339(),
-                    });
-                }
-                end = Some(end.map_or(until, |previous| previous.max(until)));
-                day.push(DayEntry::Meeting {
-                    title: meeting.title,
-                    start: meeting.start,
-                    end: meeting.end,
-                });
-            }
+            let (day, day_groups) = day_entries(&digest)?;
             let effects = morning_digest::completed_rows(
                 host,
                 &command.invocation().run,
@@ -203,6 +231,7 @@ pub(crate) async fn publish_command(host: &UserHost, command: &ReceivedCommand) 
                 pages: pages.iter().map(|(_, page)| page.clone()).collect(),
                 done,
                 day,
+                day_groups,
             };
             (body, Some("Утренняя сводка".into()), pages)
         }

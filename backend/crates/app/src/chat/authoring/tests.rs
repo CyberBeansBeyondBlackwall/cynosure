@@ -153,7 +153,13 @@ fn mail_value(address: &str, role: &str, subject: &str) -> Value {
 async fn checked_trial_and_exact_yes_are_required_for_matching_mail() -> Result<()> {
     let (dir, storage) = setup()?;
     let archive = dir.path().join("synthetic.zip");
-    crate::demo_import::tests::archive(&archive, "synthetic", "historical match", "Test Person");
+    crate::demo_import::tests::archive_with_contact(
+        &archive,
+        "synthetic",
+        "historical match",
+        "Test Person",
+        true,
+    );
     crate::demo_import::import(&archive, &storage.path).await?;
     let host = open(&storage)?;
     let mail = mail::register(&mut storage.open_channels()?)?;
@@ -417,7 +423,13 @@ async fn directory_mapping_rejects_no_evidence_ambiguity_and_model_guesses() -> 
 
     let (dir, storage) = setup()?;
     let archive = dir.path().join("synthetic.zip");
-    crate::demo_import::tests::archive(&archive, "synthetic", "historical match", "Test Person");
+    crate::demo_import::tests::archive_with_contact(
+        &archive,
+        "synthetic",
+        "historical match",
+        "Test Person",
+        true,
+    );
     crate::demo_import::import(&archive, &storage.path).await?;
     let host = open(&storage)?;
     let memory = &host.memory;
@@ -458,7 +470,7 @@ async fn directory_mapping_rejects_no_evidence_ambiguity_and_model_guesses() -> 
             .resolve("Auditor")
             .is_none()
     );
-    let calendar = "demo:calendar.ics:another";
+    let calendar = "demo:org_structure.csv:another-contact";
     memory.put_source(calendar, "synthetic meeting source")?;
     let set_contact = |address: &str| -> Result<()> {
         memory.apply_trusted_slot(

@@ -127,12 +127,34 @@ pub enum DayEntry {
         title: String,
         start: String,
         end: String,
+        /// Index into the morning's `day_groups`; chosen by the agent for this widget.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        group: Option<u8>,
     },
     Free {
         start: String,
         end: String,
     },
 }
+
+/// One legend entry of a day widget, such as «нужны вы».
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct DayGroup {
+    pub label: String,
+}
+
+/// A fresh copy of the latest morning's day widget, as `/день` shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ChatDay {
+    pub date: String,
+    pub time_zone: String,
+    pub day: Vec<DayEntry>,
+    pub day_groups: Vec<DayGroup>,
+}
+
+/// The day widget allows only a short legend.
+pub const DAY_GROUPS_MAX: usize = 4;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -163,6 +185,10 @@ pub enum ChatBody {
         pages: Vec<DecisionPage>,
         done: Vec<DoneWithoutYou>,
         day: Vec<DayEntry>,
+        /// Legend for `DayEntry::Meeting::group`; empty for an ungrouped day.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(as = "Option<Vec<DayGroup>>", optional)]
+        day_groups: Vec<DayGroup>,
     },
 }
 

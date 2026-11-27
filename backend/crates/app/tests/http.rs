@@ -1381,12 +1381,32 @@ async fn entity_profile_projects_only_evidenced_fields_and_links_for_selected_us
         server.get("/api/entity-profile?id=").await.status(),
         StatusCode::BAD_REQUEST
     );
+    let task_profile: api::EntityProfile = server
+        .get(&format!(
+            "/api/entity-profile?id={}&context=tasks&focus=due,status,agenda",
+            task.0
+        ))
+        .await
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(task_profile.kind, api::ProfileKind::Task);
     assert_eq!(
-        server
-            .get(&format!("/api/entity-profile?id={}", task.0))
-            .await
-            .status(),
-        StatusCode::NOT_FOUND
+        task_profile
+            .focus
+            .iter()
+            .map(|r| r.field)
+            .collect::<Vec<_>>(),
+        [api::ProfileField::Due, api::ProfileField::Status]
+    );
+    assert!(task_profile.details.is_empty());
+    assert!(task_profile.related.iter().any(|row| row.id == person.0));
+    assert!(task_profile.agent_note.is_none());
+    assert_eq!(
+        server.get(&format!("{path}&focus=due,due")).await.status(),
+        StatusCode::BAD_REQUEST
     );
     let other = Server::start(open(&bob), dir.path().join("unused")).await;
     assert_eq!(other.get(&path).await.status(), StatusCode::NOT_FOUND);

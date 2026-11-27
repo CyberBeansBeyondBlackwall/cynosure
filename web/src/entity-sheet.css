@@ -1,0 +1,170 @@
+.chat-sheet[data-fixed][open] {
+  height: min(76dvh, calc(100dvh - env(safe-area-inset-top) - 24px));
+  overflow: hidden;
+  transform: translateY(var(--sheet-drag, 0px));
+}
+@media (prefers-reduced-motion: no-preference) {
+  .chat-sheet[data-enter][open] {
+    animation: sheet-in 160ms ease-out;
+  }
+  @keyframes sheet-in {
+    from {
+      translate: 0 100%;
+    }
+    to {
+      translate: 0 0;
+    }
+  }
+}
+.chat-sheet[data-fixed] .chat-sheet-content {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  flex-direction: column;
+  padding: 0;
+}
+.chat-sheet-grip {
+  cursor: grab;
+  touch-action: none;
+  padding: 8px 0 5px;
+}
+.chat-sheet-grip .chat-sheet-handle {
+  margin: 2px auto 6px;
+}
+.chat-sheet-nav {
+  padding: 0 16px 4px;
+  min-height: 32px;
+}
+.chat-sheet-nav button {
+  min-height: 32px;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  clip-path: none;
+  color: var(--muted);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-sheet-nav button:hover {
+  background: none;
+  color: var(--ink);
+}
+.chat-sheet-scroll {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+  padding: 0 16px max(32px, calc(env(safe-area-inset-bottom) + 20px));
+}
+.chat-sheet-scroll > h2 {
+  font-size: 22px;
+  margin: 0 0 10px;
+}
+.entity-meta {
+  color: var(--muted);
+}
+.entity-email {
+  color: var(--external-link);
+  text-decoration: underline solid;
+}
+.entity-focus {
+  margin-block: 15px;
+}
+.entity-note {
+  margin-block: 16px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.entity-details {
+  margin-top: 15px;
+}
+.entity-details summary {
+  cursor: pointer;
+  min-height: 29px;
+}
+.entity-section-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-family: var(--display);
+  font-weight: 500;
+  font-size: 13px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  margin: 18px 0 6px;
+}
+.entity-section-title::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--line);
+}
+.chat-sheet ul.entity-list {
+  list-style: none;
+  padding: 0;
+  margin: 4px 0;
+}
+.chat-sheet .entity-list li {
+  position: relative;
+  border: 0;
+  padding: 3px 0 3px 16px;
+}
+.chat-sheet .entity-list li::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 0.8em;
+  width: 7px;
+  height: 5px;
+  background: var(--muted);
+  clip-path: polygon(2px 0, 100% 0, calc(100% - 2px) 100%, 0 100%);
+}
+.entity-more summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 3px 0 3px 16px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.entity-more summary::-webkit-details-marker,
+.entity-details > summary::-webkit-details-marker {
+  display: none;
+}
+.entity-more summary::after {
+  content: " ›";
+}
+.entity-more[open] > summary {
+  display: none;
+}
+.entity-details > summary {
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--display);
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  font-size: 13px;
+  color: var(--muted);
+}
+.entity-details > summary::after {
+  content: "›";
+  font-size: 16px;
+  transition: transform 0.15s;
+}
+.entity-details[open] > summary::after {
+  transform: rotate(90deg);
+}
+.entity-more summary:hover,
+.entity-details > summary:hover {
+  color: var(--ink);
+}
+/* The first sheet has no «назад»; its title sits right under the handle. */
+.chat-sheet-nav:empty {
+  min-height: 0;
+  padding: 0;
+}

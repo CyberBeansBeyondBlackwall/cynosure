@@ -7,6 +7,7 @@ import type {
 } from "../generated/api";
 import { get, type Result, request } from "./api";
 import { sectionTitle } from "./chat-cards";
+import { entityLink } from "./entity-sheet";
 import "./chat-todo.css";
 
 export const todoApi = {
@@ -23,8 +24,7 @@ export type TodoSheet =
       row: TodoRow;
       message: string;
       letter?: Result<TodoLetter>;
-    }
-  | { kind: "todo-sender"; row: TodoRow };
+    };
 
 type Actions = {
   show: (row: TodoRow) => void;
@@ -59,11 +59,11 @@ function rowView(row: TodoRow, a: Actions, mutable: boolean) {
     content.kind === "mail"
       ? [
           h("b", [
-            todoLink(
-              content.sender || content.email,
-              () => a.sender(row),
-              true,
-            ),
+            content.person
+              ? entityLink(content.sender || content.email, true, () =>
+                  a.sender(row),
+                )
+              : content.sender || content.email,
           ]),
           " · ",
           todoLink(content.subject || "Без темы", () => a.show(row)),
@@ -223,7 +223,9 @@ export function todoDetails(
     ];
   return [
     h("p.todo-why", [
-      todoLink(content.sender || content.email, actions.sender, true),
+      content.person
+        ? entityLink(content.sender || content.email, true, actions.sender)
+        : content.sender || content.email,
       ` · ${content.email}`,
     ]),
     open.letter?.ok

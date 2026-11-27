@@ -22,6 +22,14 @@ fn snapshot(user: &MockUser) -> WebResult<Json<TodoView>> {
         .map_err(WebError::internal)?;
     view.waiting =
         crate::assignment_followup::waiting_rows(&user.host, now).map_err(WebError::internal)?;
+    let memory = user.host.memory.reader();
+    for row in &mut view.mail {
+        if let crate::todo::TodoContent::Mail { person, .. } = &mut row.content {
+            *person = super::entity_profile::sender(&memory, &row.source)
+                .map_err(WebError::internal)?
+                .map(|id| id.0);
+        }
+    }
     Ok(Json(view))
 }
 

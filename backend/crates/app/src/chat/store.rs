@@ -872,6 +872,7 @@ mod tests {
             pages: vec![],
             done: vec![],
             day: vec![],
+            day_groups: vec![],
         };
         let morning = chat.publish(
             "fixture/morning",

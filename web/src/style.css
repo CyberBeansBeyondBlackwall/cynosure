@@ -367,7 +367,7 @@ dd {
   text-align: inherit;
 }
 .chat-inline.person-link {
-  text-decoration-style: dashed;
+  text-decoration-style: dotted;
 }
 .chat-thread {
   flex: 1;

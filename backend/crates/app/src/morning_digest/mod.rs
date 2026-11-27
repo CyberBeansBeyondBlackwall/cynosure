@@ -19,7 +19,7 @@ pub(crate) use crate::assistant_work::receipts::between as completed_between;
 pub use crate::assistant_work::receipts::{
     CompletedEffect, RuleProvenance, record_completed_effect,
 };
-pub use widget::{DigestDay, DigestMeeting, DigestOverdue};
+pub use widget::{DigestDay, DigestGroup, DigestMeeting, DigestOverdue};
 pub(crate) use widget::{WIDGET, latest, widget_registration};
 
 pub const EVENT: &str = "morning-digest";

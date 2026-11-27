@@ -1,0 +1,73 @@
+/* «День»: only meetings, coloured by the agent's groups with a legend. */
+:root {
+  --calendar-pink: #e89ad0;
+  --calendar-pink-fill: #36203a;
+}
+:root[data-theme="light"] {
+  --calendar-pink: #b0388f;
+  --calendar-pink-fill: #f8e6f3;
+}
+.chat-day-entry,
+.chat-day-legend li {
+  --event-line: var(--calendar-violet);
+  --event-fill: var(--calendar-violet-fill);
+}
+.chat-day-entry[data-group="1"],
+.chat-day-legend li[data-group="1"] {
+  --event-line: var(--calendar-teal);
+  --event-fill: var(--calendar-teal-fill);
+}
+.chat-day-entry[data-group="2"],
+.chat-day-legend li[data-group="2"] {
+  --event-line: var(--calendar-gray);
+  --event-fill: var(--calendar-gray-fill);
+}
+.chat-day-entry[data-group="3"],
+.chat-day-legend li[data-group="3"] {
+  --event-line: var(--calendar-pink);
+  --event-fill: var(--calendar-pink-fill);
+}
+.chat-day-entry {
+  padding: 1px 0 2px 4px;
+}
+.chat-day-entry::before {
+  inset: 1px 0 2px 4px;
+  border-radius: 0;
+}
+.chat-day-entry .chat-day-label {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  height: 100%;
+  padding: 6px 8px 0 10px;
+  font-size: 15px;
+  line-height: 1.2;
+  border-radius: 0;
+  color: var(--ink);
+}
+.chat-day-entry .chat-day-label time {
+  flex: none;
+  font-size: 12px;
+  line-height: 18px;
+}
+.chat-day-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  list-style: none;
+  margin: 0 0 10px;
+  padding: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.chat-day-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.chat-day-legend i {
+  width: 12px;
+  height: 10px;
+  background: var(--event-line);
+  clip-path: polygon(3px 0, 100% 0, calc(100% - 3px) 100%, 0 100%);
+}

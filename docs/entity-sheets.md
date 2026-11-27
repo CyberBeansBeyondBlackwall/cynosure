@@ -1,0 +1,11 @@
+# Entity sheets
+
+The chat uses one modal stack. `openEntity({id, label, context, focus, heading})` in `web/src/chat.ts` opens a UUID-backed sheet; `EntityOpen` and `OpenEntitySheet` are in `web/src/entity-sheet.ts`. A calendar caller with a UUID passes `context: "calendar"`, up to three known `focus` field names, and `heading: {timeZone, group: {label}}`. The calendar owns groups and their labels. Do not derive a UUID from a title: `entityApi.meeting({title,start,end})` resolves legacy chat entries via the full tuple against imported meetings. A missing or ambiguous tuple returns 404; keep that entry unlinked. Persisted chat payloads are unchanged.
+
+`GET /api/entity-profile` takes `id` (UUID), optional `context` (`general`, `calendar`, `tasks`), and optional ordered comma-separated `focus`. Only available fields are returned, with evidence; `agent_note` comes from a trusted `ProfileAgentNote` slot (`note_general`, `note_calendar`, `note_tasks`) with one `next_step`. No raw mail, calendar blocks or arbitrary memory slots are embedded. Trusted `ProfileDetail` can supply a meeting agenda or task context; the importer does not invent either.
+
+A fresh archive import creates mailbox identities from normalized sender/attendee addresses. The local part is preserved and the domain lowercased. An optional explicit, unique directory `email` column can link to an existing person; display names alone cannot. Import prints coverage for sender rows, attendee rows and meetings. Reimport into a fresh database to obtain these associations; prior archive imports are not mutated in place.
+
+## Day widget
+
+The morning `day` lists meetings (and legacy free gaps, which the widget ignores). The agent chooses grouping for the widget's purpose: `DigestDay.groups` holds up to four legend labels and each `DigestMeeting.group` indexes them. The chat body carries them as `day_groups` and `DayEntry::Meeting.group`; publishing rejects more than four groups, an empty label, or an index without a group. The deterministic collector leaves the day ungrouped, and older records decode as ungrouped. `/день` posts a «День» service reply; the browser draws it from `GET /api/chat/day`, a fresh copy of the latest morning's day. Tapping a meeting opens its entity sheet with the group in the heading.

@@ -135,13 +135,54 @@ test("phone carousel retains its maximum height and selected page; older unread 
     const data: EntityProfile = {
       id: person,
       name: { text: "Тестовый адресат", source: "synthetic" },
-      role: null,
+      role: { text: "Координатор", source: "synthetic" },
+      relationship: { text: "Коллега", source: "synthetic" },
+      kind: "person",
+      start: null,
+      end: null,
+      email: { text: "user@example.invalid", source: "synthetic" },
+      focus: [],
+      details: [],
+      agent_note: null,
       facts: [{ text: "Подтверждённый факт", source: "synthetic" }],
-      related: [],
+      related: Array.from({ length: 5 }, (_, i) => ({
+        id: `synthetic-task-${i}`,
+        kind: "task",
+        title: { text: `Тестовая задача ${i + 1}`, source: "synthetic" },
+        due: null,
+        status: null,
+        waiting: null,
+        relation_sources: ["synthetic"],
+      })),
       related_truncated: false,
     };
     return r.fulfill({ json: data });
   });
+  await page.route("**/api/entity-profile?id=synthetic-task-3", (route) =>
+    route.fulfill({
+      json: {
+        id: "synthetic-task-3",
+        kind: "task",
+        name: { text: "Тестовая задача 4", source: "synthetic" },
+        role: null,
+        relationship: null,
+        email: null,
+        start: null,
+        end: null,
+        facts: [],
+        details: [],
+        related: [],
+        related_truncated: false,
+        focus: [
+          { field: "status", value: { text: "В работе", source: "synthetic" } },
+        ],
+        agent_note: {
+          text: "Попросить владельца подтвердить срок",
+          source: "synthetic",
+        },
+      },
+    }),
+  );
   await page.goto("/");
   const deck = page.locator(".chat-deck");
   await expect(deck).toBeInViewport();
@@ -155,9 +196,38 @@ test("phone carousel retains its maximum height and selected page; older unread 
   await expect(
     dialog.getByRole("heading", { name: "Тестовый адресат" }),
   ).toBeVisible();
+  await expect(dialog.getByText("Координатор · Коллега")).toBeVisible();
+  await expect(
+    dialog.getByRole("link", { name: "user@example.invalid" }),
+  ).toHaveAttribute("href", "mailto:user@example.invalid");
+  await expect(dialog.getByText("Подтверждённый факт")).toBeHidden();
+  await dialog.getByText("Подробнее", { exact: true }).click();
   await expect(dialog.getByText("Подтверждённый факт")).toBeVisible();
-  await expect(dialog.getByText("Связано")).toHaveCount(0);
-  await dialog.getByRole("button", { name: "Закрыть" }).click();
+  const panel = await dialog.boundingBox();
+  await expect(
+    dialog.getByRole("button", { name: "Тестовая задача 4" }),
+  ).toBeHidden();
+  await dialog.getByText("ещё 2", { exact: true }).click();
+  expect((await dialog.boundingBox())?.height).toBe(panel?.height);
+  const opener = dialog.getByRole("button", { name: "Тестовая задача 4" });
+  await opener.focus();
+  await page.keyboard.press("Enter");
+  await expect(
+    dialog.getByRole("heading", { name: "Тестовая задача 4" }),
+  ).toBeVisible();
+  await expect(
+    dialog.getByText("Попросить владельца подтвердить срок"),
+  ).toBeVisible();
+  await expect(
+    dialog.getByRole("button", { name: "‹ Тестовый адресат" }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(opener).toBeFocused();
+  await opener.click();
+  await dialog.getByRole("button", { name: "‹ Тестовый адресат" }).click();
+  await expect(opener).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
   await visible().getByRole("button", { name: "Да", exact: true }).click();
   await expect(visible()).toHaveAttribute("data-state", "approved");
   await expect(visible()).toHaveAttribute("data-page", "p1");
@@ -315,19 +385,20 @@ test("dark morning digest is one surface and the day grid places typed calendar 
     Math.abs(discuss.x + discuss.width / 2 - shell.x - shell.width / 2),
   ).toBeLessThan(1);
   const grid = widget.getByRole("list", { name: /Asia\/Kolkata/ });
-  await expect(grid.getByRole("listitem")).toHaveCount(5);
-  const [first, second, gap, afterGap] = await Promise.all(
-    Array.from({ length: 4 }, (_, i) => box(grid.getByRole("listitem").nth(i))),
+  // Only meetings are drawn, 64px an hour; free time has no label.
+  await expect(grid.getByRole("listitem")).toHaveCount(4);
+  const [first, second, afterGap] = await Promise.all(
+    Array.from({ length: 3 }, (_, i) => box(grid.getByRole("listitem").nth(i))),
   );
-  if (!first || !second || !gap || !afterGap)
-    throw new Error("Missing calendar boxes");
+  if (!first || !second || !afterGap) throw new Error("Missing calendar boxes");
   await expect(grid.getByText("10:00", { exact: true })).toBeVisible();
   await expect(grid.getByText("10:30", { exact: true })).toBeVisible();
-  expect(second.y - first.y).toBeCloseTo(first.height / 2);
+  expect(first.height).toBeCloseTo(64);
+  expect(second.y - first.y).toBeCloseTo(32);
   expect(second.x).toBeGreaterThanOrEqual(first.x + first.width - 0.1);
-  expect(gap.y).toBeCloseTo(second.y + second.height);
-  expect(afterGap.y).toBeCloseTo(gap.y + gap.height);
-  expect(gap.width).toBeGreaterThan(first.width);
+  expect(afterGap.y - first.y).toBeCloseTo(160);
+  expect(afterGap.width).toBeGreaterThan(first.width);
+  await expect(grid.getByText("Свободно")).toHaveCount(0);
   const entry = grid.getByRole("button", { name: new RegExp(longTitle) });
   const screenshot = process.env.CYNOSURE_MORNING_SCREENSHOT;
   if (screenshot) await page.screenshot({ path: screenshot });
@@ -340,7 +411,7 @@ test("dark morning digest is one surface and the day grid places typed calendar 
   await expect(chip).toHaveCSS("background-color", "rgb(240, 160, 112)");
   await expect(widget.getByRole("button", { name: "Ольге" })).toHaveCSS(
     "text-decoration-style",
-    "dashed",
+    "dotted",
   );
   await expect(widget.getByRole("heading", { name: "День" })).toHaveCSS(
     "color",
@@ -366,6 +437,15 @@ test("dark morning digest is one surface and the day grid places typed calendar 
   const sheet = page.getByRole("dialog");
   await expect(sheet.getByRole("heading", { name: longTitle })).toBeVisible();
   await expect(sheet.getByText(/10:30.*11:30/)).toBeVisible();
+  // The sheet slides in on first open; measure where it settles.
+  await sheet.evaluate((el) =>
+    Promise.all(
+      // A re-render can cancel the animation; that also settles it.
+      el
+        .getAnimations()
+        .map((a) => a.finished.catch(() => undefined)),
+    ),
+  );
   const bounds = await box(sheet);
   expect(bounds.y + bounds.height).toBe(700);
   await page.keyboard.press("Escape");
