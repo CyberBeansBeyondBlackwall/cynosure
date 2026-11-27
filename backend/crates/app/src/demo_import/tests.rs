@@ -14,7 +14,7 @@ const EVENT: &str = concat!(
     "ATTENDEE;CN=Test Person:mailto:tester@example.invalid\r\nEND:VEVENT\r\n",
 );
 
-fn archive(path: &Path, labels: &str, subject: &str, owner: &str) {
+pub(crate) fn archive(path: &Path, labels: &str, subject: &str, owner: &str) {
     let mut zip = ZipWriter::new(File::create(path).unwrap());
     let tasks = format!(
         "id,task,owner,due,status,source\r\n{}",

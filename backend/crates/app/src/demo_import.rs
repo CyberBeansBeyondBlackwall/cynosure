@@ -468,4 +468,4 @@ struct CsvRow<'a> {
 mod calendar;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

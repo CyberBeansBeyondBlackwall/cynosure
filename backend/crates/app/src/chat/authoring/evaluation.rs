@@ -67,34 +67,49 @@ pub async fn accept_chat_mail_workflow(
             },
         )?
         .ok_or("empty request")?;
-    crate::chat::step_replies(&host, &think).await?;
+    let mut phase = Phase::default();
+    crate::chat::replies::step_with_authoring_phase(&host, &think, &mut phase)
+        .await
+        .map_err(|_| format!("chat reply failed (last authoring checkpoint: {phase:?})"))?;
     let history = host.chat.history(None, 16)?;
     let reply = history
         .messages
         .iter()
         .find(|m| m.reply_to.is_some_and(|r| r.message == user.id))
-        .ok_or("no chat reply")?;
+        .ok_or_else(|| format!("no chat reply (authoring phase: {phase:?})"))?;
     let [page] = reply.body.pages() else {
-        if let ChatBody::Assistant { text } = &reply.body {
-            println!("{}", plain_text(text));
-        }
-        return Err("model did not propose a workflow".into());
+        return Err(format!("no workflow card (authoring phase: {phase:?})").into());
     };
+    let proposal = host
+        .chat
+        .authored_turn_target(
+            actor,
+            ChatLink {
+                message: reply.id,
+                page: Some(page.id),
+            },
+            i64::MAX,
+        )?
+        .ok_or("workflow card has no attributed commit")?;
+    let filter = host.attributed_mail_filter(&proposal.snapshot)?;
+    if !filter.matches(&target) || filter.matches(&other) {
+        return Err(
+            "checked proposal does not distinguish the selected matching and nonmatching events"
+                .into(),
+        );
+    }
     println!("{}", plain_text(&page.card.question));
     if let Some(extra) = &page.card.extra {
         println!("{}", plain_text(extra));
     }
-    let notices = || -> Result<Vec<String>> {
+    let notices = || -> Result<usize> {
         Ok(host
             .chat
             .history(None, 16)?
             .messages
             .into_iter()
-            .filter_map(|m| match m.body {
-                ChatBody::Service { text } => Some(plain_text(&text)),
-                _ => None,
-            })
-            .collect())
+            .filter(|m| matches!(m.body, ChatBody::Service { .. }))
+            .count())
     };
     inbox
         .publish_event(mail::RECEIVED.into(), None, target.clone())
@@ -102,7 +117,7 @@ pub async fn accept_chat_mail_workflow(
     for _ in 0..8 {
         host.drive_once().await;
     }
-    if !notices()?.is_empty() || !host.workflow_rules(actor)?.is_empty() {
+    if notices()? != 0 || !host.workflow_rules(actor)?.is_empty() {
         return Err("unexpected activation or notification before approval".into());
     }
     print!("Type YES to approve this exact card and replay the two selected events: ");
@@ -128,13 +143,17 @@ pub async fn accept_chat_mail_workflow(
     {
         return Err("shown card was not approvable".into());
     }
+    let rules = host.workflow_rules(actor)?;
+    if !matches!(rules.as_slice(), [rule] if rule.version == proposal.snapshot.version) {
+        return Err("approved rule is not pinned to the shown commit".into());
+    }
     inbox
         .publish_event(mail::RECEIVED.into(), None, other)
         .await?;
     for _ in 0..8 {
         host.drive_once().await;
     }
-    if !notices()?.is_empty() {
+    if notices()? != 0 {
         return Err("nonmatching event produced a notification".into());
     }
     inbox
@@ -143,11 +162,11 @@ pub async fn accept_chat_mail_workflow(
     for _ in 0..8 {
         host.drive_once().await;
     }
-    let [notice]: [String; 1] = notices()?
-        .try_into()
-        .map_err(|_| "expected exactly one matching notification")?;
+    if notices()? != 1 {
+        return Err("expected exactly one matching notification".into());
+    }
     println!(
-        "Chat feed: {notice}\nPASS: no pre-approval or nonmatching notification; one matching notification after approval."
+        "PASS: no pre-approval or nonmatching notification; one matching notification after approval."
     );
     Ok(())
 }

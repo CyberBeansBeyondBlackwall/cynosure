@@ -1,7 +1,7 @@
 #[cfg(unix)]
 #[tokio::main]
 async fn main() -> cynosure_app::Result<()> {
-    const USAGE: &str = "Usage: just accept-chat-workflow --live-chatgpt ARCHIVE ABSOLUTE_GIT REQUEST MATCHING_INBOX_ID NONMATCHING_INBOX_ID\nRequires prior `just chatgpt-login`, CYNOSURE_LLM_MODEL, and approval to send the chat request and observed sender role labels to ChatGPT. Set CYNOSURE_LLM_REASONING_EFFORT=medium if desired. Use the existing inbox IDs of a sender that should match and a sender that should not. The scratch database is temporary; review the printed proposal and type YES to run the post-approval check.";
+    const USAGE: &str = "Usage: just accept-chat-workflow --live-chatgpt ARCHIVE ABSOLUTE_GIT REQUEST MATCHING_INBOX_ID NONMATCHING_INBOX_ID\nRequires prior `just chatgpt-login`, CYNOSURE_LLM_MODEL, and approval to send the chat request and imported organization titles with mailbox-availability flags to ChatGPT. Set CYNOSURE_LLM_REASONING_EFFORT=medium if desired. Use the existing inbox IDs of a sender that should match and a sender that should not. The scratch database is temporary; review the printed proposal and type YES to run the post-approval check.";
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.as_slice() == ["--help"] {
         println!("{USAGE}");

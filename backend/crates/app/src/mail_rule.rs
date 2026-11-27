@@ -41,6 +41,21 @@ impl Field {
 }
 
 impl Filter {
+    pub(crate) fn from_email(equals: String) -> Self {
+        Self {
+            field: Field::FromEmail,
+            equals,
+        }
+    }
+
+    pub(crate) fn matches(&self, event: &Value) -> bool {
+        let Value::Record(fields) = event else {
+            return false;
+        };
+        matches!(fields.get(self.field.key()), Some(Value::Text(value))
+            if value.trim().to_lowercase() == self.equals.trim().to_lowercase())
+    }
+
     fn validate(&self) -> Result<()> {
         if self.equals.trim().is_empty()
             || self.equals.len() > 240
@@ -161,16 +176,14 @@ pub(crate) fn evaluate(req: &ThinkRequest) -> Option<Result<Value>> {
         return Some((|| {
             let filter: Filter = serde_json::from_str(filter)?;
             filter.validate()?;
-            let Some(Value::Record(event)) = req.inputs.get("event") else {
+            let Some(value @ Value::Record(event)) = req.inputs.get("event") else {
                 return Err("expected mail event".into());
             };
             let text = |key: &str| match event.get(key) {
                 Some(Value::Text(s)) => s.as_str(),
                 _ => "",
             };
-            let message = if text(filter.field.key()).trim().to_lowercase()
-                == filter.equals.trim().to_lowercase()
-            {
+            let message = if filter.matches(value) {
                 let clean = |key, max| {
                     text(key)
                         .chars()
