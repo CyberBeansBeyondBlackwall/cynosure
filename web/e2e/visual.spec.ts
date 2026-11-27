@@ -131,7 +131,8 @@ for (const theme of ["dark", "light"] as const) {
     ]);
     if (!menuBox || !fieldBox)
       throw new Error("Menu or input has no layout box");
-    expect(menuBox.y + menuBox.height).toBe(fieldBox.y);
+    // The menu overlaps the field by its 1px border: one shared frame line.
+    expect(menuBox.y + menuBox.height - 1).toBe(fieldBox.y);
     expect(menuBox.width).toBe(fieldBox.width);
     await expect(menu).toHaveCSS("border-radius", "0px");
     await expect(field).toHaveCSS("border-radius", "0px");

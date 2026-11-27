@@ -156,7 +156,7 @@ for (const theme of ["dark", "light"] as const) {
     ).toBeVisible();
     await expect(dialog.getByText("Рассылки · 2")).toBeVisible();
     await page.keyboard.press("Escape");
-    await section.getByRole("button", { name: scenario.title }).click();
+    await section.getByRole("button", { name: scenario.title }).first().click();
     await expect(
       dialog.getByRole("heading", { name: scenario.title }),
     ).toBeVisible();

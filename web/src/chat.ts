@@ -1063,13 +1063,9 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
               button("Изменить правило", () => openRule("edit-rule")),
             ]),
           );
-        } else {
-          content.push(h("p.muted", "Нет сохранённых правил."));
         }
-        content.push(
-          sectionTitle("Сценарии"),
-          ...scenarioList(scenarios, scenarioError, openScenario),
-        );
+        // One «Сценарии» section: the learned rule, then accepted scenarios.
+        content.push(...scenarioList(scenarios, scenarioError, openScenario));
         break;
       case "scenario": {
         title = open.name;
