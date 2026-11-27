@@ -16,7 +16,7 @@ pub(super) fn request(
     request: &ThinkRequest,
     history: &[ToolTurn],
     mode: ToolMode,
-    replay: &[Vec<Json>],
+    context: &crate::ModelContext,
 ) -> Result<Json, ThinkError> {
     let schema = schema::response(&request.spec.response)?;
     if !schema::bindings_match(&request.spec.inputs, &request.inputs) {
@@ -27,7 +27,7 @@ pub(super) fn request(
         json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": user.to_string()}]}),
     ];
     for (index, turn) in history.iter().enumerate() {
-        if let Some(items) = replay.get(index) {
+        if let Some(items) = context.responses.get(index) {
             input.extend(items.iter().cloned());
         } else {
             input.extend(turn.iter().map(|result| json!({
@@ -40,7 +40,7 @@ pub(super) fn request(
         })));
     }
     let tools: Vec<_> = if mode == ToolMode::Allow {
-        tools::definitions()
+        tools::definitions(context.mail)
             .into_iter()
             .map(|mut tool| {
                 let mut function = tool["function"].take();

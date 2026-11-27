@@ -104,9 +104,9 @@ impl ChatGptThink {
         request: &ThinkRequest,
         history: &[ToolTurn],
         mode: ToolMode,
-        replay: &mut Vec<Vec<Json>>,
+        context: &mut ModelContext,
     ) -> Result<Step, ThinkError> {
-        Ok(self.metered_turn(request, history, mode, replay).await?.0)
+        Ok(self.metered_turn(request, history, mode, context).await?.0)
     }
 
     async fn metered_turn(
@@ -114,7 +114,7 @@ impl ChatGptThink {
         request: &ThinkRequest,
         history: &[ToolTurn],
         mode: ToolMode,
-        replay: &mut Vec<Vec<Json>>,
+        context: &mut ModelContext,
     ) -> Result<(Step, Option<ThinkUsage>), ThinkError> {
         let body = responses::request(
             &self.model,
@@ -122,12 +122,13 @@ impl ChatGptThink {
             request,
             history,
             mode,
-            replay,
+            context,
         )?;
         let (items, usage) = responses::completed_with_usage(&self.send(&body).await?)?;
+        context.usage = usage;
         let step = responses::decode(&request.spec.response, &items, mode)?;
         if matches!(&step, Step::Calls(_)) {
-            replay.push(items);
+            context.responses.push(items);
         }
         Ok((step, usage))
     }
@@ -137,7 +138,12 @@ impl Think for ChatGptThink {
     fn think(&self, request: ThinkRequest) -> ContractFuture<'_, Value> {
         Box::pin(async move {
             match self
-                .turn(&request, &[], ToolMode::FinalOnly, &mut Vec::new())
+                .turn(
+                    &request,
+                    &[],
+                    ToolMode::FinalOnly,
+                    &mut ModelContext::default(),
+                )
                 .await?
             {
                 Step::Final(value) => Ok(value),
@@ -149,7 +155,12 @@ impl Think for ChatGptThink {
     fn think_metered(&self, request: ThinkRequest) -> ContractFuture<'_, Metered> {
         Box::pin(async move {
             match self
-                .metered_turn(&request, &[], ToolMode::FinalOnly, &mut Vec::new())
+                .metered_turn(
+                    &request,
+                    &[],
+                    ToolMode::FinalOnly,
+                    &mut ModelContext::default(),
+                )
                 .await?
             {
                 (Step::Final(value), usage) => Ok(Metered { value, usage }),
@@ -166,7 +177,10 @@ impl ModelStep for ChatGptThink {
         history: &'a [ToolTurn],
         mode: ToolMode,
     ) -> StepFuture<'a> {
-        Box::pin(async move { self.turn(request, history, mode, &mut Vec::new()).await })
+        Box::pin(async move {
+            self.turn(request, history, mode, &mut ModelContext::default())
+                .await
+        })
     }
 
     fn step_with_context<'a>(
@@ -176,7 +190,7 @@ impl ModelStep for ChatGptThink {
         mode: ToolMode,
         context: &'a mut ModelContext,
     ) -> StepFuture<'a> {
-        Box::pin(self.turn(request, history, mode, &mut context.responses))
+        Box::pin(self.turn(request, history, mode, context))
     }
 }
 

@@ -4,6 +4,7 @@ mod agent;
 mod audit;
 mod chatgpt;
 mod model;
+mod observed;
 mod provider;
 mod tools;
 
@@ -12,7 +13,13 @@ pub use chatgpt::{ChatGptThink, chatgpt_login};
 pub use model::{
     ModelContext, ModelStep, Step, StepFuture, ToolCall, ToolMode, ToolResult, ToolTurn,
 };
+pub use observed::{
+    Evidence, FindOpenMailDecisions, MailDecisionFuture, MailDecisionPage, MailDecisionQuery,
+    ObservedOptions, ObservedResult, OpenMailDecision, PriorMailEvidence, ToolEvidence,
+    TurnMetrics,
+};
 pub use provider::ConfiguredThink;
+
 pub use tools::{Attribute, FieldMatch, MemoryTool, SlotMatch};
 
 mod schema;
@@ -165,12 +172,31 @@ impl ModelStep for OpenAiThink {
         mode: ToolMode,
     ) -> StepFuture<'a> {
         Box::pin(async move {
-            let body = wire::step_request(&self.model, request, history, mode)?;
+            self.step_with_context(request, history, mode, &mut ModelContext::default())
+                .await
+        })
+    }
+
+    fn step_with_context<'a>(
+        &'a self,
+        request: &'a ThinkRequest,
+        history: &'a [ToolTurn],
+        mode: ToolMode,
+        context: &'a mut ModelContext,
+    ) -> StepFuture<'a> {
+        Box::pin(async move {
+            let body = wire::step_request(
+                &self.model,
+                request,
+                history,
+                mode,
+                context.mail && mode == ToolMode::Allow,
+            )?;
             let (sse, body) = self.send(body).await?;
             if sse {
                 return Err(ThinkError::InvalidResponse);
             }
-            wire::step_reply(&request.spec.response, &body)
+            wire::step_reply(&request.spec.response, &body, context)
         })
     }
 }

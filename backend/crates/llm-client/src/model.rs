@@ -1,6 +1,9 @@
 use std::{collections::HashSet, future::Future, pin::Pin};
 
-use cynosure_contract::{think::ThinkRequest, types::Value};
+use cynosure_contract::{
+    think::{ThinkRequest, ThinkUsage},
+    types::Value,
+};
 use serde_json::Value as Json;
 
 use crate::{MemoryTool, ThinkError};
@@ -64,6 +67,9 @@ pub trait ModelStep: Send + Sync {
 #[doc(hidden)]
 #[derive(Default)]
 pub struct ModelContext {
+    pub(crate) mail: bool,
+    pub(crate) observe: bool,
+    pub(crate) usage: Option<ThinkUsage>,
     pub(crate) responses: Vec<Vec<Json>>,
 }
 

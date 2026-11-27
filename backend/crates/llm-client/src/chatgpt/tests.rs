@@ -406,3 +406,114 @@ fn completed_reports_usage_when_present_and_tolerates_its_absence() {
         None
     );
 }
+
+#[tokio::test]
+async fn observed_responses_replays_mail_call_and_meters_the_typed_answer() {
+    use crate::{Evidence, MailDecisionPage, ObservedOptions, OpenMailDecision};
+
+    let (_temp, credentials) = seeded_store();
+    let (client, server) = harness(credentials);
+    let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tmp");
+    fs::create_dir_all(&scratch).unwrap();
+    let temp = tempfile::tempdir_in(scratch).unwrap();
+    let store = Arc::new(
+        MemoryStore::open(
+            temp.path().join("fixture.sqlite"),
+            ComponentCatalog::starter(),
+            Default::default(),
+        )
+        .unwrap(),
+    );
+    let agent = MemoryThink::open(
+        Arc::new(ConfiguredThink::ChatGpt(client)),
+        store.reader(),
+        2,
+    )
+    .unwrap();
+    let worker = std::thread::spawn(move || {
+        let receive = || incoming(&server, "/responses", Some("fixture-access"));
+        let complete = |req, output, usage| {
+            let frame = json!({"type": "response.completed", "response": {"status": "completed", "output": output, "usage": usage}});
+            reply(req, 200, "text/event-stream", &format!("data: {frame}\n\n"));
+        };
+        let (req, body) = receive();
+        assert!(
+            !body["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool["name"] == "find_open_mail_decisions")
+        );
+        reply(req, 200, "text/event-stream", ANSWER);
+        let (req, body) = receive();
+        let mail = body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "find_open_mail_decisions")
+            .unwrap();
+        assert_eq!(mail["type"], "function");
+        assert_eq!(
+            mail["parameters"]["required"],
+            json!(["cursor", "limit", "query"])
+        );
+        assert_eq!(
+            body["text"]["format"]["schema"]["properties"]["result"]["type"],
+            "boolean"
+        );
+        complete(
+            req,
+            json!([{"type": "function_call", "id": "item-42", "call_id": "mail-42", "name": "find_open_mail_decisions", "arguments": "{\"query\":\"folder\",\"cursor\":null,\"limit\":1}"}]),
+            json!({"input_tokens": 11, "output_tokens": 3}),
+        );
+        let (req, body) = receive();
+        assert_eq!(body["tools"], json!([]));
+        let items = body["input"].as_array().unwrap();
+        assert_eq!(items[1]["id"], "item-42");
+        assert_eq!(items[2]["type"], "function_call_output");
+        assert_eq!(items[2]["call_id"], items[1]["call_id"]);
+        let output: Json = serde_json::from_str(items[2]["output"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            output["result"]["decisions"][0]["authority_ref"],
+            "authority-from-store"
+        );
+        complete(
+            req,
+            json!([{"type": "message", "role": "assistant", "content": [{"type":"output_text","text":"{\"result\":true}"}]}]),
+            json!({"input_tokens": 23, "output_tokens": 8, "output_tokens_details": {"reasoning_tokens": 5}}),
+        );
+    });
+    assert_eq!(agent.think(request()).await.unwrap(), Value::Bool(true));
+    let options = ObservedOptions {
+        find_open_mail_decisions: Some(Arc::new(|q| {
+            Box::pin(async move {
+                assert_eq!((q.query.as_str(), q.cursor, q.limit), ("folder", None, 1));
+                Ok(MailDecisionPage {
+                    decisions: vec![OpenMailDecision {
+                        authority_ref: "authority-from-store".into(),
+                        question: "Which folder?".into(),
+                        question_at: "2025-12-07T12:30:00Z".into(),
+                        prior_messages: vec![],
+                    }],
+                    next_cursor: None,
+                })
+            })
+        })),
+    };
+    let report = agent.run_observed(request(), options).await;
+    assert_eq!(report.result, Ok(Value::Bool(true)));
+    assert!(
+        matches!(&report.evidence[0].data, Evidence::OpenMailDecisions(page) if page.decisions[0].authority_ref == "authority-from-store")
+    );
+    assert_eq!(
+        report
+            .turns
+            .iter()
+            .map(|t| t
+                .usage
+                .map(|u| (u.input_tokens, u.output_tokens, u.reasoning_tokens)))
+            .collect::<Vec<_>>(),
+        [Some((11, 3, None)), Some((23, 8, Some(5)))]
+    );
+    worker.join().unwrap();
+}

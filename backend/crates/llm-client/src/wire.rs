@@ -1,7 +1,7 @@
 //! Chat Completions request and SSE choice handling adapted from nefor's
 //! OpenAI provider. See LICENSE-nefor-MIT and README.
 
-use cynosure_contract::think::ThinkRequest;
+use cynosure_contract::think::{ThinkRequest, ThinkUsage};
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
 
@@ -28,6 +28,8 @@ pub(crate) fn request(model: &str, request: &ThinkRequest) -> Result<Json, Think
 struct Reply {
     error: Option<Json>,
     choices: Option<Vec<Choice>>,
+    #[serde(default)]
+    usage: Json,
 }
 
 #[derive(Deserialize)]
@@ -64,10 +66,16 @@ impl Assistant {
 
 fn choices(payload: &[u8]) -> Result<Vec<Choice>, ThinkError> {
     let reply: Reply = serde_json::from_slice(payload).map_err(|_| ThinkError::InvalidResponse)?;
-    if reply.error.is_some() {
-        return Err(ThinkError::ProviderError);
+    reply.into_choices()
+}
+
+impl Reply {
+    fn into_choices(self) -> Result<Vec<Choice>, ThinkError> {
+        if self.error.is_some() {
+            return Err(ThinkError::ProviderError);
+        }
+        self.choices.ok_or(ThinkError::InvalidResponse)
     }
-    reply.choices.ok_or(ThinkError::InvalidResponse)
 }
 
 pub(crate) fn content(stream: bool, body: &[u8]) -> Result<String, ThinkError> {
@@ -144,10 +152,11 @@ pub(crate) fn step_request(
     input: &ThinkRequest,
     history: &[crate::ToolTurn],
     mode: crate::ToolMode,
+    mail: bool,
 ) -> Result<Json, ThinkError> {
     let mut body = request(model, input)?;
     body["stream"] = json!(false);
-    body["tools"] = json!(crate::tools::definitions());
+    body["tools"] = json!(crate::tools::definitions(mail));
     body["tool_choice"] = json!(match mode {
         crate::ToolMode::Allow => "auto",
         crate::ToolMode::FinalOnly => "none",
@@ -174,6 +183,7 @@ pub(crate) fn step_request(
 pub(crate) fn step_reply(
     ty: &cynosure_contract::types::Type,
     body: &[u8],
+    context: &mut crate::ModelContext,
 ) -> Result<crate::Step, ThinkError> {
     use crate::{Step, ToolCall};
 
@@ -190,7 +200,11 @@ pub(crate) fn step_reply(
         arguments: String,
     }
 
-    let choice = only_choice(&mut choices(body)?)?;
+    let reply: Reply = serde_json::from_slice(body).map_err(|_| ThinkError::InvalidResponse)?;
+    if context.observe {
+        context.usage = chat_usage(&reply.usage);
+    }
+    let choice = only_choice(&mut reply.into_choices()?)?;
     if choice.delta.is_some() {
         return Err(ThinkError::InvalidResponse);
     }
@@ -232,4 +246,12 @@ pub(crate) fn step_reply(
         .collect::<Result<Vec<_>, _>>()?;
     crate::model::validate_calls(&calls)?;
     Ok(Step::Calls(calls))
+}
+
+fn chat_usage(usage: &Json) -> Option<ThinkUsage> {
+    Some(ThinkUsage {
+        input_tokens: usage["prompt_tokens"].as_u64()?,
+        output_tokens: usage["completion_tokens"].as_u64()?,
+        reasoning_tokens: usage["completion_tokens_details"]["reasoning_tokens"].as_u64(),
+    })
 }

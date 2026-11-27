@@ -394,3 +394,138 @@ async fn http_step_rejects_malformed_calls_and_wrong_final_schema() {
     ));
     server.join().unwrap();
 }
+
+#[tokio::test]
+async fn observed_chat_completions_correlates_mail_and_preserves_usage_on_invalid_output() {
+    use cynosure_base_types::ComponentCatalog;
+    use cynosure_llm_client::{
+        ConfiguredThink, Evidence, MailDecisionPage, MemoryThink, ObservedOptions,
+    };
+    use cynosure_memory_store::MemoryStore;
+    use std::sync::Arc;
+
+    let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tmp");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let temp = tempfile::tempdir_in(scratch).unwrap();
+    let store = Arc::new(
+        MemoryStore::open(
+            temp.path().join("fixture.sqlite"),
+            ComponentCatalog::starter(),
+            Default::default(),
+        )
+        .unwrap(),
+    );
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", server.server_addr());
+    let agent = MemoryThink::open(
+        Arc::new(ConfiguredThink::OpenAi(
+            OpenAiThink::new(&url, "synthetic-model", None).unwrap(),
+        )),
+        store.reader(),
+        2,
+    )
+    .unwrap();
+    let worker = thread::spawn(move || {
+        let receive = || {
+            let mut req = server
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .unwrap();
+            let body: Json = serde_json::from_reader(req.as_reader()).unwrap();
+            assert_eq!(req.url(), "/v1/chat/completions");
+            assert_eq!(body["stream"], false);
+            assert_eq!(
+                body["response_format"]["json_schema"]["schema"]["properties"]["result"]["type"],
+                "boolean"
+            );
+            (req, body)
+        };
+        let reply = |req: tiny_http::Request, body: Json| {
+            req.respond(
+                tiny_http::Response::from_string(body.to_string())
+                    .with_header(tiny_http::Header::from_bytes("Content-Type", JSON).unwrap()),
+            )
+            .unwrap();
+        };
+        let (req, body) = receive();
+        assert_eq!(body["tool_choice"], "auto");
+        let functions = body["tools"].as_array().unwrap();
+        assert!(
+            functions
+                .iter()
+                .any(|tool| tool["function"]["name"] == "read_source")
+        );
+        let mail = functions
+            .iter()
+            .find(|tool| tool["function"]["name"] == "find_open_mail_decisions")
+            .unwrap();
+        assert_eq!(
+            mail["function"]["parameters"]["required"],
+            json!(["cursor", "limit", "query"])
+        );
+        reply(
+            req,
+            json!({"choices": [{"finish_reason": "tool_calls", "message": {"role": "assistant", "tool_calls": [{"id": "mail-call", "type": "function", "function": {"name": "find_open_mail_decisions", "arguments": "{\"query\":\"folder\",\"cursor\":null,\"limit\":1}"}}]}}], "usage": {"prompt_tokens": 12, "completion_tokens": 3}}),
+        );
+        let (req, body) = receive();
+        assert_eq!(body["tool_choice"], "none");
+        assert_eq!(body["messages"][2]["tool_calls"][0]["id"], "mail-call");
+        assert_eq!(body["messages"][3]["tool_call_id"], "mail-call");
+        let output: Json =
+            serde_json::from_str(body["messages"][3]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            output,
+            json!({"ok":true,"result":{"decisions":[],"next_cursor":null}})
+        );
+        reply(
+            req,
+            json!({"choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "{\"result\":\"wrong type\"}"}}], "usage": {"prompt_tokens": 20, "completion_tokens": 7, "completion_tokens_details": {"reasoning_tokens": 4}}}),
+        );
+        let (req, body) = receive();
+        assert!(
+            !body["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool["function"]["name"] == "find_open_mail_decisions")
+        );
+        reply(
+            req,
+            json!({"choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "{\"result\":true}"}}], "usage": {"prompt_tokens": "unavailable"}}),
+        );
+    });
+    let options = ObservedOptions {
+        find_open_mail_decisions: Some(Arc::new(|q| {
+            Box::pin(async move {
+                assert_eq!((q.query.as_str(), q.cursor, q.limit), ("folder", None, 1));
+                Ok(MailDecisionPage {
+                    decisions: vec![],
+                    next_cursor: None,
+                })
+            })
+        })),
+    };
+    let report = agent.run_observed(request(Type::Bool), options).await;
+    assert_eq!(report.result, Err(ThinkError::SchemaMismatch));
+    assert!(matches!(
+        report.evidence[0].data,
+        Evidence::OpenMailDecisions(_)
+    ));
+    assert_eq!(
+        report
+            .turns
+            .iter()
+            .map(|turn| turn
+                .usage
+                .map(|u| (u.input_tokens, u.output_tokens, u.reasoning_tokens)))
+            .collect::<Vec<_>>(),
+        [Some((12, 3, None)), Some((20, 7, Some(4)))]
+    );
+    let report = agent
+        .run_observed(request(Type::Bool), ObservedOptions::default())
+        .await;
+    assert_eq!(report.result, Ok(Value::Bool(true)));
+    assert!(report.evidence.is_empty());
+    assert_eq!(report.turns[0].usage, None);
+    worker.join().unwrap();
+}

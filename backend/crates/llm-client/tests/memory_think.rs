@@ -764,3 +764,101 @@ async fn rejects_oversized_calls_before_audit_and_redacts_oversized_results() {
         vec![(1, 1, "read_source".into(), "error".into())]
     );
 }
+
+#[tokio::test]
+async fn observed_evidence_does_not_promote_failed_reads_or_model_claims() {
+    use cynosure_llm_client::{
+        Evidence, MailDecisionPage, ObservedOptions, OpenMailDecision, PriorMailEvidence,
+    };
+
+    let (_tmp, path, store, ivan, _) = fixture(false);
+    let mail = |query: &str, cursor| MemoryTool::FindOpenMailDecisions {
+        query: query.into(),
+        cursor,
+        limit: 1,
+    };
+    let model = fake(move |req, history, _| match history {
+        [] => Step::Calls(vec![
+            call("entity", find(req.inputs["sender"].clone())),
+            call("mail", mail("folder", None)),
+            call("next", mail("folder", Some("next-page".into()))),
+        ]),
+        [turn] => {
+            assert_eq!(
+                turn[1].output["result"]["decisions"][0]["authority_ref"],
+                "real-authority"
+            );
+            assert_eq!(
+                turn[2].output,
+                json!({"ok": false, "error": "memory read failed"})
+            );
+            Step::Final(Value::Text("invented-authority".into()))
+        }
+        _ => panic!("unexpected turn"),
+    });
+    let agent = MemoryThink::open(model, store.reader(), 2).unwrap();
+    let mut req = request();
+    req.spec.response = Type::Text;
+    let err = agent.think(req.clone()).await.unwrap_err();
+    assert_eq!(
+        err.downcast_ref::<ThinkError>(),
+        Some(&ThinkError::InvalidToolCall)
+    );
+    assert!(audit(&path).is_empty());
+    let options = ObservedOptions {
+        find_open_mail_decisions: Some(Arc::new(|query| {
+            Box::pin(async move {
+                tokio::task::yield_now().await;
+                assert_eq!(query.query, "folder");
+                assert_eq!(query.limit, 1);
+                if let Some(cursor) = query.cursor {
+                    assert_eq!(cursor, "next-page");
+                    return Err(ThinkError::AuthRequired); // Sanitized to MemoryRead.
+                }
+                Ok(MailDecisionPage {
+                    decisions: vec![OpenMailDecision {
+                        authority_ref: "real-authority".into(),
+                        question: "Which folder?".into(),
+                        question_at: "2025-12-07T12:30:00Z".into(),
+                        prior_messages: vec![PriorMailEvidence {
+                            entity_id: EntityId("mail-entity".into()),
+                            source_id: "mail-source".into(),
+                            received_at: "2025-12-07T12:00:00Z".into(),
+                            excerpt: "Blue or green?".into(),
+                        }],
+                    }],
+                    next_cursor: Some("next-page".into()),
+                })
+            })
+        })),
+    };
+    let report = agent.run_observed(req, options).await;
+    assert_eq!(
+        report.result.unwrap(),
+        Value::Text("invented-authority".into())
+    );
+    assert_eq!(report.turns.len(), 2);
+    assert!(report.turns.iter().all(|turn| turn.usage.is_none()));
+    assert_eq!(report.evidence.len(), 2);
+    let (memory, mail) = (&report.evidence[0], &report.evidence[1]);
+    assert_eq!(
+        [(memory.step, memory.call), (mail.step, mail.call)],
+        [(1, 1), (1, 2)]
+    );
+    assert!(
+        matches!(&memory.data, Evidence::Memory { entities, sources } if entities == &[ivan] && sources.is_empty())
+    );
+    let Evidence::OpenMailDecisions(page) = &mail.data else {
+        panic!("expected mail evidence");
+    };
+    assert_eq!(page.decisions[0].authority_ref, "real-authority");
+    assert_eq!(page.decisions[0].prior_messages[0].source_id, "mail-source");
+    assert_eq!(
+        audit(&path),
+        vec![
+            (1, 1, "find_entities".into(), "ok".into()),
+            (1, 2, "find_open_mail_decisions".into(), "ok".into()),
+            (1, 3, "find_open_mail_decisions".into(), "error".into()),
+        ]
+    );
+}
