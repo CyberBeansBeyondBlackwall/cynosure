@@ -92,6 +92,33 @@ pub(crate) struct SourceMail {
     pub body: String,
 }
 
+/// A report row heading is a topic, never a question: drop reply and forward
+/// prefixes and question marks that email subjects carry.
+pub(crate) fn topic(subject: &str) -> String {
+    let mut text = subject.trim();
+    loop {
+        let lower = text.to_lowercase();
+        let Some(prefix) = ["re:", "fwd:", "fw:", "отв:", "пересл:", "ответ:"]
+            .into_iter()
+            .find(|p| lower.starts_with(p))
+        else {
+            break;
+        };
+        text = text[prefix.len()..].trim_start();
+    }
+    let topic = text
+        .split(['?', '？', '¿', '⁇', '⁈', '⁉', '‽'])
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(". ");
+    if topic.is_empty() {
+        "Без темы".into()
+    } else {
+        topic
+    }
+}
+
 pub(crate) fn source_mail(host: &UserHost, source: &str) -> Result<Option<SourceMail>> {
     if !source.starts_with("demo:inbox.csv:") {
         return Ok(None);
@@ -125,7 +152,7 @@ pub(crate) async fn report(
             Some(WorkEvidence::Mail { person, source }) => {
                 source_mail(host, &source)?.map(|mail| WorkMail {
                     person,
-                    subject: mail.subject,
+                    subject: topic(&mail.subject),
                     source,
                 })
             }
@@ -230,6 +257,17 @@ mod tests {
         fn now_ms(&self) -> i64 {
             self.0.load(Ordering::Relaxed)
         }
+    }
+
+    #[test]
+    fn report_headings_are_topics_without_questions() {
+        assert_eq!(topic("Re: Fwd: Сдвинуть статус?"), "Сдвинуть статус");
+        assert_eq!(topic("RE: Бюджет? Срочно"), "Бюджет. Срочно");
+        assert_eq!(
+            topic("Перенос встречи по e-commerce"),
+            "Перенос встречи по e-commerce"
+        );
+        assert_eq!(topic(" ?? "), "Без темы");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

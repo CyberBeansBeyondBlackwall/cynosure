@@ -351,6 +351,11 @@ pub async fn run() -> Result<()> {
         &reader,
         &host.todo.view(local.date())?,
     )?);
+    // «Работа ассистента» as the morning shows it: everything done until now.
+    let now = chrono::DateTime::from_timestamp_millis(host.clock.now_ms())
+        .ok_or("preview clock out of range")?;
+    let work = crate::assistant_work::report(&host, zone, local.date(), None, now).await?;
+    checked.extend(crate::widget_checks::assistant_work(&reader, &work)?);
     for item in &checked {
         eprintln!("widget check: {item}");
     }

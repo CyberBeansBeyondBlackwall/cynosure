@@ -393,6 +393,31 @@ async fn new_pages(
     Ok(new)
 }
 
+/// One phone line of a source record for the card's grey subline: its first
+/// non-empty line with collapsed whitespace, cut with «…».
+fn subline(evidence: &str) -> Option<String> {
+    const MAX: usize = 56;
+    let line = evidence
+        .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .find(|line| !line.is_empty())?;
+    Some(if line.chars().count() > MAX {
+        let cut: String = line.chars().take(MAX - 1).collect();
+        format!("{}…", cut.trim_end())
+    } else {
+        line
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn structure_evidence_becomes_one_short_line() {
+    assert_eq!(subline("\n  id,name\n1,Тест"), Some("id,name".into()));
+    assert_eq!(subline(" \n\t"), None);
+    let long = subline(&"слово ".repeat(30)).unwrap();
+    assert!(long.ends_with('…') && long.chars().count() <= 56 && !long.contains('\n'));
+}
+
 async fn structures(host: &UserHost) -> Result<Vec<(Authority, DecisionPage)>> {
     use cynosure_memory_store::{ChoiceKind, QuestionKind};
     let reader = host.memory.reader();
@@ -451,7 +476,7 @@ async fn structures(host: &UserHost) -> Result<Vec<(Authority, DecisionPage)>> {
                 let evidence = reader.source(&q.evidence)?;
                 let card = DecisionCard {
                     question,
-                    extra: evidence.map(plain),
+                    extra: evidence.as_deref().and_then(subline).map(plain),
                     draft: None,
                     yes_label: yes_label.into(),
                     no_label: no_label.into(),
