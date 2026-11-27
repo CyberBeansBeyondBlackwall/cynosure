@@ -8,6 +8,7 @@ import {
   groupCount,
   hour,
   layoutDay,
+  meetingNote,
   minute,
   px,
 } from "./day-layout";
@@ -19,6 +20,8 @@ export type DayDetails = {
   interval: string;
   zone: string;
   group?: string;
+  // The agent's note before the meeting, when it changes what to do.
+  note?: string;
   meeting?: MeetingTuple;
 };
 export type { DaySource };
@@ -122,6 +125,7 @@ export function dayView(
                 interval: `${detailed.format(start)} — ${detailed.format(end)}`,
                 zone: source.time_zone,
                 group: label,
+                note: meetingNote(source, meeting),
                 meeting: {
                   title: meeting.title,
                   start: meeting.start,
@@ -179,6 +183,7 @@ export const meetingFallback = (details: DayDetails) => [
     [details.interval, details.group].filter(Boolean).join(" · "),
   ),
   h("p.muted", details.zone),
+  ...(details.note ? [h("p.entity-note", details.note)] : []),
 ];
 
 export const dayApi = {

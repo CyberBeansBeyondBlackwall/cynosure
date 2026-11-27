@@ -280,6 +280,25 @@ pub fn message(entities: &dyn Entities, body: &ChatBody) -> Result<Vec<WidgetDia
     Ok(checker.out)
 }
 
+/// A one-line note or caption over plain text: it must add a fact that is
+/// not in `visible`, fit one line and carry no markup.
+pub fn caption_diagnostics(
+    pointer: &str,
+    caption: &ChatText,
+    visible: &[&str],
+) -> Vec<WidgetDiagnostic> {
+    struct Plain;
+    impl Entities for Plain {
+        fn exists(&self, _: Uuid) -> Result<bool> {
+            Ok(false)
+        }
+    }
+    let mut checker = Checker::new(&Plain);
+    // Plain text has no entity parts, so no lookup can fail.
+    let _ = checker.caption(pointer, caption, visible);
+    checker.out
+}
+
 /// Task candidates as the agent submits them to [`crate::UserHost::admit_todos`].
 pub fn todo_candidates(
     entities: &dyn Entities,
@@ -335,7 +354,11 @@ pub fn assistant_work(
     report: &AssistantWork,
 ) -> Result<Vec<WidgetDiagnostic>> {
     let mut checker = Checker::new(entities);
-    for (name, rows) in [("mail", &report.mail), ("other", &report.other)] {
+    for (name, rows) in [
+        ("mail", &report.mail),
+        ("other", &report.other),
+        ("folded", &report.folded),
+    ] {
         for (i, row) in rows.iter().enumerate() {
             let at = join(&join("", name), i);
             let action = join(&at, "action");

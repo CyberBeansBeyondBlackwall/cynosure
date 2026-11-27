@@ -69,6 +69,7 @@ fn setup(path: &Path, clock: Arc<MockClock>) -> Arc<UserHost> {
         },
         Node::Think {
             spec: ThinkSpec {
+                effort: None,
                 task: "Echo the scheduler event".into(),
                 inputs: [("event".into(), event_type.clone())].into(),
                 response: event_type,

@@ -656,7 +656,9 @@ async fn automation_is_enrolled_only_after_yes_and_reports_the_actual_local_effe
     let db = f._dir.path().join("test.sqlite");
     let open_host = || {
         open_with_digest(
-            UserStorage::new(&db, f.clock.clone()).unwrap(),
+            UserStorage::new(&db, f.clock.clone())
+                .unwrap()
+                .with_morning_model(Arc::new(crate::morning_digest::StubModel)),
             "Europe/Moscow",
             Scope {
                 evidence: [(ORIGIN.into(), MAIL.into())].into(),

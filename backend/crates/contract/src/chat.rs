@@ -144,6 +144,41 @@ pub struct DayGroup {
     pub label: String,
 }
 
+/// The agent's selection for one morning summary. Decisions carry their
+/// order in `pages`; the Day carries its groups in `day`. Every id refers to
+/// a record the morning's candidates listed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct MorningSummary {
+    /// Decision page ids in the agent's order; `pages` follow it.
+    pub decisions: Vec<String>,
+    /// Action task ids shown in «Задачи», in order. Mail tasks are always
+    /// shown and do not count against `task_limit`.
+    pub tasks: Vec<String>,
+    pub task_limit: u32,
+    /// Mail receipts folded into «Остальное» instead of an own row.
+    pub folded: Vec<String>,
+    /// Agent notes that change what the user does, by the row they belong to.
+    pub notes: Vec<MorningNote>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct MorningNote {
+    pub target: MorningTarget,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MorningTarget {
+    Task {
+        id: String,
+    },
+    /// Index into the morning's meetings as the Day lists them.
+    Meeting {
+        index: u32,
+    },
+}
+
 /// A fresh copy of the latest morning's day widget, as `/день` shows it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct ChatDay {
@@ -189,6 +224,10 @@ pub enum ChatBody {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[ts(as = "Option<Vec<DayGroup>>", optional)]
         day_groups: Vec<DayGroup>,
+        /// The agent's selection; absent on mornings composed before it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        summary: Option<MorningSummary>,
     },
 }
 

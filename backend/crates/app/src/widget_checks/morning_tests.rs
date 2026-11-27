@@ -102,7 +102,8 @@ async fn synthetic_morning_summary_has_no_widget_check_errors() {
                 [(morning_digest::EVENT.into(), Some(morning_digest::flow()))].into(),
             )
             .unwrap(),
-        );
+        )
+        .with_morning_model(Arc::new(morning_digest::StubModel));
     let host = UserHost::open(&storage, Arc::new(NoModel), |_| Ok(())).unwrap();
 
     host.memory

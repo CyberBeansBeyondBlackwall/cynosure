@@ -1,7 +1,10 @@
 //! Request items and SSE event names adapted from nefor's ChatGPT Responses
 //! provider. See LICENSE-nefor-MIT and README.
 
-use cynosure_contract::{think::ThinkRequest, types::Type};
+use cynosure_contract::{
+    think::{ThinkRequest, ThinkUsage},
+    types::Type,
+};
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
 
@@ -63,7 +66,8 @@ pub(super) fn request(
         "tools": tools, "tool_choice": "auto",
         "text": {"format": {"type": "json_schema", "name": "cynosure_think", "strict": true, "schema": schema}},
     });
-    if let Some(effort) = reasoning_effort {
+    // The step's own effort outranks the client default.
+    if let Some(effort) = request.spec.effort.map(|e| e.as_str()).or(reasoning_effort) {
         body["reasoning"] = json!({"effort": effort});
     }
     Ok(body)
@@ -89,9 +93,29 @@ struct Completed {
     status: Option<String>,
     #[serde(default)]
     output: Vec<Json>,
+    // Kept loose: a usage shape we do not know must not fail the reply.
+    #[serde(default)]
+    usage: Json,
 }
 
-pub(super) fn completed(mut rest: &[u8]) -> Result<Vec<Json>, ThinkError> {
+fn usage(usage: &Json) -> Option<ThinkUsage> {
+    Some(ThinkUsage {
+        input_tokens: usage["input_tokens"].as_u64()?,
+        output_tokens: usage["output_tokens"].as_u64()?,
+        reasoning_tokens: usage["output_tokens_details"]["reasoning_tokens"].as_u64(),
+    })
+}
+
+#[cfg(test)]
+pub(super) fn completed(rest: &[u8]) -> Result<Vec<Json>, ThinkError> {
+    Ok(completed_with_usage(rest)?.0)
+}
+
+/// Output items and the usage the terminal event reports, if it does.
+pub(super) fn completed_with_usage(
+    mut rest: &[u8],
+) -> Result<(Vec<Json>, Option<ThinkUsage>), ThinkError> {
+    let mut reported = None;
     rest = rest.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(rest);
     let mut items = Vec::new();
     let mut completed = false;
@@ -119,6 +143,7 @@ pub(super) fn completed(mut rest: &[u8]) -> Result<Vec<Json>, ThinkError> {
                 if response.status.is_some_and(|status| status != "completed") {
                     return Err(ThinkError::Incomplete);
                 }
+                reported = usage(&response.usage);
                 if !response.output.is_empty() {
                     // Terminal output is in input replay order. Some Codex
                     // streams omit it and carry the items only in done events.
@@ -131,7 +156,7 @@ pub(super) fn completed(mut rest: &[u8]) -> Result<Vec<Json>, ThinkError> {
     if !completed || !rest.iter().all(u8::is_ascii_whitespace) {
         return Err(ThinkError::Incomplete);
     }
-    Ok(items)
+    Ok((items, reported))
 }
 
 pub(super) fn decode(ty: &Type, items: &[Json], mode: ToolMode) -> Result<Step, ThinkError> {

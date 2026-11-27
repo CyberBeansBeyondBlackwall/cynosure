@@ -31,6 +31,7 @@ async fn smoke() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 invocation: InvocationId("synthetic-color".into()),
             },
             spec: ThinkSpec {
+                effort: None,
                 task: "Does the fictional note mention the color blue? Return true or false."
                     .into(),
                 inputs: [("note".into(), Type::Text)].into(),

@@ -102,11 +102,44 @@ pub(crate) fn widget_registration() -> NodeRegistration {
             plugin: "web".into(),
             name: WIDGET.into(),
         },
-        inputs: [("day".into(), day_type())].into(),
+        inputs: [
+            ("day".into(), day_type()),
+            ("summary".into(), super::compose::filling_type()),
+        ]
+        .into(),
         outputs: Default::default(),
         slot_requirements: vec![],
         approval: CapabilityApproval::NotRequired,
     }
+}
+
+/// The agent's filling of a morning command; older commands have none.
+pub(crate) fn summary_of(
+    inputs: &cynosure_contract::types::Bindings,
+) -> Result<Option<super::Filling>> {
+    inputs
+        .get("summary")
+        .map(super::Filling::decode)
+        .transpose()
+}
+
+/// Put the agent's Day grouping on the collected meetings.
+pub(crate) fn apply(day: &mut DigestDay, filling: &super::Filling) -> Result<()> {
+    day.groups = filling
+        .groups
+        .iter()
+        .map(|label| DigestGroup {
+            label: label.clone(),
+        })
+        .collect();
+    for pick in &filling.meetings {
+        let meeting = usize::try_from(pick.index)
+            .ok()
+            .and_then(|i| day.meetings.get_mut(i))
+            .ok_or("summary names a meeting the day does not have")?;
+        meeting.group = Some(u8::try_from(pick.group)?);
+    }
+    Ok(())
 }
 
 pub(crate) async fn latest(host: &UserHost) -> Result<Option<DigestDay>> {
@@ -120,8 +153,11 @@ pub(crate) async fn latest(host: &UserHost) -> Result<Option<DigestDay>> {
         for command in commands {
             cursor = command.sequence();
             if command.node() == WIDGET {
-                let day =
+                let mut day =
                     DigestDay::decode(command.inputs().get("day").ok_or("missing digest day")?)?;
+                if let Some(filling) = summary_of(command.inputs())? {
+                    apply(&mut day, &filling)?;
+                }
                 let at = chrono::DateTime::parse_from_rfc3339(&day.scheduled_at)?;
                 // A replayed older occurrence cannot replace a newer day.
                 if latest.as_ref().is_none_or(|previous: &DigestDay| {

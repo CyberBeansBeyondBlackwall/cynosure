@@ -65,6 +65,11 @@ pub(crate) async fn sync(host: &UserHost) -> Result<()> {
 }
 
 pub(crate) async fn reconcile(host: &UserHost) -> Result<()> {
+    // Pending decisions go into the morning being composed, not into
+    // messages of their own that the morning would empty a moment later.
+    if host.compose.holds_decisions() {
+        return Ok(());
+    }
     for (authority, page) in update_existing(host).await? {
         let key = format!("decision/{}", serde_json::to_string(&authority)?);
         let body = ChatBody::Decisions {

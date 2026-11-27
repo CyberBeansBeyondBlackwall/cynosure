@@ -1,5 +1,7 @@
-//! Opt-in, deterministic morning digest. The scheduler owns cadence.
+//! Opt-in morning digest. The scheduler owns cadence; a collector reads the
+//! candidates, the agent step selects, and the web widget publishes.
 mod collect;
+pub mod compose;
 mod widget;
 
 use chrono_tz::Tz;
@@ -19,8 +21,10 @@ pub(crate) use crate::assistant_work::receipts::between as completed_between;
 pub use crate::assistant_work::receipts::{
     CompletedEffect, RuleProvenance, record_completed_effect,
 };
+pub(crate) use compose::{COMPOSE, Compose, ComposeState};
+pub use compose::{Candidates, Filling, MorningUsage, StubModel};
 pub use widget::{DigestDay, DigestGroup, DigestMeeting, DigestOverdue};
-pub(crate) use widget::{WIDGET, latest, widget_registration};
+pub(crate) use widget::{WIDGET, apply, latest, summary_of, widget_registration};
 
 pub const EVENT: &str = "morning-digest";
 const COLLECT: &str = "collect";
@@ -42,7 +46,11 @@ fn collect_registration() -> NodeRegistration {
             ),
         )]
         .into(),
-        outputs: [("day".into(), widget::day_type())].into(),
+        outputs: [
+            ("day".into(), widget::day_type()),
+            ("candidates".into(), Type::Text),
+        ]
+        .into(),
         slot_requirements: vec![],
         approval: CapabilityApproval::NotRequired,
     }
@@ -64,30 +72,58 @@ pub fn flow() -> Flow {
         entry: COLLECT.into(),
         nodes: [
             (COLLECT.into(), plugin(collect_registration().key)),
+            (
+                COMPOSE.into(),
+                Node::Think {
+                    spec: compose::spec(),
+                },
+            ),
             (WIDGET.into(), plugin(widget_registration().key)),
         ]
         .into(),
-        control_edges: [(
-            "present".into(),
-            ControlEdge {
-                from: COLLECT.into(),
-                to: WIDGET.into(),
-                route: ControlRoute::Next,
-            },
-        )]
+        control_edges: [
+            (
+                "compose".into(),
+                ControlEdge {
+                    from: COLLECT.into(),
+                    to: COMPOSE.into(),
+                    route: ControlRoute::Next,
+                },
+            ),
+            (
+                "present".into(),
+                ControlEdge {
+                    from: COMPOSE.into(),
+                    to: WIDGET.into(),
+                    route: ControlRoute::Next,
+                },
+            ),
+        ]
         .into(),
-        data_edges: vec![DataEdge {
+        data_edges: [
+            ((COLLECT, "day"), (WIDGET, "day")),
+            ((COLLECT, "candidates"), (COMPOSE, "candidates")),
+            ((COMPOSE, "result"), (WIDGET, "summary")),
+        ]
+        .into_iter()
+        .map(|((from, out), (to, input))| DataEdge {
             from: PortRef {
-                node: COLLECT.into(),
-                port: "day".into(),
+                node: from.into(),
+                port: out.into(),
             },
             to: PortRef {
-                node: WIDGET.into(),
-                port: "day".into(),
+                node: to.into(),
+                port: input.into(),
             },
             on: None,
-        }],
-        titles: Default::default(),
+        })
+        .collect(),
+        titles: [
+            (COLLECT.into(), "Собираю письма, задачи и встречи".into()),
+            (COMPOSE.into(), "Выбираю главное".into()),
+            (WIDGET.into(), "Присылаю сводку".into()),
+        ]
+        .into(),
     }
 }
 
@@ -122,14 +158,20 @@ impl Installed {
                 tokio::task::spawn_blocking(move || collect::day(&reader, at, zone)).await??;
             let mut day = day;
             day.mail_since_yesterday = collect::mail_count(host.journal.as_ref(), at, zone).await?;
+            let candidates = collect::candidates(host, &day, at, zone).await?;
             self.endpoint
                 .reply(
                     &command,
                     NodeOutcome::Succeeded {
-                        outputs: [("day".into(), widget::encode(day))].into(),
+                        outputs: [
+                            ("day".into(), widget::encode(day)),
+                            ("candidates".into(), candidates.encode()),
+                        ]
+                        .into(),
                     },
                 )
                 .await?;
+            host.compose.composing(&command.invocation().run, true);
             self.advance_to_presentation(host, &command.invocation().run)
                 .await?;
             if !self
@@ -157,13 +199,29 @@ impl Installed {
         use cynosure_flow_executor::Status;
 
         // Stage the morning web command before the driver projects standalone
-        // pages. Only advance the digest's own read/presentation transitions.
+        // pages. Only advance the digest's own read, agent and presentation
+        // transitions.
         let mut status = host.status(run).await?;
         loop {
             match status {
                 Status::AwaitingReply { ref request }
                     if request.node == collect_registration().key => {}
                 Status::Ready { ref node } if node == WIDGET => (),
+                Status::Ready { ref node } if node == COMPOSE => {
+                    // A failed agent step stays at this node; the driver
+                    // retries it after the backoff the step recorded.
+                    match host.poll_run(run).await {
+                        Ok(step) if step.progressed => {
+                            status = step.status;
+                            continue;
+                        }
+                        Ok(_) => return Ok(()),
+                        Err(err) => {
+                            eprintln!("morning summary {}: {err}", run.0);
+                            return Ok(());
+                        }
+                    }
+                }
                 _ => return Ok(()),
             }
             let step = host.poll_run(run).await?;
@@ -184,3 +242,25 @@ pub(crate) async fn completed_rows(
     let previous = scheduler::previous_occurrence(host.journal.as_ref(), run, EVENT).await?;
     completed_between(host.journal.as_ref(), previous, at).await
 }
+
+/// Tell the user once per morning that its summary is late. The summary
+/// itself follows when a retry of the agent step passes the checks.
+pub(crate) fn announce_delays(host: &UserHost) -> Result<()> {
+    for run in host.compose.unnotified() {
+        let key = format!("morning-delay/{}", run.0);
+        host.chat.publish(
+            &key,
+            host.clock.now_ms(),
+            cynosure_contract::chat::ChatBody::Service {
+                text: cynosure_contract::chat::plain(DELAY_NOTICE),
+            },
+            None,
+            &[],
+        )?;
+        host.compose.mark_notified(&run);
+    }
+    Ok(())
+}
+
+pub const DELAY_NOTICE: &str =
+    "Внутренняя ошибка: утренняя сводка придёт, как только её удастся собрать.";

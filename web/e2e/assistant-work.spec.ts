@@ -29,13 +29,14 @@ for (const theme of ["dark", "light"] as const) {
         action: text("Получен статус"),
       })),
       archived: { Рассылки: 2 },
+      folded: [],
       plan: [
         {
           id: "schedule",
           at: "2026-12-10T11:50:00Z",
           label: "Проверю поручения и сроки",
           done_label: "Проверил поручения и сроки",
-          state: "due",
+          state: "triggered",
           scenario,
         },
         {
@@ -96,7 +97,7 @@ for (const theme of ["dark", "light"] as const) {
     if (theme === "light")
       await page.getByRole("button", { name: "Светлая тема" }).click();
     const section = page.locator(".assistant-work");
-    // The run's time has passed: the plan item reads in the past tense.
+    // The run was triggered: the plan item reads in the past tense.
     const plan = section.locator(".work-plan").first();
     const later = section.locator(".work-plan").nth(1);
     await expect(later).not.toHaveAttribute("data-past");

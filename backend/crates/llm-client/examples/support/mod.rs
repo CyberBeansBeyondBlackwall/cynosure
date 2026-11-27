@@ -111,6 +111,7 @@ pub fn request() -> ThinkRequest {
     ThinkRequest {
         invocation: InvocationRef { run: RunId("synthetic-run".into()), invocation: InvocationId("synthetic-invocation".into()) },
         spec: ThinkSpec {
+            effort: None,
             task: "Use memory tools to find a corporate Contact slot whose email equals the sender, then check the profile slot against the email context. Return match, new, or unclear as status, the matched ID or null, and evidence-based reasons.".into(),
             inputs: [("sender".into(), Type::Text), ("body".into(), Type::Text)].into(),
             response: Type::Record([

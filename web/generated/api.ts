@@ -9,7 +9,11 @@ export type WorkStatus = { person: WorkPerson, action: Array<TextPart>, };
 export type WorkRunState = "planned" | "due" | "triggered";
 export type WorkRun = { id: string, at: string, label: string, done_label: string, state: WorkRunState, scenario: WorkScenario, };
 export type WorkConversation = { sender: string, received: string, body: string, };
-export type AssistantWork = { time_zone: string, mail: Array<WorkReceipt>, other: Array<WorkReceipt>, statuses: Array<WorkStatus>, archived: { [key in string]?: number }, plan: Array<WorkRun>, };
+export type AssistantWork = { time_zone: string, mail: Array<WorkReceipt>, other: Array<WorkReceipt>, statuses: Array<WorkStatus>, archived: { [key in string]?: number }, plan: Array<WorkRun>,
+/**
+ * Mail rows the morning's agent folded into «Остальное».
+ */
+folded: Array<WorkReceipt>, };
 export type MessageId = string;
 export type PageId = string;
 export type ChatEntityId = string;
@@ -36,12 +40,36 @@ export type DayEntry = { "kind": "meeting", title: string, start: string, end: s
  */
 group?: number, } | { "kind": "free", start: string, end: string, };
 export type DayGroup = { label: string, };
+export type MorningSummary = {
+/**
+ * Decision page ids in the agent's order; `pages` follow it.
+ */
+decisions: Array<string>,
+/**
+ * Action task ids shown in «Задачи», in order. Mail tasks are always
+ * shown and do not count against `task_limit`.
+ */
+tasks: Array<string>, task_limit: number,
+/**
+ * Mail receipts folded into «Остальное» instead of an own row.
+ */
+folded: Array<string>,
+/**
+ * Agent notes that change what the user does, by the row they belong to.
+ */
+notes: Array<MorningNote>, };
+export type MorningNote = { target: MorningTarget, text: string, };
+export type MorningTarget = { "kind": "task", id: string, } | { "kind": "meeting", index: number, };
 export type ChatDay = { date: string, time_zone: string, day: Array<DayEntry>, day_groups: Array<DayGroup>, };
 export type ChatBody = { "kind": "user", text: string, read_by_assistant: boolean, reaction: string | null, } | { "kind": "contact", name: string, telegram: string | null, phone: string | null, email: string | null, } | { "kind": "assistant", text: Array<TextPart>, } | { "kind": "service", text: Array<TextPart>, } | { "kind": "decisions", pages: Array<DecisionPage>, } | { "kind": "morning", date: string, time_zone: string, pages: Array<DecisionPage>, done: Array<DoneWithoutYou>, day: Array<DayEntry>,
 /**
  * Legend for `DayEntry::Meeting::group`; empty for an ungrouped day.
  */
-day_groups?: Array<DayGroup>, };
+day_groups?: Array<DayGroup>,
+/**
+ * The agent's selection; absent on mornings composed before it.
+ */
+summary?: MorningSummary, };
 export type ChatMessage = { id: MessageId,
 /**
  * Creation sequence (for keyset pagination); not changed by updates.

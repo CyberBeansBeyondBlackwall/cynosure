@@ -33,6 +33,7 @@ pub(super) async fn build_report(
 ) -> WebResult<AssistantWork> {
     let now = DateTime::<Utc>::from_timestamp_millis(at)
         .ok_or_else(|| WebError::internal("invalid clock"))?;
+    let mut folded = vec![];
     let (zone, date, through) = if let Some(id) = morning {
         let host = user.host.clone();
         let message = blocking(move || {
@@ -46,11 +47,15 @@ pub(super) async fn build_report(
         .await?
         .ok_or_else(WebError::missing)?;
         let ChatBody::Morning {
-            date, time_zone, ..
+            date,
+            time_zone,
+            summary,
+            ..
         } = message.body
         else {
             return Err(WebError::missing());
         };
+        folded = summary.map(|s| s.folded).unwrap_or_default();
         let through =
             DateTime::from_timestamp_millis(message.at_ms.parse().map_err(WebError::internal)?)
                 .ok_or_else(|| WebError::internal("invalid morning time"))?;
@@ -70,9 +75,11 @@ pub(super) async fn build_report(
         .and_then(|day| day.and_hms_opt(0, 0, 0))
         .and_then(|at| at.and_local_timezone(zone).earliest())
         .map(|at| at.to_utc());
-    assistant_work::report(&user.host, zone, date, after, through)
+    let mut report = assistant_work::report(&user.host, zone, date, after, through)
         .await
-        .map_err(WebError::internal)
+        .map_err(WebError::internal)?;
+    report.fold(&folded);
+    Ok(report)
 }
 
 pub(super) async fn saved_report(

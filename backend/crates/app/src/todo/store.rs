@@ -51,6 +51,10 @@ impl Store {
             cap,
         })
     }
+    /// N: action tasks a day may hold; mail tasks do not count.
+    pub(crate) fn cap(&self) -> u32 {
+        self.cap
+    }
     fn write<T>(&self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
         let mut db = self.db.lock().expect("todo database lock");
         let tx = db.transaction_with_behavior(Immediate)?;

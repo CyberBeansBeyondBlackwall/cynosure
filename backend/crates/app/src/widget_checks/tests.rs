@@ -172,6 +172,7 @@ fn done_without_you_row_without_an_object_is_reported() {
         ],
         day: vec![],
         day_groups: vec![],
+        summary: None,
     };
     expect(
         &message(&known(), &body).unwrap(),
@@ -210,6 +211,7 @@ fn work() -> AssistantWork {
         other: vec![],
         statuses: vec![],
         archived: Default::default(),
+        folded: vec![],
         plan: vec![WorkRun {
             id: "plan".into(),
             at: "2026-12-10T14:50:00+03:00".into(),
@@ -480,6 +482,7 @@ fn morning_message_checks_its_published_day_grouping() {
         done: vec![],
         day,
         day_groups: groups,
+        summary: None,
     };
     expect(
         &message(&known(), &body).unwrap(),

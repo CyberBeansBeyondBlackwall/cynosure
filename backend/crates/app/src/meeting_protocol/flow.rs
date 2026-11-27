@@ -22,6 +22,7 @@ pub(super) fn flow() -> Flow {
     };
     let think = |task: String, inputs: &[(&str, Type)]| Node::Think {
         spec: ThinkSpec {
+            effort: None,
             task,
             inputs: inputs
                 .iter()

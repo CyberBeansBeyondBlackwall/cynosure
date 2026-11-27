@@ -1,4 +1,4 @@
-import type { DayEntry, DayGroup } from "../generated/api";
+import type { DayEntry, DayGroup, MorningSummary } from "../generated/api";
 
 // The morning body and `/день` share this shape.
 export type DaySource = {
@@ -6,6 +6,7 @@ export type DaySource = {
   time_zone: string;
   day: DayEntry[];
   day_groups?: DayGroup[];
+  summary?: MorningSummary;
 };
 export const minute = 60_000;
 export const hour = 60 * minute;
@@ -57,6 +58,16 @@ export function layoutDay(day: readonly DayEntry[], origin: number) {
   return clusters.flatMap(({ lanes, blocks }) =>
     blocks.map((block) => ({ ...block, lanes: lanes.length })),
   );
+}
+
+// The agent's note before a meeting, by its place among the day's meetings.
+export function meetingNote(source: DaySource, meeting: Meeting) {
+  const index = source.day
+    .filter((entry) => entry.kind === "meeting")
+    .indexOf(meeting);
+  return source.summary?.notes.find(
+    ({ target }) => target.kind === "meeting" && target.index === index,
+  )?.text;
 }
 
 // A group index the legend can show, or nothing.

@@ -165,6 +165,7 @@ pub(super) async fn author(
                 invocation: InvocationId(format!("turn-{index}")),
             },
             spec: ThinkSpec {
+                effort: None,
                 task: TASK.into(),
                 inputs: inputs.keys().map(|k| (k.clone(), Type::Text)).collect(),
                 response: Type::Record(

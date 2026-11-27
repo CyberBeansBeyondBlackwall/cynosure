@@ -186,3 +186,135 @@ pub(super) async fn mail_count(journal: &dyn Journal, at: DateTime<Utc>, zone: T
         }
     }
 }
+
+/// What the agent step chooses from, read at the scheduled instant.
+pub(super) async fn candidates(
+    host: &crate::UserHost,
+    day: &DigestDay,
+    at: DateTime<Utc>,
+    zone: Tz,
+) -> Result<super::Candidates> {
+    use super::compose::{
+        Candidates, DecisionCandidate, EntityCandidate, MeetingCandidate, PlanCandidate,
+        ReceiptCandidate, TaskCandidate, TaskKind,
+    };
+    use crate::todo::{TodoContent, TodoStatus};
+    use cynosure_contract::chat::TextPart;
+    let flat = |text: &cynosure_contract::chat::ChatText| {
+        text.iter()
+            .map(|part| match part {
+                TextPart::Text { text } => text.as_str(),
+                TextPart::Entity { label, .. } => label.as_str(),
+            })
+            .collect::<String>()
+    };
+    let date = at.with_timezone(&zone).date_naive();
+    let decisions = host
+        .chat
+        .pending_pages()?
+        .into_iter()
+        .map(|page| DecisionCandidate {
+            id: page.id.0.to_string(),
+            question: flat(&page.card.question),
+        })
+        .collect();
+    let view = host.todo.view(date)?;
+    let tasks = view
+        .mail
+        .iter()
+        .chain(&view.actions)
+        .filter(|row| row.status == TodoStatus::Open)
+        .map(|row| {
+            let (kind, text) = match &row.content {
+                TodoContent::Mail {
+                    sender, subject, ..
+                } => (TaskKind::Mail, format!("{sender} · {subject}")),
+                TodoContent::Action { title, .. } => (TaskKind::Action, title.clone()),
+            };
+            TaskCandidate {
+                id: row.id.clone(),
+                kind,
+                text,
+                why: row.why.clone(),
+                carried: row.carried.clone(),
+            }
+        })
+        .collect();
+    // The same window as the morning's «Работа ассистента».
+    let after = date
+        .pred_opt()
+        .and_then(|day| day.and_hms_opt(0, 0, 0))
+        .and_then(|local| local.and_local_timezone(zone).earliest())
+        .map(|local| local.to_utc());
+    // Receipts the report cannot read stay out of the candidates and keep
+    // their own rows; the summary still comes.
+    let work = match crate::assistant_work::report(host, zone, date, after, at).await {
+        Ok(work) => work,
+        Err(err) => {
+            eprintln!("morning candidates: assistant work unavailable: {err}");
+            crate::assistant_work::AssistantWork {
+                time_zone: zone.name().into(),
+                mail: vec![],
+                other: vec![],
+                statuses: vec![],
+                archived: Default::default(),
+                plan: vec![],
+                folded: vec![],
+            }
+        }
+    };
+    let mut entities: Vec<EntityCandidate> = vec![];
+    let receipts = work
+        .mail
+        .iter()
+        .filter_map(|row| {
+            let mail = row.mail.as_ref()?;
+            if !entities.iter().any(|e| e.id == mail.person.id) {
+                entities.push(EntityCandidate {
+                    id: mail.person.id.clone(),
+                    name: mail.person.name.clone(),
+                });
+            }
+            Some(ReceiptCandidate {
+                id: row.id.clone(),
+                person: mail.person.name.clone(),
+                topic: mail.subject.clone(),
+                action: flat(&row.action),
+            })
+        })
+        .collect();
+    let mut folded_counts = work.archived.clone();
+    if !work.statuses.is_empty() {
+        folded_counts.insert("статусы от команды".into(), work.statuses.len().try_into()?);
+    }
+    Ok(Candidates {
+        date: day.date.clone(),
+        time_zone: day.time_zone.clone(),
+        task_limit: host.todo.cap(),
+        decisions,
+        tasks,
+        receipts,
+        folded_counts,
+        plan: work
+            .plan
+            .iter()
+            .map(|run| PlanCandidate {
+                at: run.at.clone(),
+                label: run.label.clone(),
+                state: format!("{:?}", run.state).to_lowercase(),
+            })
+            .collect(),
+        meetings: day
+            .meetings
+            .iter()
+            .enumerate()
+            .map(|(i, m)| MeetingCandidate {
+                index: i as u32,
+                title: m.title.clone(),
+                start: m.start.clone(),
+                end: m.end.clone(),
+            })
+            .collect(),
+        entities,
+    })
+}

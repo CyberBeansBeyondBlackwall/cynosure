@@ -226,7 +226,10 @@ pub async fn run() -> Result<()> {
     let storage = UserStorage::new(&db, clock.clone())?;
     demo_import::import_with_storage(Path::new(archive), storage).await?;
     let storage = UserStorage::new(&db, clock.clone())?;
-    let storage = storage.with_todo_cap(scenario.todo_cap.unwrap_or(crate::todo::DEFAULT_CAP));
+    // Offline: the stub model fills the summary; the live run is a separate opt-in.
+    let storage = storage
+        .with_todo_cap(scenario.todo_cap.unwrap_or(crate::todo::DEFAULT_CAP))
+        .with_morning_model(Arc::new(crate::morning_digest::StubModel));
     let memory = storage.open_memory()?;
     let [one, two] = scenario.reviews;
     let drafts = [
@@ -316,11 +319,19 @@ pub async fn run() -> Result<()> {
     clock.set(morning);
     let message = scheduled_morning(&host, local.date()).await?;
     let ChatBody::Morning {
-        pages, day, done, ..
+        pages,
+        day,
+        done,
+        day_groups,
+        summary,
+        ..
     } = &message.body
     else {
         unreachable!()
     };
+    if summary.is_none() || day_groups.is_empty() {
+        return Err("expected the agent's selection and a grouped day".into());
+    }
     if pages.len() != 2
         || pages
             .iter()

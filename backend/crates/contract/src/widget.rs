@@ -70,6 +70,14 @@ pub enum WidgetCode {
     /// A meeting names a group that the legend does not declare, or a legend
     /// group has no meeting.
     GroupAssignment,
+    /// A row references a record or entity that is not among the candidates.
+    UnknownRecord,
+    /// The same record is placed twice.
+    DuplicateRecord,
+    /// A candidate that must be placed is missing, e.g. a pending decision.
+    MissingRecord,
+    /// More tasks than the limit; mail tasks do not count.
+    TaskLimit,
 }
 
 /// A check failure for the agent. `pointer` is an RFC 6901 path into the

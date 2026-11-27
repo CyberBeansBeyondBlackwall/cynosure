@@ -29,6 +29,7 @@ fn request() -> ThinkRequest {
             invocation: InvocationId("also-local".into()),
         },
         spec: ThinkSpec {
+            effort: None,
             task: "Return true if the source says the cube is blue.".into(),
             inputs: Default::default(),
             response: Type::Bool,
@@ -385,4 +386,23 @@ fn refuses_incomplete_and_malformed_streams() {
         responses::decode(&Type::Bool, &refusal, ToolMode::FinalOnly),
         Err(ThinkError::Refused)
     ));
+}
+
+#[test]
+fn completed_reports_usage_when_present_and_tolerates_its_absence() {
+    let body = "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":1200,\"output_tokens\":300,\"output_tokens_details\":{\"reasoning_tokens\":120}}}}\n\n";
+    let (_, usage) = responses::completed_with_usage(body.as_bytes()).unwrap();
+    assert_eq!(
+        usage,
+        Some(cynosure_contract::think::ThinkUsage {
+            input_tokens: 1200,
+            output_tokens: 300,
+            reasoning_tokens: Some(120),
+        })
+    );
+    let bare = "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"usage\":{\"odd\":1}}}\n\n";
+    assert_eq!(
+        responses::completed_with_usage(bare.as_bytes()).unwrap().1,
+        None
+    );
 }

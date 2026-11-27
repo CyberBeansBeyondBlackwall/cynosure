@@ -98,6 +98,7 @@ fn flow(plugin: &str, event: &str, schema: Type, message: &str) -> Flow {
                 "message".into(),
                 Node::Think {
                     spec: ThinkSpec {
+                        effort: None,
                         task: message.into(),
                         inputs: [("event".into(), schema)].into(),
                         response: Type::Text,

@@ -170,6 +170,37 @@ pub(crate) fn day_entries(
     Ok((day, groups))
 }
 
+fn summary(filling: morning_digest::Filling, task_limit: u32) -> MorningSummary {
+    let mut notes = vec![];
+    for task in &filling.tasks {
+        if let Some(text) = &task.note {
+            notes.push(MorningNote {
+                target: MorningTarget::Task {
+                    id: task.id.clone(),
+                },
+                text: text.clone(),
+            });
+        }
+    }
+    for meeting in &filling.meetings {
+        if let Some(text) = &meeting.note {
+            notes.push(MorningNote {
+                target: MorningTarget::Meeting {
+                    index: meeting.index,
+                },
+                text: text.clone(),
+            });
+        }
+    }
+    MorningSummary {
+        decisions: filling.decisions,
+        tasks: filling.tasks.into_iter().map(|t| t.id).collect(),
+        task_limit,
+        folded: filling.folded,
+        notes,
+    }
+}
+
 pub(crate) async fn publish_command(host: &UserHost, command: &ReceivedCommand) -> Result<()> {
     let key = format!("web/{}", command.sequence());
     if host.chat.published(&key)? {
@@ -192,9 +223,13 @@ pub(crate) async fn publish_command(host: &UserHost, command: &ReceivedCommand) 
             )
         }
         morning_digest::WIDGET => {
-            let digest = morning_digest::DigestDay::decode(
+            let mut digest = morning_digest::DigestDay::decode(
                 command.inputs().get("day").ok_or("missing morning day")?,
             )?;
+            let filling = morning_digest::summary_of(command.inputs())?;
+            if let Some(filling) = &filling {
+                morning_digest::apply(&mut digest, filling)?;
+            }
             let (day, day_groups) = day_entries(&digest)?;
             let effects = morning_digest::completed_rows(
                 host,
@@ -222,7 +257,9 @@ pub(crate) async fn publish_command(host: &UserHost, command: &ReceivedCommand) 
                 done,
                 day,
                 day_groups,
+                summary: filling.map(|f| summary(f, host.todo.cap())),
             };
+            host.compose.composing(&command.invocation().run, false);
             (body, Some("Утренняя сводка".into()), pages)
         }
         _ => return Ok(()),

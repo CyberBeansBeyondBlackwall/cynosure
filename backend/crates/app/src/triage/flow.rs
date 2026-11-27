@@ -45,6 +45,7 @@ pub(crate) fn configured_flow(profiled: bool) -> Flow {
                 "sender".into(),
                 Node::Think {
                     spec: ThinkSpec {
+                        effort: None,
                         task: MATCH_SENDER.into(),
                         inputs: [("event".into(), mail::received_schema())].into(),
                         response: candidate_schema(),
@@ -65,6 +66,7 @@ pub(crate) fn configured_flow(profiled: bool) -> Flow {
                 "choose".into(),
                 Node::Think {
                     spec: ThinkSpec {
+                        effort: None,
                         task: CHOOSE_ACTION.into(),
                         inputs: Ports::from([
                             ("event".into(), mail::received_schema()),

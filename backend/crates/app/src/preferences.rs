@@ -28,6 +28,18 @@ impl Think for Context {
             self.1.think(request).await
         })
     }
+
+    fn think_metered(
+        &self,
+        mut request: ThinkRequest,
+    ) -> ContractFuture<'_, cynosure_contract::think::Metered> {
+        Box::pin(async move {
+            let repo = self.0.clone();
+            let prefs = tokio::task::spawn_blocking(move || repo.preferences(false)).await??;
+            add_context(&mut request.spec.task, &prefs);
+            self.1.think_metered(request).await
+        })
+    }
 }
 
 fn add_context(task: &mut String, prefs: &Preferences) {

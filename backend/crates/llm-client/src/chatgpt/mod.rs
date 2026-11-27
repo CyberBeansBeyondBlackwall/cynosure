@@ -6,7 +6,7 @@ pub use auth::chatgpt_login;
 
 use cynosure_contract::{
     ContractFuture,
-    think::{Think, ThinkRequest},
+    think::{Metered, Think, ThinkRequest, ThinkUsage},
     types::Value,
 };
 use serde_json::Value as Json;
@@ -106,6 +106,16 @@ impl ChatGptThink {
         mode: ToolMode,
         replay: &mut Vec<Vec<Json>>,
     ) -> Result<Step, ThinkError> {
+        Ok(self.metered_turn(request, history, mode, replay).await?.0)
+    }
+
+    async fn metered_turn(
+        &self,
+        request: &ThinkRequest,
+        history: &[ToolTurn],
+        mode: ToolMode,
+        replay: &mut Vec<Vec<Json>>,
+    ) -> Result<(Step, Option<ThinkUsage>), ThinkError> {
         let body = responses::request(
             &self.model,
             self.reasoning_effort,
@@ -114,12 +124,12 @@ impl ChatGptThink {
             mode,
             replay,
         )?;
-        let items = responses::completed(&self.send(&body).await?)?;
+        let (items, usage) = responses::completed_with_usage(&self.send(&body).await?)?;
         let step = responses::decode(&request.spec.response, &items, mode)?;
         if matches!(&step, Step::Calls(_)) {
             replay.push(items);
         }
-        Ok(step)
+        Ok((step, usage))
     }
 }
 
@@ -132,6 +142,18 @@ impl Think for ChatGptThink {
             {
                 Step::Final(value) => Ok(value),
                 Step::Calls(_) => Err(ThinkError::StepLimit.into()),
+            }
+        })
+    }
+
+    fn think_metered(&self, request: ThinkRequest) -> ContractFuture<'_, Metered> {
+        Box::pin(async move {
+            match self
+                .metered_turn(&request, &[], ToolMode::FinalOnly, &mut Vec::new())
+                .await?
+            {
+                (Step::Final(value), usage) => Ok(Metered { value, usage }),
+                (Step::Calls(_), _) => Err(ThinkError::StepLimit.into()),
             }
         })
     }

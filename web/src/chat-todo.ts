@@ -1,5 +1,6 @@
 import { h, type VNode } from "snabbdom";
 import type {
+  MorningSummary,
   TodoLetter,
   TodoRow,
   TodoStatus,
@@ -25,6 +26,8 @@ export type TodoSheet =
       row: TodoRow;
       message: string;
       letter?: Result<TodoLetter>;
+      // The morning agent's note on this task.
+      note?: string;
     };
 
 type Actions = {
@@ -179,6 +182,31 @@ export function todoWidget(
   );
 }
 
+// «Задачи» as the morning's agent selected them: every letter, the chosen
+// open actions in its order (carried-over first), and closed rows as they are.
+export function morningTodos(
+  view: TodoView,
+  summary: MorningSummary | undefined,
+): { view: TodoView; hidden: number } {
+  if (!summary) return { view, hidden: 0 };
+  const rank = (row: TodoRow) => summary.tasks.indexOf(row.id);
+  const shown = view.actions.filter(
+    (row) => row.status !== "open" || rank(row) >= 0,
+  );
+  shown.sort(
+    (a, b) =>
+      Number(Boolean(b.carried)) - Number(Boolean(a.carried)) ||
+      rank(a) - rank(b),
+  );
+  return {
+    view: { ...view, actions: shown },
+    hidden: view.actions.length - shown.length,
+  };
+}
+
+export const hiddenNote = (count: number) =>
+  h("p.todo-why", `Ещё дел вне сводки: ${count} — в /задачи.`);
+
 export const overflowNote = (count: number) =>
   h("p.todo-why", `Не добавлено дел из-за лимита: ${count}.`);
 
@@ -213,9 +241,11 @@ export function todoDetails(
 ) {
   const { content, why } = open.row;
   const entity = content.kind === "action" ? content.entity : null;
+  const note = open.note ? [h("p.entity-note", open.note)] : [];
   if (content.kind === "action")
     return [
       h("p", why),
+      ...note,
       ...(entity
         ? [
             todoLink("Связанная запись", () =>
@@ -231,6 +261,7 @@ export function todoDetails(
         : content.sender || content.email,
       ` · ${content.email}`,
     ]),
+    ...note,
     open.letter?.ok
       ? h("p.todo-letter", open.letter.value.body)
       : h("p.muted", open.letter?.message ?? "Загрузка письма…"),

@@ -4,6 +4,7 @@ import type {
   WorkConversation,
   WorkPerson,
   WorkReceipt,
+  WorkRun,
   WorkScenario,
 } from "../generated/api";
 import { get, type Result, request } from "./api";
@@ -49,6 +50,13 @@ const archiveCount = (report: AssistantWork) =>
   );
 const countLabel = (count: number, forms: string[]) =>
   `${count} ${forms[new Intl.PluralRules("ru").select(count) === "one" ? 0 : new Intl.PluralRules("ru").select(count) === "few" ? 1 : 2]}`;
+
+// Only a run the scheduler actually triggered is done. A run whose time has
+// passed without a trigger did not happen and is shown as not done.
+export function planMark(run: WorkRun): "done" | "missed" | "planned" {
+  if (run.state === "triggered") return "done";
+  return run.state === "due" ? "missed" : "planned";
+}
 
 export function workView(
   result: Result<AssistantWork> | undefined,
@@ -105,8 +113,12 @@ export function workView(
       );
     const archived = archiveCount(report);
     const statuses = report.statuses.length;
-    if (statuses || archived) {
+    const folded = report.folded?.length ?? 0;
+    if (statuses || archived || folded) {
       const summary = [
+        folded
+          ? countLabel(folded, ["письмо", "письма", "писем"]) + " по сценариям"
+          : "",
         statuses
           ? countLabel(statuses, [
               "статус от команды",
@@ -142,13 +154,18 @@ export function workView(
         subtitle("Сделаю сегодня"),
         ...(report.plan.length
           ? report.plan.map((run) => {
-              // The plan turns into a past-tense ✓ by the clock.
-              const past =
-                run.state !== "planned" || Date.parse(run.at) <= Date.now();
+              const mark = planMark(run);
+              const past = mark === "done";
               const at = time.format(new Date(run.at));
               return h(
                 "div.work-row.work-plan",
-                { key: run.id, attrs: { "data-past": past } },
+                {
+                  key: run.id,
+                  attrs: {
+                    "data-past": past,
+                    "data-missed": mark === "missed",
+                  },
+                },
                 [
                   h(
                     "time.work-mark",
@@ -158,6 +175,7 @@ export function workView(
                   h("div", [
                     h("div", past ? run.done_label : run.label),
                     h("div.work-note", [
+                      ...(mark === "missed" ? ["не выполнено · "] : []),
                       link(run.scenario.title, () =>
                         show({ kind: "work-scenario", scenario: run.scenario }),
                       ),
@@ -226,6 +244,7 @@ export function workSheet(
           ),
         );
       const { statuses, archived } = open.report;
+      const folded = open.report.folded ?? [];
       const types = Object.entries(archived);
       return {
         title: "Остальное",
@@ -239,6 +258,25 @@ export function workSheet(
                   h("summary", `ещё ${statuses.length - 3}`),
                   rows(statuses.slice(3)),
                 ]),
+              ]
+            : []),
+          ...(folded.length
+            ? [
+                subtitle("Почта"),
+                h(
+                  "ul.work-statuses",
+                  folded.map((row) =>
+                    h("li", { key: row.id }, [
+                      ...(row.mail
+                        ? [personLink(row.mail.person, profile), " · "]
+                        : []),
+                      link(row.mail?.subject ?? "Подробности", () =>
+                        show({ kind: "work-details", row }),
+                      ),
+                      h("div.work-note", rich(row.action, profile)),
+                    ]),
+                  ),
+                ),
               ]
             : []),
           ...(types.length

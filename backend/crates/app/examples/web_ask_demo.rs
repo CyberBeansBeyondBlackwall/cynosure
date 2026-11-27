@@ -69,6 +69,7 @@ fn flow() -> Flow {
         }
         Node::Think {
             spec: ThinkSpec {
+                effort: None,
                 task: task.into(),
                 inputs,
                 response,

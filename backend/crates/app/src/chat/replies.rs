@@ -103,6 +103,7 @@ pub(super) async fn step_with_authoring_phase(
             invocation: InvocationId("answer".into()),
         },
         spec: ThinkSpec {
+            effort: None,
             task,
             inputs: inputs
                 .iter()

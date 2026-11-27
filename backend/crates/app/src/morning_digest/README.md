@@ -43,3 +43,21 @@ The report reads the immutable journal for the same schedule between the
 previous scheduled occurrence (exclusive) and the current one (inclusive).
 The first occurrence establishes the baseline with an empty report. The
 reporting flow does not select or execute effects or change rule preferences.
+
+## Agent step
+
+`collect` replies with the day and the candidates (pending decisions, open
+tasks for today, mail receipts, the plan, meetings) as compact JSON text. The
+`compose` think node returns the typed filling: decision order, shown tasks
+(at most the todo cap of action tasks; mail does not count), mail receipts as
+own rows or folded into «Остальное», Day groups with legend labels, and notes.
+`Compose` checks each filling and feeds diagnostics back up to three calls; a
+failed attempt leaves the run at `compose` with a backoff (30 s doubling to
+15 min), and the user gets one service message per morning. There is no
+fallback filling; `StubModel` exists only for tests and the offline preview.
+While a morning is composing, new decisions wait for its carousel instead of
+getting a message of their own.
+
+Every model call of the step is a row in `morning_usage` (input, output and
+reasoning tokens when the provider reports them); the driver logs the morning
+total. The reasoning effort is `compose::EFFORT`, set on the step's spec.

@@ -26,6 +26,11 @@
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
+/* A run whose time passed without a trigger: muted time, not a check. */
+.work-plan[data-missed="true"] .work-mark {
+  text-decoration: line-through;
+  opacity: 0.7;
+}
 .work-note,
 .work-summary {
   font-size: 13px;

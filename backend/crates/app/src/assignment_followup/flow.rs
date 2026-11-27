@@ -19,6 +19,7 @@ fn ports(fields: &[(&str, Type)]) -> Ports {
 fn think(task: &str, fields: &[(&str, Type)], response: Type) -> Node {
     Node::Think {
         spec: ThinkSpec {
+            effort: None,
             task: format!("assignment_followup:{task}"),
             inputs: ports(fields),
             response,

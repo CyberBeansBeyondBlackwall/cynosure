@@ -30,6 +30,7 @@ pub(super) async fn revise(
         .think(ThinkRequest {
             invocation,
             spec: ThinkSpec {
+                effort: None,
                 task: TASK.into(),
                 inputs: inputs
                     .iter()

@@ -40,6 +40,7 @@ fn fixture() -> (Flow, Registry) {
                 "classify".into(),
                 Node::Think {
                     spec: ThinkSpec {
+                        effort: None,
                         task: THINK.into(),
                         inputs: [("event".into(), mail::received_schema())].into(),
                         response: Type::Bool,

@@ -381,6 +381,7 @@ fn validation_precedes_effects_and_wrong_think_output_does_not_advance() {
             "think".into(),
             Node::Think {
                 spec: ThinkSpec {
+                    effort: None,
                     task: "Sample task".into(),
                     inputs: Ports::from([("prompt".into(), Type::Text)]),
                     response: Type::Text,

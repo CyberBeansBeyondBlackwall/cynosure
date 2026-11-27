@@ -52,7 +52,8 @@ async fn scheduled_digest_counts_exact_boundaries_and_exposes_live_choices() {
         .unwrap()
         .with_scheduler(
             scheduler::Config::new(zone, [(EVENT.into(), Some(flow()))].into()).unwrap(),
-        );
+        )
+        .with_morning_model(Arc::new(StubModel));
     let host = UserHost::open(&storage, Arc::new(NoModel), |_| Ok(())).unwrap();
     host.memory
         .put_source("fixture", "Synthetic calendar and structure")
@@ -212,7 +213,7 @@ async fn scheduled_digest_counts_exact_boundaries_and_exposes_live_choices() {
     };
     assert_eq!(date, "2026-12-08");
     assert_eq!(day.len(), 2);
-    // `/день` reads the same widget afresh; the collector does not group.
+    // `/день` reads the same widget afresh, with the agent's grouping.
     let fresh: cynosure_contract::chat::ChatDay = client
         .get(&day_url)
         .send()
@@ -222,7 +223,7 @@ async fn scheduled_digest_counts_exact_boundaries_and_exposes_live_choices() {
         .await
         .unwrap();
     assert_eq!((fresh.date.as_str(), &fresh.day), ("2026-12-08", &day));
-    assert!(fresh.day_groups.is_empty());
+    assert!(!fresh.day_groups.is_empty());
     assert!(host.chat.changes(0, 100).unwrap().iter().any(|c| {
         c.notification
             .as_ref()
@@ -297,7 +298,8 @@ async fn scheduled_chat_keeps_one_authority_per_page_and_reports_only_windowed_r
         .unwrap()
         .with_scheduler(
             scheduler::Config::new("Europe/Moscow", [(EVENT.into(), Some(flow()))].into()).unwrap(),
-        );
+        )
+        .with_morning_model(Arc::new(StubModel));
     let host = UserHost::open(&storage, Arc::new(NoModel), |_| Ok(())).unwrap();
     let ask = |name: &'static str| {
         let host = &host;
@@ -497,4 +499,292 @@ async fn scheduled_chat_keeps_one_authority_per_page_and_reports_only_windowed_r
         .unwrap();
     assert_eq!(entry.0.message, current.id);
     assert_eq!(entry.2, DecisionState::Pending);
+}
+
+/// A model that answers by call number from the candidates it was sent.
+struct ByCall {
+    calls: std::sync::Mutex<Vec<String>>,
+    seen: std::sync::Mutex<Vec<compose::Candidates>>,
+    answer: fn(usize, &compose::Candidates) -> std::result::Result<compose::Filling, &'static str>,
+}
+
+impl cynosure_contract::think::Think for ByCall {
+    fn think(
+        &self,
+        request: cynosure_contract::think::ThinkRequest,
+    ) -> cynosure_contract::ContractFuture<'_, Value> {
+        Box::pin(async move {
+            let candidates = compose::Candidates::decode(&request.inputs)?;
+            let call = {
+                let mut calls = self.calls.lock().unwrap();
+                calls.push(request.spec.task.clone());
+                calls.len() - 1
+            };
+            self.seen.lock().unwrap().push(candidates.clone());
+            Ok((self.answer)(call, &candidates)?.encode())
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_agent_step_retries_after_one_delay_notice_and_publishes_its_selection() {
+    use compose::{Filling, MeetingPick, TaskKind, TaskPick};
+    use cynosure_contract::chat::{ChatBody, MorningTarget};
+
+    let clock = Arc::new(TestClock(AtomicI64::new(
+        at("2026-12-10T08:00:00+03:00").timestamp_millis(),
+    )));
+    std::fs::create_dir_all("tmp").unwrap();
+    let dir = tempfile::tempdir_in("tmp").unwrap();
+    let model = Arc::new(ByCall {
+        calls: Default::default(),
+        seen: Default::default(),
+        answer: |call, c| {
+            let tasks = |all: bool| {
+                let mut actions = 0;
+                c.tasks
+                    .iter()
+                    .filter(|t| {
+                        t.kind == TaskKind::Mail || {
+                            actions += 1;
+                            all || actions <= c.task_limit
+                        }
+                    })
+                    .map(|t| TaskPick {
+                        id: t.id.clone(),
+                        note: (t.kind == TaskKind::Action)
+                            .then(|| "Без неё выход новичка сдвинется".into()),
+                    })
+                    .collect()
+            };
+            let meetings = |group| {
+                c.meetings
+                    .iter()
+                    .map(|m| MeetingPick {
+                        index: m.index,
+                        group,
+                        note: None,
+                    })
+                    .collect()
+            };
+            match call {
+                0 => Err("model unavailable"),
+                // An invented task and no legend: the checks send it back.
+                1 => Ok(Filling {
+                    tasks: {
+                        let mut all: Vec<_> = tasks(true);
+                        all.push(TaskPick {
+                            id: "action:invented".into(),
+                            note: None,
+                        });
+                        all
+                    },
+                    meetings: meetings(0),
+                    ..Default::default()
+                }),
+                _ => Ok(Filling {
+                    tasks: tasks(false),
+                    groups: vec!["нужны вы".into()],
+                    meetings: meetings(0),
+                    ..Default::default()
+                }),
+            }
+        },
+    });
+    let storage = UserStorage::new(dir.path().join("agent.sqlite"), clock.clone())
+        .unwrap()
+        .with_todo_cap(2)
+        .with_scheduler(
+            scheduler::Config::new("Europe/Moscow", [(EVENT.into(), Some(flow()))].into()).unwrap(),
+        )
+        .with_morning_model(model.clone());
+    let host = UserHost::open(&storage, Arc::new(NoModel), |_| Ok(())).unwrap();
+    host.memory
+        .put_source("synthetic:fixture", "Synthetic meetings and tasks")
+        .unwrap();
+    for (title, start, end) in [
+        (
+            "Планёрка",
+            "2026-12-10T10:00:00+03:00",
+            "2026-12-10T10:30:00+03:00",
+        ),
+        (
+            "Бюджет",
+            "2026-12-10T15:00:00+03:00",
+            "2026-12-10T16:00:00+03:00",
+        ),
+    ] {
+        let entity = host.memory.reserve_entity("synthetic", title).unwrap();
+        host.memory
+            .apply_trusted_slot(
+                "synthetic:fixture",
+                SlotChange::Set {
+                    entity,
+                    name: "meeting".try_into().unwrap(),
+                    slot: Slot {
+                        type_id: "Meeting".into(),
+                        value: Value::Record(
+                            [
+                                ("summary".into(), Value::Text(title.into())),
+                                ("start".into(), Value::Time(start.into())),
+                                ("end".into(), Value::Time(end.into())),
+                            ]
+                            .into(),
+                        ),
+                    },
+                },
+            )
+            .unwrap();
+    }
+    let mut todos = vec![];
+    for i in 0..2 {
+        let source = format!("demo:inbox.csv:{i}");
+        host.memory
+            .put_source(
+                &source,
+                &serde_json::json!({
+                    "from_name": format!("Synthetic sender {i}"),
+                    "from_email": format!("sender{i}@example.test"),
+                    "subject": format!("Synthetic letter {i}"),
+                    "body": "Synthetic body",
+                    "received": "2026-12-10 07:00",
+                })
+                .to_string(),
+            )
+            .unwrap();
+        todos.push(serde_json::json!({
+            "source": source, "why": "Ответить можете только вы", "date": "2026-12-10",
+            "kind": "reply", "person": null,
+        }));
+    }
+    for title in [
+        "Подписать заявку",
+        "Подготовить вопросы",
+        "Прочитать регламент",
+    ] {
+        todos.push(serde_json::json!({
+            "source": "synthetic:fixture", "why": "Только вы", "date": "2026-12-10",
+            "kind": "hands_only", "title": title, "entity": null,
+        }));
+    }
+    host.admit_todos(
+        serde_json::from_value(serde_json::Value::Array(todos)).unwrap(),
+        chrono_tz::Europe::Moscow,
+    )
+    .unwrap();
+    let create = RunId("create-agent-digest".into());
+    host.start(
+        create.clone(),
+        manual(NodeKey {
+            plugin: scheduler::PLUGIN.into(),
+            name: "create".into(),
+        }),
+        Start::Manual(Bindings::from([
+            ("event".into(), Value::Text(EVENT.into())),
+            ("expression".into(), Value::Text("30 8 * * *".into())),
+        ])),
+    )
+    .await
+    .unwrap();
+    for _ in 0..20 {
+        host.drive_once().await;
+        if matches!(
+            host.status(&create).await.unwrap(),
+            Status::Completed { .. }
+        ) {
+            break;
+        }
+    }
+    let morning = || {
+        host.chat
+            .history(None, 20)
+            .unwrap()
+            .messages
+            .into_iter()
+            .find(|m| matches!(m.body, ChatBody::Morning { .. }))
+    };
+    let notices = || {
+        host.chat
+            .history(None, 20)
+            .unwrap()
+            .messages
+            .into_iter()
+            .filter(|m| matches!(&m.body, ChatBody::Service { text } if *text == cynosure_contract::chat::plain(DELAY_NOTICE)))
+            .count()
+    };
+    clock.0.store(
+        at("2026-12-10T08:30:00+03:00").timestamp_millis(),
+        Ordering::Relaxed,
+    );
+    for _ in 0..10 {
+        host.drive_once().await;
+    }
+    // The model is down: no summary, one notice, and the step waits.
+    assert!(morning().is_none());
+    assert_eq!(notices(), 1);
+    assert_eq!(model.calls.lock().unwrap().len(), 1);
+    // A failed morning no longer holds new decisions back.
+    assert!(!host.compose.holds_decisions());
+    // After the backoff the step runs again; the checks send the first
+    // filling back and the corrected one is published.
+    clock.0.fetch_add(31_000, Ordering::Relaxed);
+    for _ in 0..10 {
+        host.drive_once().await;
+        if morning().is_some() {
+            break;
+        }
+    }
+    let published = morning().expect("summary after recovery");
+    assert_eq!(notices(), 1, "the delay is announced once");
+    let calls = model.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 3);
+    assert!(calls[2].contains("/tasks/4/id: The id is not among the candidates."));
+    assert!(calls[2].contains("/meetings/0/group: The meeting names a group"));
+    let seen = model.seen.lock().unwrap()[0].clone();
+    assert_eq!(seen.task_limit, 2);
+    // The store admitted two of three actions (N = 2); both letters count apart.
+    assert_eq!(seen.tasks.len(), 4);
+    assert_eq!(seen.meetings.len(), 2);
+    let ChatBody::Morning {
+        day,
+        day_groups,
+        summary,
+        ..
+    } = published.body
+    else {
+        unreachable!()
+    };
+    assert_eq!(day_groups.len(), 1);
+    assert!(day.iter().all(|entry| matches!(
+        entry,
+        cynosure_contract::chat::DayEntry::Meeting { group: Some(0), .. }
+            | cynosure_contract::chat::DayEntry::Free { .. }
+    )));
+    let summary = summary.expect("the agent's selection");
+    // Both letters and both admitted actions: mail does not count.
+    assert_eq!(summary.tasks.len(), 4);
+    assert_eq!(summary.task_limit, 2);
+    assert_eq!(
+        summary
+            .notes
+            .iter()
+            .filter(|n| matches!(n.target, MorningTarget::Task { .. }))
+            .count(),
+        2
+    );
+    let usage = host.compose.usage(&host_run(&host).await).unwrap();
+    assert_eq!(usage.calls, 3);
+    // `/день` reads the same grouping.
+    let fresh = latest(&host).await.unwrap().unwrap();
+    assert_eq!(fresh.groups.len(), 1);
+    assert!(fresh.meetings.iter().all(|m| m.group == Some(0)));
+}
+
+async fn host_run(host: &UserHost) -> RunId {
+    for run in host.executor.runs().await.unwrap() {
+        if host.compose.usage(&run).unwrap().calls > 0 {
+            return run;
+        }
+    }
+    panic!("no morning run")
 }

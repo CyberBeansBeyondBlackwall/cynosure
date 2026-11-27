@@ -82,6 +82,20 @@ pub struct AssistantWork {
     pub statuses: Vec<WorkStatus>,
     pub archived: BTreeMap<String, u32>,
     pub plan: Vec<WorkRun>,
+    /// Mail rows the morning's agent folded into «Остальное».
+    #[serde(default)]
+    pub folded: Vec<WorkReceipt>,
+}
+
+impl AssistantWork {
+    /// Move the mail rows the morning summary folded into «Остальное».
+    pub(crate) fn fold(&mut self, ids: &[String]) {
+        let (folded, mail) = std::mem::take(&mut self.mail)
+            .into_iter()
+            .partition(|row| ids.contains(&row.id));
+        self.mail = mail;
+        self.folded = folded;
+    }
 }
 
 #[derive(Deserialize)]
@@ -144,6 +158,7 @@ pub(crate) async fn report(
         statuses: vec![],
         archived: BTreeMap::new(),
         plan: vec![],
+        folded: vec![],
     };
     let receipts = receipts::between(host.journal.as_ref(), after, through).await?;
     let mut statuses = BTreeMap::new();

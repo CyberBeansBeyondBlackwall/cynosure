@@ -11,6 +11,7 @@ import type {
   ChatMessage,
   DecisionPage,
   EntityProfile,
+  MorningSummary,
   ScenarioChange,
   ScenarioDetail,
   TodoRow,
@@ -69,6 +70,8 @@ import {
 } from "./chat-outbox";
 import {
   activeLabel,
+  hiddenNote,
+  morningTodos,
   overflowNote,
   type TodoSheet,
   todoApi,
@@ -269,22 +272,38 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
     };
   }
   async function showTodoDetail(row: TodoRow, message: string) {
-    const open: TodoSheet = { kind: "todo-detail", row, message };
+    const body = log.get(message)?.body;
+    const note =
+      body?.kind === "morning"
+        ? body.summary?.notes.find(
+            ({ target }) => target.kind === "task" && target.id === row.id,
+          )?.text
+        : undefined;
+    const open: TodoSheet = {
+      kind: "todo-detail",
+      row,
+      message,
+      ...(note ? { note } : {}),
+    };
     pushSheet(open);
     if (row.content.kind !== "mail") return;
     const letter = await todoApi.letter(row.id);
     open.letter = letter;
     if (active && sheet === open) render();
   }
-  function taskWidget(id: string) {
-    return todoWidget(
-      todos,
+  function taskWidget(id: string, summary?: MorningSummary) {
+    const selected = todos && morningTodos(todos, summary);
+    const widget = todoWidget(
+      selected?.view,
       todoActions(id),
       () => pushSheet({ kind: "todo-lists", message: id }),
       id,
       todoError,
       () => void refreshTodos(),
     );
+    return selected?.hidden
+      ? h("div", [widget, hiddenNote(selected.hidden)])
+      : widget;
   }
   function jumpTodo() {
     const widgets = thread?.querySelectorAll<HTMLElement>("[data-todo=tasks]");
@@ -840,6 +859,7 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
       heading: {
         timeZone: details.zone,
         ...(details.group ? { group: { label: details.group } } : {}),
+        ...(details.note ? { note: details.note } : {}),
       },
     };
     const data = await entityApi.load(request);
@@ -1281,7 +1301,7 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
       case "morning":
         content = h("div.chat-morning", [
           decisionSection(),
-          taskWidget(id),
+          taskWidget(id, body.summary),
           ...(todos?.overflow ? [overflowNote(todos.overflow)] : []),
           workView(
             workReports.get(id),
@@ -1471,11 +1491,16 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
     const rows: VNode[] = [];
     let lastDay = "";
     const messages = ready
-      ? log.ordered().map((m) => ({
-          id: m.id,
-          at: Number(m.at_ms),
-          view: () => messageView(m),
-        }))
+      ? log
+          .ordered()
+          // A decisions message whose pages moved into a morning carousel
+          // has nothing left to show; the decisions live in the morning.
+          .filter((m) => !(m.body.kind === "decisions" && !m.body.pages.length))
+          .map((m) => ({
+            id: m.id,
+            at: Number(m.at_ms),
+            view: () => messageView(m),
+          }))
       : [];
     const events = ready
       ? (scenarios ?? []).map((change) => ({

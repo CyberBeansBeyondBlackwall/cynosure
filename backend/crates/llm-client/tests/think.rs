@@ -27,6 +27,7 @@ fn request(response: Type) -> ThinkRequest {
             invocation: InvocationId("synthetic-invocation".into()),
         },
         spec: ThinkSpec {
+            effort: None,
             task: "Summarize the fictional folder decision.".into(),
             inputs: [("draft".into(), Type::Text)].into(),
             response,

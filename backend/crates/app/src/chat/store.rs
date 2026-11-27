@@ -382,8 +382,25 @@ impl ChatStore {
                 .ok_or_else(|| "missing published chat message".into());
             }
             let mut moved = vec![];
-            if let ChatBody::Morning { pages: morning, .. } = &mut body {
+            if let ChatBody::Morning {
+                pages: morning,
+                summary,
+                ..
+            } = &mut body
+            {
                 moved = collect_pending(db, morning)?;
+                if let Some(summary) = summary {
+                    // The agent's order; pages it did not see keep theirs, after.
+                    let rank = |p: &DecisionPage| {
+                        let id = p.id.0.to_string();
+                        summary
+                            .decisions
+                            .iter()
+                            .position(|d| *d == id)
+                            .unwrap_or(usize::MAX)
+                    };
+                    morning.sort_by_key(rank);
+                }
             }
             let message = insert(db, at, body, None, notification)?;
             for (origin, page) in moved {
@@ -439,6 +456,29 @@ impl ChatStore {
             )
             .optional()?;
         Ok(at.map(|at| at.parse()).transpose()?)
+    }
+
+    /// Pending pages already in chat, in the order a morning would carry them.
+    pub(crate) fn pending_pages(&self) -> Result<Vec<DecisionPage>> {
+        let db = self.0.lock().expect("chat database lock");
+        let mut stmt =
+            db.prepare("SELECT message FROM chat_current WHERE pending > 0 ORDER BY position")?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut pages = vec![];
+        for json in rows {
+            let message: ChatMessage = serde_json::from_str(&json)?;
+            pages.extend(
+                message
+                    .body
+                    .pages()
+                    .iter()
+                    .filter(|p| p.state == DecisionState::Pending)
+                    .cloned(),
+            );
+        }
+        Ok(pages)
     }
 
     pub(crate) fn published(&self, key: &str) -> Result<bool> {
@@ -872,6 +912,7 @@ mod tests {
             done: vec![],
             day: vec![],
             day_groups: vec![],
+            summary: None,
         };
         let morning = chat.publish(
             "fixture/morning",

@@ -82,6 +82,7 @@ impl Filter {
         self.validate()?;
         let think = |task: String, inputs: Ports, response| Node::Think {
             spec: ThinkSpec {
+                effort: None,
                 task,
                 inputs,
                 response,
@@ -230,6 +231,21 @@ impl Think for Steps {
         match evaluate(&request) {
             Some(result) => Box::pin(async move { result }),
             None => self.0.think(request),
+        }
+    }
+
+    fn think_metered(
+        &self,
+        request: ThinkRequest,
+    ) -> ContractFuture<'_, cynosure_contract::think::Metered> {
+        match evaluate(&request) {
+            Some(result) => Box::pin(async move {
+                Ok(cynosure_contract::think::Metered {
+                    value: result?,
+                    usage: None,
+                })
+            }),
+            None => self.0.think_metered(request),
         }
     }
 }

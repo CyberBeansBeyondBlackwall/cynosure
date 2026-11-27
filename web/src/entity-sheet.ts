@@ -11,7 +11,12 @@ import { get } from "./api";
 import { chatIcon } from "./chat-icon";
 import { foldSplit } from "./list-fold";
 
-export type EntityHeading = { timeZone?: string; group?: { label: string } };
+export type EntityHeading = {
+  timeZone?: string;
+  group?: { label: string };
+  // The morning agent's note before a meeting.
+  note?: string;
+};
 export type EntityOpen = {
   id: string;
   label: string;
@@ -227,7 +232,9 @@ export function entityBody(
     ...fixed,
     ...(profile.agent_note
       ? [h("p.entity-note", profile.agent_note.text)]
-      : []),
+      : request.heading?.note
+        ? [h("p.entity-note", request.heading.note)]
+        : []),
     ...(details.length
       ? [
           h("details.entity-details", [

@@ -1,6 +1,6 @@
 use cynosure_contract::{
     ContractFuture,
-    think::{Think, ThinkRequest},
+    think::{Metered, Think, ThinkRequest},
     types::Value,
 };
 
@@ -35,6 +35,13 @@ impl Think for ConfiguredThink {
         match self {
             Self::OpenAi(model) => model.think(request),
             Self::ChatGpt(model) => model.think(request),
+        }
+    }
+
+    fn think_metered(&self, request: ThinkRequest) -> ContractFuture<'_, Metered> {
+        match self {
+            Self::OpenAi(model) => model.think_metered(request),
+            Self::ChatGpt(model) => model.think_metered(request),
         }
     }
 }

@@ -78,6 +78,7 @@ pub struct UserStorage {
     calendar_reschedule: bool,
     timed_notice_fixture: bool,
     authored_workflows: Option<crate::authored_workflows::AuthoredWorkflows>,
+    morning_model: Option<Arc<dyn Think>>,
     #[cfg(unix)]
     pub(crate) preference_repo: Option<Arc<crate::workflow_repo::WorkflowRepo>>,
 }
@@ -101,6 +102,7 @@ impl UserStorage {
             calendar_reschedule: false,
             timed_notice_fixture: false,
             authored_workflows: None,
+            morning_model: None,
             #[cfg(unix)]
             preference_repo: None,
         })
@@ -139,6 +141,13 @@ impl UserStorage {
         config: crate::authored_workflows::AuthoredWorkflows,
     ) -> Self {
         self.authored_workflows = Some(config);
+        self
+    }
+
+    /// The model for the morning summary step, from trusted configuration.
+    /// Without it the step uses the host's model.
+    pub fn with_morning_model(mut self, model: Arc<dyn Think>) -> Self {
+        self.morning_model = Some(model);
         self
     }
 
@@ -324,6 +333,7 @@ pub struct UserHost {
     scheduler: Option<scheduler::Installed>,
     calendar: Option<calendar_reschedule::Installed>,
     digest: Option<morning_digest::Installed>,
+    pub(crate) compose: Arc<morning_digest::ComposeState>,
     pub(crate) clock: Arc<dyn Clock>,
 }
 
@@ -477,9 +487,18 @@ impl UserHost {
                     scheduler_installed: scheduler.is_some(),
                     transition: Default::default(),
                 });
+        let compose = Arc::new(morning_digest::ComposeState::open(
+            &storage.path,
+            storage.clock.clone(),
+        )?);
+        let steps: Arc<dyn Think> = Arc::new(crate::mail_rule::Steps(think.clone()));
         let (executor, approvals) = Executor::wire(
             journal.clone(),
-            Arc::new(crate::mail_rule::Steps(think.clone())),
+            Arc::new(morning_digest::Compose {
+                inner: steps.clone(),
+                model: storage.morning_model.clone().unwrap_or(steps),
+                state: compose.clone(),
+            }),
             Arc::new(HostSemantics { catalog, reader }),
             channels.registrations().cloned(),
         )?;
@@ -512,6 +531,7 @@ impl UserHost {
             scheduler,
             calendar,
             digest,
+            compose,
             clock: storage.clock.clone(),
         }))
     }
@@ -648,6 +668,10 @@ impl UserHost {
         match self.executor.runs().await {
             Ok(runs) => {
                 for run in runs {
+                    // A morning summary that failed waits for its backoff.
+                    if self.compose.waiting(&run) {
+                        continue;
+                    }
                     // Semantics hooks can do blocking memory reads. Keep them
                     // off the HTTP runtime worker lanes.
                     if let Err(err) = self.poll_run(&run).await {
@@ -662,6 +686,9 @@ impl UserHost {
                 }
             }
             Err(err) => eprintln!("list runs: {err}"),
+        }
+        if let Err(err) = morning_digest::announce_delays(self) {
+            eprintln!("morning delay notice: {err}");
         }
         if self.dispatch_triage().await.is_err() {
             eprintln!("local triage dispatch failed");
