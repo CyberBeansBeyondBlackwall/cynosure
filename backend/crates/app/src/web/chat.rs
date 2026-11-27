@@ -235,3 +235,116 @@ fn decision_page(
     }
     Ok((link, page.clone()))
 }
+
+pub(super) async fn automation_rule(
+    SelectedUser(user): SelectedUser,
+) -> WebResult<Json<Option<crate::automation::AutomationRule>>> {
+    Ok(Json(
+        user.host
+            .chat
+            .automation_rule()
+            .map_err(WebError::internal)?,
+    ))
+}
+
+pub(super) async fn automation_offer(
+    SelectedUser(user): SelectedUser,
+    body: Result<Json<ChatLink>, JsonRejection>,
+) -> WebResult<Json<Option<crate::automation::AutomationCase>>> {
+    let Json(target) = body?;
+    let host = &user.host;
+    let _guard = host.chat_sync.lock().await;
+    if host
+        .chat
+        .automation_rule()
+        .map_err(WebError::internal)?
+        .is_some()
+    {
+        return Ok(Json(None));
+    }
+    Ok(Json(
+        eligible_offer(host, target)
+            .await
+            .map_err(WebError::internal)?,
+    ))
+}
+
+async fn eligible_offer(
+    host: &crate::UserHost,
+    target: ChatLink,
+) -> crate::Result<Option<crate::automation::AutomationCase>> {
+    use crate::{automation::AutomationCase, chat::Authority};
+    let Some((
+        _,
+        Authority::Ask {
+            sequence,
+            invocation,
+        },
+        state,
+    )) = host
+        .chat
+        .authorities()?
+        .into_iter()
+        .find(|(link, _, _)| *link == target)
+    else {
+        return Ok(None);
+    };
+    let yes = match state {
+        DecisionState::Approved => true,
+        DecisionState::Rejected => false,
+        _ => return Ok(None),
+    };
+    let command = host
+        .web
+        .read_after(sequence - 1, 1)
+        .await?
+        .pop()
+        .filter(|c| c.sequence() == sequence && c.invocation() == &invocation);
+    Ok(command
+        .as_ref()
+        .and_then(|c| AutomationCase::offered(c, yes)))
+}
+
+pub(super) async fn set_automation(
+    SelectedUser(user): SelectedUser,
+    body: Result<Json<crate::automation::AutomationUpdate>, JsonRejection>,
+) -> WebResult<Json<crate::automation::AutomationRule>> {
+    use crate::automation::{AutomationCase, AutomationUpdate};
+    let Json(update) = body?;
+    let host = &user.host;
+    let _guard = host.chat_sync.lock().await;
+    let (expected, mode) = match update {
+        AutomationUpdate::Offer { target, mode } => {
+            if eligible_offer(host, target)
+                .await
+                .map_err(WebError::internal)?
+                .is_none()
+            {
+                return Err(WebError::missing());
+            }
+            (None, mode)
+        }
+        AutomationUpdate::Edit {
+            case: AutomationCase::LocalDeadlineReminder,
+            revision,
+            mode,
+        } => (Some(revision), mode),
+    };
+    host.chat
+        .set_automation(expected.as_deref(), mode, host.clock.now_ms())
+        .map_err(WebError::internal)?
+        .map(Json)
+        .ok_or_else(WebError::stale)
+}
+
+pub(super) async fn automation_links(
+    SelectedUser(user): SelectedUser,
+    path: axum::extract::Path<MessageId>,
+) -> WebResult<Json<Vec<i32>>> {
+    Ok(Json(
+        user.host
+            .chat
+            .automation_links(path.0)
+            .map_err(WebError::internal)?,
+    ))
+}

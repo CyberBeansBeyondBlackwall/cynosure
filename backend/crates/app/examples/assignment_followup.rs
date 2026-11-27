@@ -1,5 +1,6 @@
 //! Loopback-only opted-in assignment follow-up composition.
 use std::{
+    io::BufRead,
     net::Ipv4Addr,
     path::PathBuf,
     sync::{
@@ -57,8 +58,13 @@ impl Think for Timed {
 #[tokio::main]
 async fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let [mode, db, scope, zone, port, cron, initial, moved] = args.as_slice() else {
-        return Err("usage: assignment_followup --offline|--live-chatgpt DB SCOPE_JSON ZONE PORT CRON INITIAL_TIME MOVED_TIME".into());
+    let [mode, db, scope, zone, port, cron, initial, moved, rest @ ..] = args.as_slice() else {
+        return Err("usage: assignment_followup --offline|--live-chatgpt DB SCOPE_JSON ZONE PORT CRON INITIAL_TIME MOVED_TIME [DIGEST_CRON]".into());
+    };
+    let digest = match rest {
+        [] => None,
+        [cron] => Some(cron),
+        _ => return Err("expected at most one digest cron".into()),
     };
     let scope: Scope = serde_json::from_slice(&std::fs::read(scope)?)?;
     let initial = DemoClock::fixed_rfc3339(initial)?.now_ms();
@@ -85,7 +91,8 @@ async fn main() -> Result<()> {
         }
         _ => return Err("expected explicit --offline or --live-chatgpt".into()),
     };
-    let host = assignment_followup::open(storage, zone, scope, judge)?;
+    let host =
+        assignment_followup::open_with_digest(storage, zone, scope, judge, digest.is_some())?;
     let listener =
         tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port.parse::<u16>()?)).await?;
     let app = router(
@@ -93,6 +100,10 @@ async fn main() -> Result<()> {
         PathBuf::from("web/dist"),
     );
     let schedule = assignment_followup::create_schedule(&host, cron.clone()).await?;
+    let digest_schedule = match digest {
+        Some(cron) => Some(assignment_followup::create_digest_schedule(&host, cron.clone()).await?),
+        None => None,
+    };
     tokio::spawn({
         let host = host.clone();
         async move { host.drive().await }
@@ -101,23 +112,41 @@ async fn main() -> Result<()> {
         let host = host.clone();
         tokio::spawn(async move { host.drive_chat_replies().await });
     }
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            match host.status(&schedule).await? {
-                Status::Completed { .. } => return Ok(()),
-                Status::Failed { .. } => {
-                    return Err::<(), Box<dyn std::error::Error + Send + Sync>>(
-                        "scheduler rejected the schedule".into(),
-                    );
+    for schedule in [Some(schedule), digest_schedule].into_iter().flatten() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match host.status(&schedule).await? {
+                    Status::Completed { .. } => return Ok(()),
+                    Status::Failed { .. } => {
+                        return Err::<(), Box<dyn std::error::Error + Send + Sync>>(
+                            "scheduler rejected the schedule".into(),
+                        );
+                    }
+                    _ => tokio::time::sleep(Duration::from_millis(25)).await,
                 }
-                _ => tokio::time::sleep(Duration::from_millis(25)).await,
             }
-        }
-    })
-    .await
-    .map_err(|_| "schedule creation did not complete")?
-    .map_err(|_| "scheduler rejected the schedule")?;
+        })
+        .await
+        .map_err(|_| "schedule creation did not complete")?
+        .map_err(|_| "scheduler rejected the schedule")?;
+    }
     clock.0.store(moved, Ordering::SeqCst);
+    if digest.is_some() {
+        std::thread::spawn(move || {
+            for line in std::io::stdin()
+                .lock()
+                .lines()
+                .map_while(std::result::Result::ok)
+            {
+                match DemoClock::fixed_rfc3339(line.trim()) {
+                    Ok(next) if next.now_ms() > clock.now_ms() => {
+                        clock.0.store(next.now_ms(), Ordering::SeqCst)
+                    }
+                    _ => eprintln!("clock change must be a later RFC3339 timestamp"),
+                }
+            }
+        });
+    }
     println!("http://{}", listener.local_addr()?);
     axum::serve(listener, app).await?;
     Ok(())

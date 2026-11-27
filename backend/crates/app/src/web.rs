@@ -75,6 +75,15 @@ pub fn router(user: MockUser, assets: PathBuf) -> Router {
         .route("/chat/messages/{message}/read", post(chat::read))
         .route("/chat/decisions", post(chat::decide))
         .route("/chat/decisions/undo", post(chat::undo))
+        .route(
+            "/chat/automation",
+            get(chat::automation_rule).post(chat::set_automation),
+        )
+        .route("/chat/automation/offer", post(chat::automation_offer))
+        .route(
+            "/chat/automation/links/{message}",
+            get(chat::automation_links),
+        )
         .merge(entity_profile::routes())
         .route("/inbox", get(inbox::get_inbox))
         .route("/events", get(inbox::events))

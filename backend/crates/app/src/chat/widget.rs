@@ -128,6 +128,7 @@ pub(crate) async fn publish_command(host: &UserHost, command: &ReceivedCommand) 
     if host.chat.published(&key)? {
         return Ok(());
     }
+    let mut rule_items = vec![];
     let (body, notification, pages) = match command.node() {
         SHOW => {
             let (body, notification) = show(command.inputs())?;
@@ -177,12 +178,23 @@ pub(crate) async fn publish_command(host: &UserHost, command: &ReceivedCommand) 
                     end: meeting.end,
                 });
             }
-            let done = morning_digest::completed_rows(
+            let effects = morning_digest::completed_rows(
                 host,
                 &command.invocation().run,
                 &digest.scheduled_at,
             )
             .await?;
+            let mut done = Vec::with_capacity(effects.len());
+            for effect in effects {
+                if effect.rule.id == crate::automation::AutomationCase::ID {
+                    rule_items.push(i32::try_from(done.len())?);
+                }
+                done.push(DoneWithoutYou {
+                    action: effect.action,
+                    reason: effect.reason,
+                    rule: effect.rule.label,
+                });
+            }
             let pages = super::bridge::update_existing(host).await?;
             let body = ChatBody::Morning {
                 date: digest.date,
@@ -195,7 +207,12 @@ pub(crate) async fn publish_command(host: &UserHost, command: &ReceivedCommand) 
         }
         _ => return Ok(()),
     };
-    host.chat
-        .publish(&key, host.clock.now_ms(), body, notification, &pages)?;
+    host.chat.publish_linked(
+        &key,
+        host.clock.now_ms(),
+        body,
+        notification,
+        (&pages, &rule_items),
+    )?;
     Ok(())
 }

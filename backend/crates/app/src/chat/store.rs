@@ -1,3 +1,5 @@
+mod automation;
+
 use std::{path::Path, sync::Mutex, time::Duration};
 
 use cynosure_contract::chat::*;
@@ -246,6 +248,17 @@ impl ChatStore {
         notification: Option<String>,
         pages: &[(Authority, DecisionPage)],
     ) -> Result<ChatMessage> {
+        self.publish_linked(key, at, body, notification, (pages, &[]))
+    }
+
+    pub(crate) fn publish_linked(
+        &self,
+        key: &str,
+        at: i64,
+        body: ChatBody,
+        notification: Option<String>,
+        (pages, rule_items): (&[(Authority, DecisionPage)], &[i32]),
+    ) -> Result<ChatMessage> {
         self.write(|db| {
             if let Some(id) = db
                 .query_row(
@@ -265,6 +278,9 @@ impl ChatStore {
                 .ok_or_else(|| "missing published chat message".into());
             }
             let message = insert(db, at, body, None, notification)?;
+            for &item in rule_items {
+                automation::link_rule(db, message.id, item)?;
+            }
             db.execute(
                 "INSERT INTO chat_publication VALUES (?1,?2)",
                 params![key, message.id.0.to_string()],

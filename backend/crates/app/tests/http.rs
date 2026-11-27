@@ -940,6 +940,28 @@ async fn chat_draft_yes_does_not_release_separate_exact_approval() {
         .until("chat", |c: &ChatChange| c.notification.is_some())
         .await;
     assert_eq!(note.notification.unwrap().text, "Frozen external effect");
+    let gate_link = json!({"message":gate.message.id,"page":approval.id});
+    let offer = server.post("/api/chat/automation/offer", &gate_link).await;
+    assert_eq!(
+        offer
+            .error_for_status()
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap(),
+        serde_json::Value::Null
+    );
+    assert_eq!(
+        server
+            .post(
+                "/api/chat/automation",
+                &json!({"kind":"offer", "target":gate_link, "mode":"auto"})
+            )
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+
     let current = host
         .chat
         .get(ChatLink {

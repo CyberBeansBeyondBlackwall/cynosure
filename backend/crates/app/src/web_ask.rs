@@ -105,6 +105,9 @@ async fn answered(host: &UserHost) -> Result<HashSet<InvocationRef>> {
 async fn waiting(host: &UserHost, command: &ReceivedCommand) -> Result<bool> {
     let key = match command.node() {
         ASK => registration().key,
+        crate::assignment_followup::REMINDER_ASK => {
+            crate::assignment_followup::reminder_ask_registration().key
+        }
         calendar_reschedule::ASK_NODE => calendar_reschedule::ask_registration().key,
         _ => return Ok(false),
     };

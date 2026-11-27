@@ -14,6 +14,7 @@ pub(super) enum Outcome {
     None,
     Unclarified {
         kind: &'static str,
+        discrepancy: bool,
         source: String,
         quote: String,
     },
@@ -23,6 +24,15 @@ impl Outcome {
     pub fn unclarified(&self) -> bool {
         matches!(self, Self::Unclarified { .. })
     }
+    pub fn is_discrepancy(&self) -> bool {
+        matches!(
+            self,
+            Self::Unclarified {
+                discrepancy: true,
+                ..
+            }
+        )
+    }
     pub fn note(&self) -> String {
         match self {
             Self::None => String::new(),
@@ -30,6 +40,7 @@ impl Outcome {
                 kind,
                 source,
                 quote,
+                ..
             } => format!("\n{kind}: «{quote}» ({source}). Это не меняет срок поручения."),
         }
     }
@@ -56,7 +67,8 @@ pub(super) async fn review(
     }}).await?;
     let result = record(&result)?;
     let quote = string(result.get("quote").ok_or("missing judgment quote")?)?;
-    let kind = match string(result.get("kind").ok_or("missing judgment kind")?)? {
+    let verdict = string(result.get("kind").ok_or("missing judgment kind")?)?;
+    let kind = match verdict {
         "irrelevant" | "consistent" if quote.is_empty() => return Ok(Outcome::None),
         "ambiguous" => "Условие срока не прояснено",
         "discrepancy" => "Расхождение с письмом",
@@ -67,6 +79,7 @@ pub(super) async fn review(
     }
     Ok(Outcome::Unclarified {
         kind,
+        discrepancy: verdict == "discrepancy",
         source: e.source.clone(),
         quote: quote.into(),
     })

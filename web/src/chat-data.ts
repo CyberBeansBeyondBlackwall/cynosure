@@ -1,4 +1,7 @@
 import type {
+  AutomationCase,
+  AutomationRule,
+  AutomationUpdate,
   ChatBody,
   ChatChange,
   ChatDecision,
@@ -12,6 +15,13 @@ import type {
 import { get, request } from "./api";
 
 export const chatApi = {
+  automation: () => get<AutomationRule | null>("chat/automation", {}),
+  offer: (target: ChatLink) =>
+    request<AutomationCase | null>("/api/chat/automation/offer", target),
+  updateRule: (input: AutomationUpdate) =>
+    request<AutomationRule>("/api/chat/automation", input),
+  ruleLinks: (id: string) =>
+    get<number[]>(`chat/automation/links/${encodeURIComponent(id)}`, {}),
   history: (before: string | null) => get<ChatHistory>("chat", { before }),
   message: (link: ChatLink) =>
     get<ChatMessage>(`chat/messages/${encodeURIComponent(link.message)}`, {

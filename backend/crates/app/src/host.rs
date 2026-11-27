@@ -71,7 +71,7 @@ impl Think for NoModel {
 pub struct UserStorage {
     pub(crate) path: PathBuf,
     profile: Option<ProfileBinding>,
-    clock: Arc<dyn Clock>,
+    pub(crate) clock: Arc<dyn Clock>,
     scheduler: Option<scheduler::Config>,
     calendar_reschedule: bool,
 }
@@ -362,6 +362,7 @@ impl UserHost {
                         approval: CapabilityApproval::NotRequired,
                     },
                     crate::web_ask::registration(),
+                    crate::assignment_followup::reminder_ask_registration(),
                     crate::chat::show_registration(),
                 ]
                 .into_iter()
@@ -518,7 +519,9 @@ impl UserHost {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tick.tick().await;
-            if let Err(err) = self.tick_scheduler().await {
+            if let Err(err) = crate::assignment_followup::flush_automation(self).await {
+                eprintln!("local automation receipt projection failed: {err}");
+            } else if let Err(err) = self.tick_scheduler().await {
                 eprintln!("scheduler: {err}");
             }
             if self.triage.is_some() && self.next_mail().await.is_err() {

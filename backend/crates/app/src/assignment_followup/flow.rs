@@ -34,11 +34,12 @@ fn review_type() -> Type {
         ("candidate", Type::Text),
         ("remaining", Type::Text),
         ("draft", optional(web_ask::draft_type())),
+        ("automation_case", Type::Text),
     ]))
 }
-fn ask() -> Node {
+fn ask(registration: cynosure_contract::plugin::NodeRegistration) -> Node {
     Node::Plugin {
-        node: web_ask::registration().key,
+        node: registration.key,
         add_approval: false,
         overrides: vec![],
     }
@@ -78,7 +79,32 @@ pub(super) fn followup() -> Flow {
             "current_draft",
             think("current_draft", &[("draft", draft())], draft()),
         ),
-        ("ask", ask()),
+        ("ask", ask(super::reminder_ask_registration())),
+        (
+            "automation_case",
+            think("automation_case", &[("review", review())], Type::Text),
+        ),
+        (
+            "offer_after",
+            think("offer_after", &[("review", review())], Type::Text),
+        ),
+        (
+            "auto_rule",
+            think("auto_rule", &[("review", review())], Type::Text),
+        ),
+        (
+            "can_auto",
+            think("can_auto", &[("rule", Type::Text)], Type::Bool),
+        ),
+        ("auto_branch", Node::Branch),
+        (
+            "auto_remind",
+            think(
+                "auto_remind",
+                &[("review", review()), ("rule", Type::Text)],
+                Type::Text,
+            ),
+        ),
         (
             "is_revision",
             think("is_revision", &[("decision", decision())], Type::Bool),
@@ -125,7 +151,7 @@ pub(super) fn followup() -> Flow {
                 draft(),
             ),
         ),
-        ("confirm", ask()),
+        ("confirm", ask(web_ask::registration())),
         (
             "apply_change",
             think(
@@ -151,7 +177,14 @@ pub(super) fn followup() -> Flow {
         ("scan", "review", Next),
         ("review", "has_review", Next),
         ("has_review", "review_branch", Next),
-        ("review_branch", "draft", True),
+        ("review_branch", "auto_rule", True),
+        ("auto_rule", "can_auto", Next),
+        ("can_auto", "auto_branch", Next),
+        ("auto_branch", "auto_remind", True),
+        ("auto_remind", "remaining", Next),
+        ("auto_branch", "automation_case", False),
+        ("automation_case", "offer_after", Next),
+        ("offer_after", "draft", Next),
         ("review_branch", "done", False),
         ("draft", "current_draft", Next),
         ("current_draft", "ask", Next),
@@ -193,6 +226,15 @@ pub(super) fn followup() -> Flow {
         ("review", "result", "has_review", "review", None),
         ("has_review", "result", "review_branch", "condition", None),
         ("review", "result", "draft", "review", None),
+        ("review", "result", "auto_rule", "review", None),
+        ("review", "result", "automation_case", "review", None),
+        ("automation_case", "result", "ask", "automation_case", None),
+        ("review", "result", "offer_after", "review", None),
+        ("offer_after", "result", "ask", "offer_after", None),
+        ("auto_rule", "result", "can_auto", "rule", None),
+        ("can_auto", "result", "auto_branch", "condition", None),
+        ("auto_rule", "result", "auto_remind", "rule", None),
+        ("review", "result", "auto_remind", "review", None),
         (
             "draft",
             "result",
@@ -297,6 +339,7 @@ pub(super) async fn evaluate(host: &Followup, request: ThinkRequest) -> Result<V
     let review = || record(&input["review"]);
     let candidate =
         || -> Result<Candidate> { Ok(serde_json::from_str(string(&review()?["candidate"])?)?) };
+    let case = || -> Result<&str> { string(&review()?["automation_case"]) };
     let make_card = |draft| Value::Optional(Some(Box::new(web_ask::draft_value(draft))));
     match task {
         "scan" => {
@@ -310,12 +353,22 @@ pub(super) async fn evaluate(host: &Followup, request: ThinkRequest) -> Result<V
         "review" => {
             let mut queue: Vec<Candidate> = serde_json::from_str(string(&input["queue"])?)?;
             while let Some(c) = queue.pop() {
-                if let Some(draft) = host.review(&c, request.invocation.clone()).await? {
+                if let Some((draft, discrepancy)) =
+                    host.review(&c, request.invocation.clone()).await?
+                {
                     return Ok(Value::Record(
                         [
                             ("candidate".into(), encoded(&c)?),
                             ("remaining".into(), encoded(queue)?),
                             ("draft".into(), make_card(draft)),
+                            (
+                                "automation_case".into(),
+                                text(if discrepancy {
+                                    crate::automation::AutomationCase::ID
+                                } else {
+                                    ""
+                                }),
+                            ),
                         ]
                         .into(),
                     ));
@@ -326,11 +379,35 @@ pub(super) async fn evaluate(host: &Followup, request: ThinkRequest) -> Result<V
                     ("candidate".into(), text("")),
                     ("remaining".into(), text("[]")),
                     ("draft".into(), Value::Optional(None)),
+                    ("automation_case".into(), text("")),
                 ]
                 .into(),
             ))
         }
         "has_review" => Ok(Value::Bool(present(&review()?["draft"]).is_ok())),
+        "automation_case" => Ok(text(case()?)),
+        "offer_after" => Ok(text(if case()?.is_empty() { "" } else { "yes" })),
+        "auto_rule" => Ok(text(if case()? == crate::automation::AutomationCase::ID {
+            host.auto_revision()?.unwrap_or_default()
+        } else {
+            String::new()
+        })),
+        "can_auto" => Ok(Value::Bool(!string(&input["rule"])?.is_empty())),
+        "auto_remind" => {
+            let revision = string(&input["rule"])?;
+            if case()? != crate::automation::AutomationCase::ID || revision.is_empty() {
+                return Err("missing local reminder authorization".into());
+            }
+            let draft = record(present(&review()?["draft"])?)?;
+            host.auto_remind(
+                request.invocation,
+                &candidate()?,
+                string(&draft["text"])?.to_owned(),
+                revision.into(),
+            )
+            .await?;
+            Ok(text("local reminder processed"))
+        }
         "draft" => Ok(present(&review()?["draft"])?.clone()),
         "current_draft" => Ok(input["draft"].clone()),
         "is_revision" => {

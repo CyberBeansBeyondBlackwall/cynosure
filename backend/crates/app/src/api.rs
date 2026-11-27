@@ -235,6 +235,13 @@ pub fn typescript() -> String {
         ChatDecision,
         ChatAnswer
     );
+    use crate::automation::*;
+    emit!(
+        AutomationCase,
+        AutomationMode,
+        AutomationRule,
+        AutomationUpdate
+    );
     emit!(
         Inbox,
         crate::morning_digest::DigestDay,

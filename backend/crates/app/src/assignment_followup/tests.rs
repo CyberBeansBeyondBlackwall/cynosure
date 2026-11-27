@@ -160,7 +160,7 @@ impl Fixture {
             .slot_history(&self.task, 0, 128)
             .unwrap()
             .into_iter()
-            .filter(|e| e.source.starts_with("assignment-followup:approval:"))
+            .filter(|e| e.source.starts_with("assignment-followup:"))
             .collect()
     }
 }
@@ -230,6 +230,7 @@ async fn wrong_condition_is_not_flagged_and_ambiguous_condition_is_only_advisory
         invocation: cynosure_contract::channel::InvocationId("test".into()),
     };
     let host = |kind, quote| Followup {
+        automation: crate::chat::ChatStore::open(std::path::Path::new(":memory:")).unwrap(),
         memory: f.memory.clone(),
         scope: scope.clone(),
         judgment: Arc::new(Judge(kind, quote)),
@@ -258,10 +259,14 @@ async fn wrong_condition_is_not_flagged_and_ambiguous_condition_is_only_advisory
         .await
         .unwrap()
         .unwrap();
-    assert!(card.text.contains("не просрочено"));
-    assert!(card.text.contains("Условие срока не прояснено"));
-    assert!(card.text.contains("The artwork date depends on approval."));
-    assert!(card.text.contains(MAIL));
+    assert!(card.0.text.contains("не просрочено"));
+    assert!(card.0.text.contains("Условие срока не прояснено"));
+    assert!(
+        card.0
+            .text
+            .contains("The artwork date depends on approval.")
+    );
+    assert!(card.0.text.contains(MAIL));
     assert!(f.effects().is_empty());
     assert_eq!(f.due(), assignment(&f.owner, DUE));
 }
@@ -640,4 +645,266 @@ async fn invalid_model_drafts_are_not_replacement_asks() {
         );
     }
     assert!(f.effects().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn automation_is_enrolled_only_after_yes_and_reports_the_actual_local_effect() {
+    use cynosure_contract::chat::{ChatBody, ChatLink, DecisionState};
+    use serde_json::{Value as Json, json};
+
+    let f = Fixture::new();
+    let db = f._dir.path().join("test.sqlite");
+    let open_host = || {
+        open_with_digest(
+            UserStorage::new(&db, f.clock.clone()).unwrap(),
+            "Europe/Moscow",
+            Scope {
+                evidence: [(ORIGIN.into(), MAIL.into())].into(),
+                ..Default::default()
+            },
+            Arc::new(Judge(
+                "discrepancy",
+                "The artwork date depends on approval.",
+            )),
+            true,
+        )
+        .unwrap()
+    };
+    let host = open_host();
+    let driver = tokio::spawn({
+        let host = host.clone();
+        async move { host.drive().await }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/api/chat", listener.local_addr().unwrap());
+    let app = crate::router(
+        crate::MockUser::new("test".into(), host.clone()),
+        f._dir.path().into(),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let post = |path: &str, body: Json| http.post(format!("{url}{path}")).json(&body).send();
+    let card = || async {
+        ask(&host).await;
+        crate::chat::sync(&host).await.unwrap();
+        let msg = host
+            .chat
+            .history(None, 30)
+            .unwrap()
+            .messages
+            .into_iter()
+            .find(|m| {
+                m.body
+                    .pages()
+                    .iter()
+                    .any(|p| p.state == DecisionState::Pending)
+            })
+            .unwrap();
+        let p = msg
+            .body
+            .pages()
+            .iter()
+            .find(|p| p.state == DecisionState::Pending)
+            .unwrap();
+        (
+            ChatLink {
+                message: msg.id,
+                page: Some(p.id),
+            },
+            json!({"message":msg.id,"page":p.id,"revision":p.revision}),
+        )
+    };
+    let automation = "/automation";
+    let offer = "/automation/offer";
+    let expect_json = |r: reqwest::Response| async {
+        r.error_for_status().unwrap().json::<Json>().await.unwrap()
+    };
+
+    let schedule = create_schedule(&host, "0,3,6,9 10 3 6 *".into())
+        .await
+        .unwrap();
+    wait(&host, &schedule).await;
+    let digest = create_digest_schedule(&host, "2,8 10 3 6 *".into())
+        .await
+        .unwrap();
+    wait(&host, &digest).await;
+    f.clock.set("2031-06-03T10:00:01+03:00");
+    let (link, target) = card().await;
+    assert_eq!(
+        expect_json(post(offer, json!(link)).await.unwrap()).await,
+        Json::Null
+    );
+    assert_eq!(
+        post(
+            automation,
+            json!({"kind":"offer","mode":"auto","target":link})
+        )
+        .await
+        .unwrap()
+        .status(),
+        404
+    );
+    assert_eq!(
+        post("/decisions", json!({"target":target,"answer":"no"}))
+            .await
+            .unwrap()
+            .status(),
+        204
+    );
+    assert_eq!(
+        expect_json(post(offer, json!(link)).await.unwrap()).await,
+        Json::Null
+    );
+    assert!(f.effects().is_empty());
+    f.clock.set("2031-06-03T10:02:01+03:00");
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !host
+            .chat
+            .history(None, 30)
+            .unwrap()
+            .messages
+            .iter()
+            .any(|m| matches!(m.body, ChatBody::Morning { .. }))
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    f.clock.set("2031-06-03T10:03:01+03:00");
+    let (link, target) = card().await;
+    assert_eq!(
+        post("/decisions", json!({"target":target,"answer":"yes"}))
+            .await
+            .unwrap()
+            .status(),
+        204
+    );
+    assert_eq!(
+        post("/decisions", json!({"target":target,"answer":"yes"}))
+            .await
+            .unwrap()
+            .status(),
+        409
+    );
+    assert_eq!(
+        expect_json(post(offer, json!(link)).await.unwrap()).await,
+        "local_deadline_reminder"
+    );
+    // Dismiss and the explicit Ask choice share this endpoint and mode.
+    let ask_update = json!({"kind":"offer","mode":"ask","target":link});
+    assert_eq!(
+        expect_json(post(automation, ask_update.clone()).await.unwrap()).await["revision"],
+        "1"
+    );
+    assert_eq!(post(automation, ask_update).await.unwrap().status(), 409);
+    assert_eq!(
+        expect_json(post(offer, json!(link)).await.unwrap()).await,
+        Json::Null
+    );
+    let edit = |revision: &str, mode: &str| json!({"kind":"edit","case":"local_deadline_reminder","revision":revision,"mode":mode});
+    assert_eq!(
+        expect_json(post(automation, edit("1", "auto")).await.unwrap()).await["revision"],
+        "2"
+    );
+    assert_eq!(
+        post(automation, edit("1", "ask")).await.unwrap().status(),
+        409
+    );
+    assert_eq!(
+        open_host()
+            .chat
+            .automation_rule()
+            .unwrap()
+            .unwrap()
+            .revision,
+        "2"
+    );
+    let services = host
+        .chat
+        .history(None, 30)
+        .unwrap()
+        .messages
+        .into_iter()
+        .filter(|m| matches!(m.body, ChatBody::Service { .. }))
+        .collect::<Vec<_>>();
+    assert_eq!(services.len(), 2);
+    for row in services {
+        assert_eq!(host.chat.automation_links(row.id).unwrap(), [-1]);
+    }
+
+    f.clock.set("2031-06-03T10:06:01+03:00");
+    use cynosure_contract::{
+        channel::{Direction, StreamKey},
+        journal::Journal,
+    };
+    let effects = StreamKey {
+        plugin: "automation-effects".into(),
+        direction: Direction::Inbound,
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while host
+            .journal
+            .read_after(effects.clone(), 0, 10)
+            .await
+            .unwrap()
+            .is_empty()
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(host.chat.history(None, 30).unwrap().pending_count, 0);
+    assert!(web_ask::pending(&host).await.unwrap().is_empty());
+    assert_eq!(f.effects().len(), 2);
+    assert_eq!(f.due(), assignment(&f.owner, DUE));
+    assert_eq!(
+        expect_json(post(automation, edit("2", "ask")).await.unwrap()).await["revision"],
+        "3"
+    );
+    f.clock.set("2031-06-03T10:08:01+03:00");
+    let morning = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(m) = host
+                .chat
+                .history(None, 30)
+                .unwrap()
+                .messages
+                .into_iter()
+                .find(|m| matches!(&m.body, ChatBody::Morning {done, ..} if done.len() == 1))
+            {
+                break m;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(host.chat.automation_links(morning.id).unwrap(), [0]);
+    f.clock.set("2031-06-03T10:09:01+03:00");
+    let (latest, _) = card().await;
+    assert_ne!(latest, link);
+    assert_eq!(
+        expect_json(post(offer, json!(latest)).await.unwrap()).await,
+        Json::Null
+    );
+    driver.abort();
+    server.abort();
+    let _ = driver.await;
+    let reopened = open_host();
+    flush_automation(&reopened).await.unwrap();
+    assert_eq!(
+        reopened
+            .journal
+            .read_after(effects, 0, 10)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        reopened.chat.automation_rule().unwrap().unwrap().revision,
+        "3"
+    );
 }

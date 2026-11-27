@@ -48,3 +48,18 @@ ChatGPT login, `CYNOSURE_LLM_MODEL=gpt-6.2-sol` and
 `CYNOSURE_LLM_REASONING_EFFORT=medium`. There is no fallback; the executable
 enables chat replies in live mode and logs only provider timings and success/error. Store
 the scope, database, and browser evidence under ignored private `tmp/`.
+
+### Local automation demo
+
+For a source-quoted deadline discrepancy, approving the reminder in chat can
+prompt once for permission to record future matching reminders without asking.
+No email is sent. Closing the sheet keeps manual review. The assistant profile,
+rule-change service row, and completed digest row all open the same rule editor.
+A later edit affects future cases, not receipts already committed.
+
+Add a final quoted `DIGEST_CRON` argument to the local example to bind and
+schedule the morning digest as well. This also accepts later RFC3339 timestamps
+on stdin to advance the local demo clock; there is no network clock endpoint.
+Let the first digest establish its baseline, approve a discrepancy, enable the
+rule, advance past the next assignment occurrence, then past a digest whose
+window includes the automatic write. Wait for each step before moving the clock.

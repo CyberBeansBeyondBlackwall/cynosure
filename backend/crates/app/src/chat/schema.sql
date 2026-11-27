@@ -16,3 +16,20 @@ CREATE TABLE IF NOT EXISTS chat_binding (page TEXT PRIMARY KEY, message TEXT NOT
 CREATE TABLE IF NOT EXISTS chat_seen_authority (source TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS chat_reply_cursor (singleton INTEGER PRIMARY KEY CHECK (singleton=1), position INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS chat_reply_comment (singleton INTEGER PRIMARY KEY CHECK (singleton=1), message TEXT NOT NULL);
+
+CREATE TABLE IF NOT EXISTS chat_automation_rule (
+    case_id TEXT PRIMARY KEY,
+    mode TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    changed_at_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS chat_automation_link (
+    message TEXT NOT NULL,
+    item INTEGER NOT NULL,
+    case_id TEXT NOT NULL,
+    PRIMARY KEY(message, item)
+);
+CREATE TABLE IF NOT EXISTS chat_automation_outbox (
+    id TEXT PRIMARY KEY,
+    pending TEXT NOT NULL
+);

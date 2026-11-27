@@ -1,4 +1,6 @@
-//! Opt-in, local assignment review. Only a browser decision can authorize a write.
+//! Opt-in, local assignment review. Automatic effects only record local reminders.
+mod automatic;
+pub(crate) use automatic::flush as flush_automation;
 mod flow;
 mod judgment;
 mod revision;
@@ -24,6 +26,20 @@ use crate::{Result, UserHost, UserStorage, api::MessageDraft, scheduler, web_ask
 use snapshot::Candidate;
 
 const EVENT: &str = "assignment_followup";
+pub(crate) const REMINDER_ASK: &str = "assignment_reminder_ask";
+
+pub(crate) fn reminder_ask_registration() -> cynosure_contract::plugin::NodeRegistration {
+    let mut node = web_ask::registration();
+    node.key.name = REMINDER_ASK.into();
+    node.inputs.insert(
+        "automation_case".into(),
+        cynosure_contract::types::Type::Text,
+    );
+    node.inputs
+        .insert("offer_after".into(), cynosure_contract::types::Type::Text);
+    node
+}
+
 const REMINDER: &str = "assignment_reminder";
 const CLOSED: &str = "assignment_closed";
 
@@ -46,15 +62,32 @@ pub fn open(
     scope: Scope,
     judgment: Arc<dyn Think>,
 ) -> Result<Arc<UserHost>> {
-    let storage = storage.with_scheduler(scheduler::Config::new(
-        zone,
-        [(EVENT.into(), Some(flow::followup()))].into(),
-    )?);
+    open_with_digest(storage, zone, scope, judgment, false)
+}
+
+/// Optionally bind the ordinary morning digest alongside assignment review.
+/// Neither schedule is created here.
+pub fn open_with_digest(
+    storage: UserStorage,
+    zone: &str,
+    scope: Scope,
+    judgment: Arc<dyn Think>,
+    digest: bool,
+) -> Result<Arc<UserHost>> {
+    let mut bindings = BTreeMap::from([(EVENT.into(), Some(flow::followup()))]);
+    if digest {
+        bindings.insert(
+            crate::morning_digest::EVENT.into(),
+            Some(crate::morning_digest::flow()),
+        );
+    }
+    let storage = storage.with_scheduler(scheduler::Config::new(zone, bindings)?);
     let memory = storage.open_memory()?;
     UserHost::open(
         &storage,
         Arc::new(Followup {
             memory,
+            automation: crate::chat::ChatStore::open(&storage.path)?,
             scope,
             judgment,
         }),
@@ -67,8 +100,24 @@ pub async fn create_schedule(
     host: &UserHost,
     expression: String,
 ) -> Result<cynosure_contract::channel::RunId> {
+    create_event_schedule(host, EVENT, expression).await
+}
+
+/// Explicit user-supplied cadence for the separately opted-in digest.
+pub async fn create_digest_schedule(
+    host: &UserHost,
+    expression: String,
+) -> Result<cynosure_contract::channel::RunId> {
+    create_event_schedule(host, crate::morning_digest::EVENT, expression).await
+}
+
+async fn create_event_schedule(
+    host: &UserHost,
+    event: &str,
+    expression: String,
+) -> Result<cynosure_contract::channel::RunId> {
     let run =
-        cynosure_contract::channel::RunId(format!("followup-schedule:{}", uuid::Uuid::new_v4()));
+        cynosure_contract::channel::RunId(format!("schedule:{event}:{}", uuid::Uuid::new_v4()));
     let flow = Flow {
         trigger: Trigger::Manual,
         entry: "create".into(),
@@ -93,7 +142,7 @@ pub async fn create_schedule(
             flow,
             Start::Manual(
                 [
-                    ("event".into(), text(EVENT)),
+                    ("event".into(), text(event)),
                     ("expression".into(), text(expression)),
                 ]
                 .into(),
@@ -108,6 +157,7 @@ pub async fn create_schedule(
 
 struct Followup {
     memory: Arc<MemoryStore>,
+    automation: crate::chat::ChatStore,
     scope: Scope,
     judgment: Arc<dyn Think>,
 }
@@ -180,7 +230,7 @@ impl Followup {
         &self,
         candidate: &Candidate,
         invocation: InvocationRef,
-    ) -> Result<Option<MessageDraft>> {
+    ) -> Result<Option<(MessageDraft, bool)>> {
         let evidence = match &candidate.evidence {
             Some(e) => judgment::review(self.judgment.as_ref(), invocation, candidate, e).await?,
             None => judgment::Outcome::None,
@@ -193,23 +243,36 @@ impl Followup {
         } else {
             "не просрочено"
         };
-        Ok(Some(MessageDraft {
-            recipient: candidate.owner_name.clone(),
-            text: format!(
-                "{}, добрый день! Пожалуйста, сообщите статус поручения «{}» и подтвердите срок.\n\nНа {}: {}. Срок в поручении: {}. Статус из импорта: {}. Источник: {}.{}\n\nОдобрение записывает напоминание в историю; письмо не отправляется. Для изменения срока оставьте комментарий `due <RFC3339>`, для закрытия — `close`. Оба действия требуют отдельного подтверждения.",
-                candidate.owner_name,
-                candidate.title,
-                candidate.as_of,
-                status,
-                candidate.due,
-                candidate.status,
-                candidate.task_source,
-                evidence.note(),
-            ),
-        }))
+        Ok(Some((
+            MessageDraft {
+                recipient: candidate.owner_name.clone(),
+                text: format!(
+                    "{}, добрый день! Пожалуйста, сообщите статус поручения «{}» и подтвердите срок.\n\nНа {}: {}. Срок в поручении: {}. Статус из импорта: {}. Источник: {}.{}\n\nОдобрение записывает напоминание в историю; письмо не отправляется. Для изменения срока оставьте комментарий `due <RFC3339>`, для закрытия — `close`. Оба действия требуют отдельного подтверждения.",
+                    candidate.owner_name,
+                    candidate.title,
+                    candidate.as_of,
+                    status,
+                    candidate.due,
+                    candidate.status,
+                    candidate.task_source,
+                    evidence.note(),
+                ),
+            },
+            evidence.is_discrepancy(),
+        )))
     }
 
     async fn commit(&self, inv: InvocationRef, c: &Candidate, action: Action) -> Result<Value> {
+        self.commit_with_rule(inv, c, action, None).await
+    }
+
+    async fn commit_with_rule(
+        &self,
+        inv: InvocationRef,
+        c: &Candidate,
+        action: Action,
+        rule: Option<&crate::morning_digest::RuleProvenance>,
+    ) -> Result<Value> {
         let reader = self.memory.reader();
         let current = reader
             .slot_entity(&c.entity)?
@@ -252,13 +315,20 @@ impl Followup {
             ),
         };
         let source = format!(
-            "assignment-followup:approval:{}:{}",
-            inv.run.0, inv.invocation.0
+            "assignment-followup:{}:{}:{}",
+            if rule.is_some() {
+                "automation"
+            } else {
+                "approval"
+            },
+            inv.run.0,
+            inv.invocation.0
         );
         self.memory.put_source(
             &source,
             &serde_json::to_string_pretty(&serde_json::json!({
-                "decision": "web.ask:approve", "action": action, "scheduled_at": c.as_of,
+                "decision": if rule.is_some() { "automation:local" } else { "web.ask:approve" },
+                "rule": rule, "action": action, "scheduled_at": c.as_of,
                 "task_source": c.task_source, "deadline_source": c.due_source,
                 "previous_due": c.due, "evidence_source": c.evidence.as_ref().map(|e| &e.source),
             }))?,

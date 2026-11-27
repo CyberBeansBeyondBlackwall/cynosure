@@ -1,5 +1,7 @@
 import { h, type VNode } from "snabbdom";
 import type {
+  AutomationMode,
+  AutomationRule,
   ChatAnswer,
   ChatChange,
   ChatLink,
@@ -33,8 +35,10 @@ import { alert, button } from "./ui";
 
 type Sheet =
   | { kind: "entity"; label: string; data?: Result<EntityProfile> }
-  | { kind: "action"; item: DoneWithoutYou }
-  | { kind: "assistant" };
+  | { kind: "action"; item: DoneWithoutYou; editable: boolean }
+  | { kind: "assistant" }
+  | { kind: "offer"; target: ChatLink }
+  | { kind: "edit-rule" };
 const views = [
   ["/ждут", "решения для вас"],
   ["/должны", "кто мне что должен"],
@@ -51,6 +55,11 @@ export function mountChat(paint: (v: VNode) => void) {
   const deciding = new Set<string>();
   let openedFrom: HTMLElement | null = null;
   let sheet: Sheet | null = null;
+  let rule: AutomationRule | null = null;
+  let ruleError: string | null = null;
+  let ruleBusy = false;
+  const ruleLinks = new Map<string, number[]>();
+  const loadingLinks = new Set<string>();
   let stream: EventSource | undefined;
   let observer: IntersectionObserver | undefined;
   let thread: HTMLElement | undefined;
@@ -216,6 +225,12 @@ export function mountChat(paint: (v: VNode) => void) {
     if (!fresh.ok) error = fresh.message;
     deciding.delete(page.id);
     render();
+    if (r.ok && answer !== "undo") {
+      const address = { message: target.message, page: target.page };
+      const offer = await chatApi.offer(address);
+      if (active && !sheet && offer.ok && offer.value)
+        show({ kind: "offer", target: address });
+    }
   }
   function discuss(link: ChatLink) {
     reply = link;
@@ -256,9 +271,71 @@ export function mountChat(paint: (v: VNode) => void) {
   function show(next: Sheet) {
     if (!sheet) openedFrom = document.activeElement as HTMLElement;
     sheet = next;
+    ruleError = null;
     render();
     const modal = document.querySelector<HTMLDialogElement>(".chat-sheet");
     if (modal && !modal.open) modal.showModal();
+  }
+  function requestDismiss() {
+    if (sheet?.kind === "offer") void saveRule("ask");
+    else if (!ruleBusy) dismiss();
+  }
+  async function refreshRule() {
+    const fresh = await chatApi.automation();
+    if (!active) return;
+    if (fresh.ok) rule = fresh.value;
+    ruleError = fresh.ok ? null : fresh.message;
+    render();
+  }
+  function openRule(kind: "assistant" | "edit-rule") {
+    ruleError = null;
+    show({ kind });
+    void refreshRule();
+  }
+  async function saveRule(mode: AutomationMode) {
+    if (ruleBusy) return;
+    const update =
+      sheet?.kind === "offer"
+        ? { kind: "offer" as const, target: sheet.target, mode }
+        : sheet?.kind === "edit-rule" && rule
+          ? {
+              kind: "edit" as const,
+              case: rule.case,
+              revision: rule.revision,
+              mode,
+            }
+          : null;
+    if (!update) return;
+    ruleBusy = true;
+    ruleError = null;
+    render();
+    const saved = await chatApi.updateRule(update);
+    if (!active) return;
+    ruleBusy = false;
+    if (saved.ok) {
+      rule = saved.value;
+      dismiss();
+    } else if (saved.status === 409) {
+      if (update.kind === "offer") dismiss();
+      else {
+        await refreshRule();
+        ruleError = "Правило уже изменилось. Проверьте текущий выбор.";
+        render();
+      }
+    } else {
+      ruleError = saved.message;
+      render();
+    }
+  }
+  async function loadRuleLinks(id: string) {
+    if (ruleLinks.has(id) || loadingLinks.has(id)) return;
+    loadingLinks.add(id);
+    const links = await chatApi.ruleLinks(id);
+    loadingLinks.delete(id);
+    if (active && links.ok) {
+      ruleLinks.set(id, links.value);
+      if (links.value.length) render();
+    }
   }
   function dismiss() {
     document.querySelector<HTMLDialogElement>(".chat-sheet")?.close();
@@ -300,34 +377,72 @@ export function mountChat(paint: (v: VNode) => void) {
           h("p.muted", rich(open.item.reason, profile)),
           sectionTitle("По правилу"),
           h("p", open.item.rule),
+          ...(open.editable
+            ? [button("Изменить правило", () => openRule("edit-rule"))]
+            : []),
         ];
         break;
-      case "assistant": {
-        title = "Cynosure";
-        const used = [
-          ...new Set(
-            log
-              .ordered()
-              .flatMap((m) =>
-                m.body.kind === "morning" ? m.body.done.map((d) => d.rule) : [],
-              ),
-          ),
-        ];
+      case "offer":
+      case "edit-rule":
+        title =
+          open.kind === "offer"
+            ? "Записывать напоминания при расхождении сроков без вопроса?"
+            : "Изменить правило";
         content = [
-          sectionTitle("Правила"),
-          used.length
-            ? h("div", [
-                h("p.muted", "Правила, указанные у выполненных действий"),
+          h(
+            "p.muted",
+            "Напоминание появится только в локальной истории. Письмо не отправляется.",
+          ),
+          ...(open.kind === "edit-rule" && rule
+            ? [
                 h(
-                  "ul",
-                  used.map((rule) => h("li", rule)),
+                  "p",
+                  rule.mode === "auto"
+                    ? "Сейчас: записывать без вопроса"
+                    : "Сейчас: сначала спрашивать",
                 ),
-              ])
-            : h("p.muted", "Нет доступных сведений о правилах."),
+              ]
+            : []),
+          ...(open.kind === "offer" || rule
+            ? [
+                button(
+                  "Записывать без вопроса",
+                  () => void saveRule("auto"),
+                  ruleBusy,
+                ),
+                button(
+                  "Сначала спрашивать",
+                  () => void saveRule("ask"),
+                  ruleBusy,
+                ),
+              ]
+            : [h("p.muted", "Загрузка правила…")]),
         ];
         break;
-      }
+      case "assistant":
+        title = "Cynosure";
+        content = [sectionTitle("Правила")];
+        if (rule) {
+          const at = new Date(Number(rule.changed_at_ms));
+          const changed =
+            at.toDateString() === new Date().toDateString()
+              ? "изменено сегодня"
+              : `изменено ${localDay.format(at)}`;
+          content.push(
+            h("div", [
+              h("p", rule.label),
+              h(
+                "p.muted",
+                `${rule.mode === "auto" ? "Без вопроса" : "Сначала спрашивать"} · ${changed}`,
+              ),
+              button("Изменить правило", () => openRule("edit-rule")),
+            ]),
+          );
+        } else content.push(h("p.muted", "Нет сохранённых правил."));
+        break;
     }
+    if (ruleError && open.kind !== "entity" && open.kind !== "action")
+      content.push(alert(ruleError));
     return h(
       "dialog.chat-sheet",
       {
@@ -335,10 +450,10 @@ export function mountChat(paint: (v: VNode) => void) {
         on: {
           cancel: (e: Event) => {
             e.preventDefault();
-            dismiss();
+            requestDismiss();
           },
           click: (e: MouseEvent) => {
-            if (e.target === e.currentTarget) dismiss();
+            if (e.target === e.currentTarget) requestDismiss();
           },
         },
       },
@@ -346,7 +461,7 @@ export function mountChat(paint: (v: VNode) => void) {
         h("div.chat-sheet-content", [
           h("div.chat-sheet-head", [
             h("h2#chat-sheet-title", title),
-            button("Закрыть", dismiss),
+            button("Закрыть", requestDismiss, ruleBusy),
           ]),
           ...content,
         ]),
@@ -413,7 +528,13 @@ export function mountChat(paint: (v: VNode) => void) {
                     doneRow(
                       item,
                       i,
-                      () => show({ kind: "action", item }),
+                      () =>
+                        show({
+                          kind: "action",
+                          item,
+                          editable:
+                            ruleLinks.get(message.id)?.includes(i) ?? false,
+                        }),
                       profile,
                     ),
                   ),
@@ -425,7 +546,12 @@ export function mountChat(paint: (v: VNode) => void) {
         break;
       case "assistant":
       case "service":
-        content = h("div.chat-text", rich(body.text, profile));
+        content = h("div.chat-text", [
+          ...rich(body.text, profile),
+          ...(body.kind === "service" && ruleLinks.get(message.id)?.includes(-1)
+            ? [button("Изменить", () => openRule("edit-rule"))]
+            : []),
+        ]);
         break;
       case "user":
         content = h("div.chat-text", [
@@ -449,6 +575,15 @@ export function mountChat(paint: (v: VNode) => void) {
           "data-unread": unread(message),
         },
         class: { "chat-user": isUser, "chat-service": isService },
+        hook: {
+          insert: () => {
+            if (
+              body.kind === "service" ||
+              (body.kind === "morning" && body.done.length)
+            )
+              void loadRuleLinks(message.id);
+          },
+        },
       },
       [
         h("div.chat-bubble", { class: { "chat-widget": widget } }, [
@@ -518,7 +653,7 @@ export function mountChat(paint: (v: VNode) => void) {
     paint(
       h("main.chat", [
         h("div.chat-bar", [
-          button("Профиль ассистента", () => show({ kind: "assistant" })),
+          button("Профиль ассистента", () => openRule("assistant")),
           ...(offline
             ? [
                 h(

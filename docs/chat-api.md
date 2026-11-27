@@ -94,3 +94,29 @@ flow results, restore old approval invocations, or claim to undo a calendar
 move, an entity-match decision, or any external effect. The product fork is
 whether to defer commits briefly to allow cancellation or to define
 compensation per capability. This backend does neither implicitly.
+
+## Local reminder automation
+
+The only supported case is the assignment flow's **local reminder recording
+when a linked source flags a deadline discrepancy**. Its dedicated ask
+supplies a stable case and the applicable decision answer. Generic draft
+reviews and exact approvals never enroll a rule. No preference can send mail,
+approve an external effect, edit a deadline, or close an assignment.
+
+- `POST /api/chat/automation/offer` takes a `ChatLink`. It returns a case or
+  `null` after resolving the exact message/page and its recorded answer.
+- `GET /api/chat/automation` returns the saved rule (or `null`). To enroll,
+  `POST` an `AutomationUpdate` with the eligible page as `target`; to edit,
+  pass the case and current rule revision. First enrollment wins, stale writes
+  return `409`, and dismissing the initial sheet explicitly saves `ask`.
+- `GET /api/chat/automation/links/{message}` returns the zero-based completed
+  rows with an editable rule, or `[-1]` for a rule-change service message.
+  The rule update and service row commit together. These links are not inferred
+  from display text. Cards' decision results are unchanged; changing a rule
+  does not undo an earlier effect.
+
+The assignment flow reads the saved preference for each new qualifying case.
+It stages the rule revision with the invocation and reports a receipt only
+when the corresponding Memory slot event exists. The digest shows the receipt
+in its normal reporting window. In-flight assignment runs keep the flow graph
+with which they were started; new scheduler occurrences use the new graph.

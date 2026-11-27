@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use chrono::{DateTime, Utc};
 use cynosure_contract::{
     channel::{Direction, Payload, StreamKey},
-    chat::{ChatText, DoneWithoutYou},
+    chat::ChatText,
     journal::Journal,
     types::Value,
 };
@@ -70,11 +70,36 @@ pub async fn record_completed_effect(host: &UserHost, receipt: &CompletedEffect)
     Ok(())
 }
 
+// The local assignment outbox has one driver. On restart, check whether
+// the append already committed before acknowledging the staged receipt.
+pub(crate) async fn already_recorded(host: &UserHost, id: &str) -> Result<bool> {
+    let mut cursor = 0;
+    loop {
+        let rows = host.journal.read_after(stream(), cursor, 128).await?;
+        if rows.is_empty() {
+            return Ok(false);
+        }
+        for row in rows {
+            cursor = row.sequence;
+            if let Payload::Event {
+                event,
+                run: None,
+                value: Value::Text(json),
+            } = row.payload
+                && event == EVENT
+                && serde_json::from_str::<CompletedEffect>(&json)?.id == id
+            {
+                return Ok(true);
+            }
+        }
+    }
+}
+
 pub(super) async fn between(
     journal: &dyn Journal,
     previous: Option<DateTime<Utc>>,
     at: DateTime<Utc>,
-) -> Result<Vec<DoneWithoutYou>> {
+) -> Result<Vec<CompletedEffect>> {
     // The first occurrence establishes the baseline. No invented lookback.
     let Some(previous) = previous else {
         return Ok(vec![]);
@@ -108,12 +133,5 @@ pub(super) async fn between(
         }
     }
     rows.sort_by(|a, b| (a.completed_at_ms, &a.id).cmp(&(b.completed_at_ms, &b.id)));
-    Ok(rows
-        .into_iter()
-        .map(|effect| DoneWithoutYou {
-            action: effect.action,
-            reason: effect.reason,
-            rule: effect.rule.label,
-        })
-        .collect())
+    Ok(rows)
 }
