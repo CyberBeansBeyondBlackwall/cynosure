@@ -25,7 +25,6 @@ pub(crate) fn archive_with_contact(
     owner: &str,
     confirmed: bool,
 ) {
-    let mut zip = ZipWriter::new(File::create(path).unwrap());
     let tasks = format!(
         "id,task,owner,due,status,source\r\n{}",
         TASK_ROW.replace("Test Person", owner)
@@ -43,13 +42,20 @@ pub(crate) fn archive_with_contact(
         ),
         labels, labels, subject, labels, labels
     );
+    write_archive(path, &org, &tasks, &ics, Some(&inbox));
+}
+
+fn write_archive(path: &Path, org: &str, tasks: &str, ics: &str, inbox: Option<&str>) {
+    let mut zip = ZipWriter::new(File::create(path).unwrap());
     for (name, text) in [
         ("leader_profile.md", PROFILE),
-        ("calendar.ics", &ics),
-        ("org_structure.csv", &org),
-        ("tasks.csv", &tasks),
-        ("inbox.csv", &inbox),
-    ] {
+        ("calendar.ics", ics),
+        ("org_structure.csv", org),
+        ("tasks.csv", tasks),
+    ]
+    .into_iter()
+    .chain(inbox.map(|text| ("inbox.csv", text)))
+    {
         zip.start_file(name, SimpleFileOptions::default()).unwrap();
         zip.write_all(text.as_bytes()).unwrap();
     }
@@ -290,4 +296,221 @@ async fn rejects_malformed_input_without_db_and_fails_closed_after_partial_write
             .unwrap()
             .already_imported
     );
+}
+
+fn replay_archive(path: &Path, inbox: Option<&str>) {
+    write_archive(
+        path,
+        &format!("id,name,position,role_for_leader,reports_to\r\n{ORG_ROW}"),
+        &format!("id,task,owner,due,status,source\r\n{TASK_ROW}"),
+        &format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{EVENT}END:VCALENDAR\r\n"),
+        inbox,
+    );
+}
+
+const REPLAY_MAIL: &str = concat!(
+    "id,received,from_name,from_email,sender_role,to,subject,body,category,expected_action,reason\n",
+    "too-late,2031-12-10 00:00,X,future@example.invalid,Owner,lead,Future,Future body,GOLD-cat,GOLD-act,GOLD-reason\n",
+    "b,2031-12-07 00:00,X,x@example.invalid,Owner,lead,Subject,\"  same,\r\nbody  \",GOLD-cat,GOLD-act,GOLD-reason\n",
+    "end,2031-12-09 23:59,Y,y@example.invalid,Owner,lead,End,End body,GOLD-cat,GOLD-act,GOLD-reason\n",
+    "too-soon,2031-12-06 23:59,X,x@example.invalid,Owner,lead,Early,Early body,GOLD-cat,GOLD-act,GOLD-reason\n",
+    "a,2031-12-07 00:00,X,x@example.invalid,Owner,lead,Subject,\"  same,\r\nbody  \",GOLD-cat,GOLD-act,GOLD-reason\n",
+    "middle,2031-12-07 00:01,M,m@example.invalid,Owner,lead,Middle,Middle body,GOLD-cat,GOLD-act,GOLD-reason\n",
+);
+
+#[tokio::test]
+async fn static_bootstrap_does_not_need_inbox_and_uses_normal_validation() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let archive = temp.path().join("static.zip");
+    let db = temp.path().join("static.sqlite");
+    let storage = UserStorage::new(&db, Arc::new(DemoClock::System))?;
+    replay_archive(&archive, None);
+    let imported = import_static_with_storage(&archive, &storage).await?;
+    assert_eq!(
+        (
+            imported.counts.people,
+            imported.counts.tasks,
+            imported.counts.meetings
+        ),
+        (1, 1, 1)
+    );
+    assert_eq!(
+        (imported.counts.mail, imported.counts.linked_senders),
+        (0, 0)
+    );
+    let memory = storage.open_memory()?.reader();
+    assert_eq!(memory.source(PROFILE_SOURCE)?.as_deref(), Some(PROFILE));
+    assert_eq!(
+        memory.source("demo:tasks.csv:t1")?.as_deref(),
+        Some(TASK_ROW)
+    );
+    assert_eq!(
+        memory.source("demo:org_structure.csv:p1")?.as_deref(),
+        Some(ORG_ROW)
+    );
+    assert_eq!(
+        memory.source("demo:calendar.ics:event-1")?.as_deref(),
+        Some(EVENT)
+    );
+    let before = snapshot(&storage).await;
+    assert_eq!(before.1, 0);
+    assert!(
+        import_static_with_storage(&archive, &storage)
+            .await?
+            .already_imported
+    );
+    assert_eq!(snapshot(&storage).await, before);
+    replay_archive(&archive, Some(REPLAY_MAIL));
+    assert!(import(&archive, &db).await.is_err());
+    assert_eq!(snapshot(&storage).await, before);
+    Ok(())
+}
+
+#[tokio::test]
+async fn chronological_replay_keeps_later_originals_out_of_db_and_resumes() -> Result<()> {
+    use time::macros::{date, datetime};
+
+    let temp = tempfile::tempdir()?;
+    let archive = temp.path().join("replay.zip");
+    let storage = UserStorage::new(
+        temp.path().join("replay.sqlite"),
+        Arc::new(DemoClock::System),
+    )?;
+    replay_archive(&archive, Some(REPLAY_MAIL));
+    let dates = date!(2031 - 12 - 07)..=date!(2031 - 12 - 09);
+    assert!(ReplayIntake::open(&archive, &storage, dates.clone()).is_err());
+    import_static_with_storage(&archive, &storage).await?;
+    let memory = storage.open_memory()?.reader();
+    let mut channels = storage.open_channels()?;
+    mail::register(&mut channels)?;
+    let ingress = mail::reader(&channels, "replay-test")?;
+    let raw = rusqlite::Connection::open(&storage.path)?;
+    let raw_sources = || -> Result<Vec<String>> {
+        Ok(raw
+            .prepare("SELECT id FROM memory_source WHERE id LIKE 'demo:inbox.csv:%' ORDER BY id")?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    };
+    let mut replay = ReplayIntake::open(&archive, &storage, dates.clone())?;
+    assert!(ReplayIntake::open(&archive, &storage, dates.clone()).is_err());
+    assert!(raw_sources()?.is_empty());
+    assert!(ingress.read_after(0, 10).await?.is_empty());
+    assert_eq!(replay.last_released()?, None);
+
+    let mut cursor = 0;
+    let mut originals = Vec::new();
+    let ordered = ["a", "b", "middle", "end"];
+    for (index, (id, at)) in [
+        ("a", datetime!(2031-12-07 0:00 +03:00)),
+        ("b", datetime!(2031-12-07 0:00 +03:00)),
+        ("middle", datetime!(2031-12-07 0:01 +03:00)),
+        ("end", datetime!(2031-12-09 23:59 +03:00)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(replay.next_received_at()?, Some(at));
+        for future in ordered[index..]
+            .iter()
+            .copied()
+            .chain(["too-late", "too-soon"])
+        {
+            assert_eq!(memory.source(&source_id("inbox.csv", future))?, None);
+        }
+        let receipt = replay.release_next()?.unwrap();
+        assert_eq!(receipt.archive_id, id);
+        assert_eq!(receipt.received_at, at);
+        let rows = ingress.read_after(cursor, 10).await?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].sequence, receipt.sequence);
+        let Inbound::Event {
+            event,
+            run: None,
+            value: Value::Record(fields),
+        } = &rows[0].message
+        else {
+            panic!("expected normal typed ingress event");
+        };
+        assert_eq!(event, mail::RECEIVED);
+        assert_eq!(fields.len(), mail::INPUT_FIELDS.len() + 1);
+        assert_eq!(fields["id"], text(id));
+        assert_eq!(fields["received"], timestamp(at)?);
+        let source = source_id("inbox.csv", id);
+        assert_eq!(fields["source"], text(&source));
+        let original = memory.source(&source)?.unwrap();
+        let allowed: BTreeMap<String, String> = serde_json::from_str(&original)?;
+        assert_eq!(allowed.len(), mail::INPUT_FIELDS.len());
+        assert!(!original.contains("GOLD"));
+        assert_eq!(allowed["id"], id);
+        if index < 2 {
+            assert_eq!(allowed["body"], "  same,\r\nbody  ");
+            assert_eq!(fields["body"], text(&allowed["body"]));
+        }
+        originals.push(source);
+        originals.sort_unstable();
+        assert_eq!(raw_sources()?, originals);
+        cursor = receipt.sequence;
+        // A producer restart does not rewind delivery or advance the ingress reader.
+        drop(replay);
+        replay = ReplayIntake::open(&archive, &storage, dates.clone())?;
+        assert_eq!(replay.last_released()?, Some(receipt));
+        assert_eq!(ingress.cursor().await?, 0);
+    }
+    assert_eq!(replay.next_received_at()?, None);
+    assert_eq!(replay.release_next()?, None);
+    assert_eq!(ingress.read_after(0, 10).await?.len(), 4);
+    assert_eq!(memory.source(&source_id("inbox.csv", "too-late"))?, None);
+    drop(replay);
+    assert!(
+        ReplayIntake::open(
+            &archive,
+            &storage,
+            date!(2031 - 12 - 07)..=date!(2031 - 12 - 10)
+        )
+        .is_err()
+    );
+    replay_archive(
+        &archive,
+        Some(&REPLAY_MAIL.replace("Middle body", "changed")),
+    );
+    assert!(ReplayIntake::open(&archive, &storage, dates).is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn release_retries_current_source_after_event_transaction_rolls_back() -> Result<()> {
+    use time::macros::date;
+
+    let temp = tempfile::tempdir()?;
+    let archive = temp.path().join("recovery.zip");
+    replay_archive(&archive, Some(REPLAY_MAIL));
+    let storage = UserStorage::new(
+        temp.path().join("recovery.sqlite"),
+        Arc::new(DemoClock::System),
+    )?;
+    import_static_with_storage(&archive, &storage).await?;
+    let dates = date!(2031 - 12 - 07)..=date!(2031 - 12 - 09);
+    let mut replay = ReplayIntake::open(&archive, &storage, dates.clone())?;
+    let raw = rusqlite::Connection::open(&storage.path)?;
+    raw.execute_batch(
+        "CREATE TRIGGER test_stop_replay BEFORE UPDATE ON demo_mail_replay_v1
+         BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END;",
+    )?;
+    assert!(replay.release_next().is_err());
+    assert_eq!(replay.last_released()?, None);
+    let memory = storage.open_memory()?.reader();
+    assert!(memory.source("demo:inbox.csv:a")?.is_some());
+    assert_eq!(memory.source("demo:inbox.csv:b")?, None);
+    let mut channels = storage.open_channels()?;
+    mail::register(&mut channels)?;
+    let ingress = mail::reader(&channels, "failure-test")?;
+    assert!(ingress.read_after(0, 10).await?.is_empty());
+    drop(replay);
+    raw.execute_batch("DROP TRIGGER test_stop_replay;")?;
+    let mut replay = ReplayIntake::open(&archive, &storage, dates)?;
+    let receipt = replay.release_next()?.unwrap();
+    assert_eq!(receipt.archive_id, "a");
+    assert_eq!(ingress.read_after(0, 10).await?.len(), 1);
+    assert_eq!(replay.last_released()?, Some(receipt));
+    Ok(())
 }

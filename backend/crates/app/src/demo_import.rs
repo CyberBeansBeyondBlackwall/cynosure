@@ -135,11 +135,23 @@ pub async fn import(archive: &Path, db: &Path) -> Result<Outcome> {
 
 pub async fn import_with_storage(archive: &Path, mut storage: UserStorage) -> Result<Outcome> {
     let plan = Plan::load(archive)?;
-    if let Some(instructions) = storage.instructions()
-        && plan.sources.get(PROFILE_SOURCE).map(String::as_str) != Some(instructions)
-    {
-        return Err("archive profile does not match the configured manager instructions".into());
-    }
+    plan.check_profile(&storage)?;
+    let (_lock, db) = import_lock(&storage)?;
+    storage.path = db;
+    plan.commit(&storage, false).await
+}
+
+/// Import only validated profile, organization, calendar and task facts.
+/// Does not open or require `inbox.csv`. Use a dedicated scoped replay DB;
+/// the bulk mail import and static replay import cannot be mixed in one DB.
+pub async fn import_static_with_storage(archive: &Path, storage: &UserStorage) -> Result<Outcome> {
+    let plan = Plan::load_static(&mut open_archive(archive)?)?;
+    plan.check_profile(storage)?;
+    let (_lock, _) = import_lock(storage)?;
+    plan.commit(storage, true).await
+}
+
+fn import_lock(storage: &UserStorage) -> Result<(File, std::path::PathBuf)> {
     let db = &storage.path;
     let parent = db.parent().ok_or("database path needs a parent")?;
     let leaf = db.file_name().ok_or("database path needs a file name")?;
@@ -169,8 +181,7 @@ pub async fn import_with_storage(archive: &Path, mut storage: UserStorage) -> Re
         .open(lock_path)?;
     lock.try_lock()
         .map_err(|_| "cannot lock import database; check for another importer")?;
-    storage.path = db;
-    plan.commit(&storage).await
+    Ok((lock, db))
 }
 
 #[cfg(unix)]
@@ -180,13 +191,34 @@ pub(crate) fn trial_mail(path: &Path) -> Result<Vec<Value>> {
 
 impl Plan {
     fn load(path: &Path) -> Result<Self> {
-        let mut zip = ZipArchive::new(File::open(path)?).map_err(|_| "invalid demo ZIP")?;
+        let mut zip = open_archive(path)?;
+        let mut plan = Self::load_static(&mut zip)?;
+        for letter in Letter::load(&mut zip)? {
+            let source = plan.source("inbox.csv", &letter.id, letter.original)?;
+            if let Some(target) = plan.mailbox(&source, &letter.sender) {
+                plan.link(
+                    &source,
+                    &identity("mail-source", &letter.id),
+                    "sender".into(),
+                    "ProfileSender",
+                    [("evidence", text(&source))],
+                    target,
+                );
+                plan.counts.linked_senders += 1;
+            }
+            plan.inbound.push(letter.value);
+            plan.counts.mail += 1;
+        }
+        Ok(plan)
+    }
+
+    fn load_static(zip: &mut ZipArchive<File>) -> Result<Self> {
         let mut plan = Self::default();
-        let profile = member(&mut zip, "leader_profile.md")?;
+        let profile = member(zip, "leader_profile.md")?;
         plan.sources.insert(PROFILE_SOURCE.into(), profile);
-        let calendar_text = member(&mut zip, "calendar.ics")?;
+        let calendar_text = member(zip, "calendar.ics")?;
         let meetings = calendar::parse(&calendar_text)?;
-        let org = member(&mut zip, "org_structure.csv")?;
+        let org = member(zip, "org_structure.csv")?;
         let mut people = BTreeMap::new();
         let mut org_reader = csv::Reader::from_reader(org.as_bytes());
         let has_email = org_reader
@@ -245,7 +277,7 @@ impl Plan {
                 plan.counts.contacts += 1;
             }
         }
-        let tasks = member(&mut zip, "tasks.csv")?;
+        let tasks = member(zip, "tasks.csv")?;
         for row in csv_rows(
             &tasks,
             "tasks.csv",
@@ -330,43 +362,6 @@ impl Plan {
             plan.counts.meetings_with_attendees += usize::from(!seen.is_empty());
             plan.counts.meetings += 1;
         }
-        let inbox = member(&mut zip, "inbox.csv")?;
-        for row in csv_rows(&inbox, "inbox.csv", &mail::INPUT_FIELDS)? {
-            // Neither the raw row nor unknown fields enter the plan or its digest.
-            let allowed: BTreeMap<_, _> = mail::INPUT_FIELDS
-                .into_iter()
-                .zip(row.fields.iter().map(String::as_str))
-                .collect();
-            let id = allowed["id"];
-            let received = PrimitiveDateTime::parse(
-                allowed["received"],
-                format_description!("[year]-[month]-[day] [hour]:[minute]"),
-            )
-            .map_err(|_| "inbox.csv: invalid received timestamp")?;
-            let source = plan.source("inbox.csv", id, serde_json::to_string_pretty(&allowed)?)?;
-            if let Some(target) = plan.mailbox(&source, allowed["from_email"]) {
-                plan.link(
-                    &source,
-                    &identity("mail-source", id),
-                    "sender".into(),
-                    "ProfileSender",
-                    [("evidence", text(&source))],
-                    target,
-                );
-                plan.counts.linked_senders += 1;
-            }
-            let mut fields: Bindings = allowed
-                .into_iter()
-                .map(|(k, v)| (k.into(), text(v)))
-                .collect();
-            fields.insert(
-                "received".into(),
-                timestamp(received.assume_offset(MOSCOW))?,
-            );
-            fields.insert("source".into(), Value::Text(source));
-            plan.inbound.push(Value::Record(fields));
-            plan.counts.mail += 1;
-        }
         Ok(plan)
     }
 
@@ -429,15 +424,34 @@ impl Plan {
         });
     }
 
-    async fn commit(self, storage: &UserStorage) -> Result<Outcome> {
-        let digest = format!(
-            "{:x}",
-            Sha256::digest(serde_json::to_vec(&(
-                &self.sources,
-                &self.changes,
-                &self.inbound
-            ))?)
-        );
+    fn check_profile(&self, storage: &UserStorage) -> Result<()> {
+        if let Some(instructions) = storage.instructions()
+            && self.sources.get(PROFILE_SOURCE).map(String::as_str) != Some(instructions)
+        {
+            return Err(
+                "archive profile does not match the configured manager instructions".into(),
+            );
+        }
+        Ok(())
+    }
+
+    fn digest(&self, static_only: bool) -> Result<String> {
+        let hash = Sha256::digest(serde_json::to_vec(&(
+            &self.sources,
+            &self.changes,
+            &self.inbound,
+        ))?);
+        // Keep existing bulk fingerprints stable; a static DB must never
+        // admit a subsequent bulk import, even when that inbox is empty.
+        Ok(if static_only {
+            format!("static:v1:{hash:x}")
+        } else {
+            format!("{hash:x}")
+        })
+    }
+
+    async fn commit(self, storage: &UserStorage, static_only: bool) -> Result<Outcome> {
+        let digest = self.digest(static_only)?;
         let memory = storage.open_memory()?;
         let reader = memory.reader();
         let started = reader.source(STARTED)?;
@@ -457,7 +471,11 @@ impl Plan {
             (None, None) => (),
             _ => return Err(RECOVERY.into()),
         }
-        let endpoint = mail::register(&mut storage.open_channels()?)?;
+        let endpoint = if static_only {
+            None
+        } else {
+            Some(mail::register(&mut storage.open_channels()?)?)
+        };
         memory.put_source(STARTED, &digest)?;
         for (id, original) in self.sources {
             memory.put_source(&id, &original).map_err(|_| RECOVERY)?;
@@ -465,17 +483,74 @@ impl Plan {
         for change in self.changes {
             change.write(&memory).map_err(|_| RECOVERY)?;
         }
-        for value in self.inbound {
-            endpoint
-                .publish_event(mail::RECEIVED.into(), None, value)
-                .await
-                .map_err(|_| RECOVERY)?;
+        if let Some(endpoint) = endpoint {
+            for value in self.inbound {
+                endpoint
+                    .publish_event(mail::RECEIVED.into(), None, value)
+                    .await
+                    .map_err(|_| RECOVERY)?;
+            }
         }
         memory.put_source(COMPLETE, &digest).map_err(|_| RECOVERY)?;
         Ok(Outcome {
             counts: self.counts,
             already_imported: false,
         })
+    }
+}
+
+fn open_archive(path: &Path) -> Result<ZipArchive<File>> {
+    ZipArchive::new(File::open(path)?).map_err(|_| "invalid demo ZIP".into())
+}
+
+struct Letter {
+    id: String,
+    received_at: OffsetDateTime,
+    sender: String,
+    source: String,
+    original: String,
+    value: Value,
+}
+
+impl Letter {
+    fn load(zip: &mut ZipArchive<File>) -> Result<Vec<Self>> {
+        let inbox = member(zip, "inbox.csv")?;
+        let mut seen = BTreeSet::new();
+        csv_rows(&inbox, "inbox.csv", &mail::INPUT_FIELDS)?
+            .into_iter()
+            .map(|row| {
+                // Never keep the raw row or evaluator columns, even in replay.
+                let allowed: BTreeMap<_, _> = mail::INPUT_FIELDS
+                    .into_iter()
+                    .zip(row.fields.iter().map(String::as_str))
+                    .collect();
+                let id = allowed["id"];
+                if id.trim().is_empty() || !seen.insert(id.to_owned()) {
+                    return Err("inbox.csv: blank or duplicate record ID".into());
+                }
+                let received_at = PrimitiveDateTime::parse(
+                    allowed["received"],
+                    format_description!("[year]-[month]-[day] [hour]:[minute]"),
+                )
+                .map_err(|_| "inbox.csv: invalid received timestamp")?
+                .assume_offset(MOSCOW);
+                let source = source_id("inbox.csv", id);
+                let original = serde_json::to_string_pretty(&allowed)?;
+                let sender = allowed["from_email"].to_owned();
+                let mut fields: Bindings =
+                    allowed.iter().map(|(&k, &v)| (k.into(), text(v))).collect();
+                fields.insert("received".into(), timestamp(received_at)?);
+                fields.insert("source".into(), text(&source));
+                Ok(Self {
+                    id: id.to_owned(),
+                    received_at,
+                    sender,
+                    source,
+                    original,
+                    value: Value::Record(fields),
+                })
+            })
+            .collect()
     }
 }
 
@@ -579,6 +654,9 @@ struct CsvRow<'a> {
 }
 
 mod calendar;
+mod replay;
+
+pub use replay::{ReleasedLetter, ReplayIntake};
 
 #[cfg(test)]
 pub(crate) mod tests;
