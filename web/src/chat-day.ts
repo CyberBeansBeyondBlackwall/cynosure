@@ -2,7 +2,14 @@ import { h } from "snabbdom";
 import type { ChatBody } from "../generated/api";
 
 type Morning = Extract<ChatBody, { kind: "morning" }>;
-export type DayDetails = { title: string; interval: string; zone: string };
+
+import type { MeetingTuple } from "./entity-sheet";
+export type DayDetails = {
+  title: string;
+  interval: string;
+  zone: string;
+  meeting?: MeetingTuple;
+};
 const minute = 60_000;
 const hour = 60 * minute;
 const hourHeight = 26;
@@ -105,6 +112,10 @@ export function dayView(body: Morning, open: (details: DayDetails) => void) {
                 title,
                 interval: `${detailed.format(start)} — ${detailed.format(end)}`,
                 zone: body.time_zone,
+                meeting:
+                  entry.kind === "meeting"
+                    ? { title, start: entry.start, end: entry.end }
+                    : undefined,
               };
               return h(
                 "li.chat-day-entry",

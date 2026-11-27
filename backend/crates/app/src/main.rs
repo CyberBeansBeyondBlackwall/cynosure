@@ -92,6 +92,15 @@ async fn main() -> Result<()> {
                 counts.meetings,
                 counts.mail
             );
+            println!(
+                "Source coverage: senders {}/{}; attendee rows {}/{}; meetings with linked attendees {}/{}",
+                counts.linked_senders,
+                counts.mail,
+                counts.linked_attendees,
+                counts.attendee_rows,
+                counts.meetings_with_attendees,
+                counts.meetings,
+            );
             return Ok(());
         }
         Some("chatgpt-login") => {

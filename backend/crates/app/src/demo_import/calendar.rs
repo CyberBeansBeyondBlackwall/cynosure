@@ -9,7 +9,8 @@ pub(super) struct Meeting<'a> {
     pub summary: String,
     pub start: OffsetDateTime,
     pub end: OffsetDateTime,
-    pub attendees: Vec<(String, String)>,
+    pub attendees: Vec<String>,
+    pub about: String,
 }
 
 /// Read the single calendar's standalone VEVENTs; preserve each original block.
@@ -59,6 +60,7 @@ fn event(original: &str) -> Result<Meeting<'_>> {
     }
     let (mut uid, mut summary, mut start, mut end) = (None, None, None, None);
     let mut attendees = Vec::new();
+    let mut about = None;
     for line in lines.iter().skip(1).take(lines.len() - 2) {
         // Quoted parameters can themselves contain colons.
         let mut quoted = false;
@@ -77,15 +79,13 @@ fn event(original: &str) -> Result<Meeting<'_>> {
             "SUMMARY" if summary.is_none() => summary = Some(decode(value)),
             "DTSTART" if start.is_none() => start = Some(date_time(parameters, value)?),
             "DTEND" if end.is_none() => end = Some(date_time(parameters, value)?),
+            "DESCRIPTION" if about.is_none() => about = Some(decode(value)),
             "ATTENDEE" => {
-                if let Some(cn) = parameters.split(';').find_map(|p| p.strip_prefix("CN="))
-                    && value
-                        .get(..7)
-                        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("mailto:"))
-                    && value[7..].contains('@')
-                {
-                    attendees.push((cn.trim_matches('"').into(), value[7..].into()));
-                }
+                let address = value
+                    .get(..7)
+                    .filter(|scheme| scheme.eq_ignore_ascii_case("mailto:"))
+                    .map_or("", |_| &value[7..]);
+                attendees.push(address.into());
             }
             "UID" | "SUMMARY" | "DTSTART" | "DTEND" => {
                 return Err("calendar.ics: repeated event property".into());
@@ -108,6 +108,7 @@ fn event(original: &str) -> Result<Meeting<'_>> {
         start,
         end,
         attendees,
+        about: about.unwrap_or_default(),
     })
 }
 

@@ -15,12 +15,26 @@ const EVENT: &str = concat!(
 );
 
 pub(crate) fn archive(path: &Path, labels: &str, subject: &str, owner: &str) {
+    archive_with_contact(path, labels, subject, owner, false);
+}
+
+pub(crate) fn archive_with_contact(
+    path: &Path,
+    labels: &str,
+    subject: &str,
+    owner: &str,
+    confirmed: bool,
+) {
     let mut zip = ZipWriter::new(File::create(path).unwrap());
     let tasks = format!(
         "id,task,owner,due,status,source\r\n{}",
         TASK_ROW.replace("Test Person", owner)
     );
-    let org = format!("id,name,position,role_for_leader,reports_to\r\n{ORG_ROW}");
+    let org = if confirmed {
+        "id,name,position,role_for_leader,reports_to,email\r\np1,Test Person,Reviewer,Owner,Lead,tester@example.invalid\r\n".into()
+    } else {
+        format!("id,name,position,role_for_leader,reports_to\r\n{ORG_ROW}")
+    };
     let ics = format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{EVENT}END:VCALENDAR\r\n");
     let inbox = format!(
         concat!(
@@ -84,14 +98,18 @@ async fn imports_originals_and_allowlisted_mail_without_appending_on_retry() {
             contacts: 1,
             tasks: 1,
             meetings: 1,
-            mail: 1
+            mail: 1,
+            linked_senders: 1,
+            attendee_rows: 1,
+            linked_attendees: 1,
+            meetings_with_attendees: 1,
         }
     );
     assert!(!outcome.already_imported);
     let before = snapshot(&storage).await;
     let mut lengths: Vec<_> = before.0.iter().map(|(_, len)| *len).collect();
     lengths.sort_unstable();
-    assert_eq!(lengths, [1, 2, 2]);
+    assert_eq!(lengths, [1, 1, 1, 2, 3]);
     assert_eq!(before.1, 1);
 
     let memory = storage.open_memory().unwrap().reader();
@@ -125,6 +143,22 @@ async fn imports_originals_and_allowlisted_mail_without_appending_on_retry() {
     let links = memory.slot_links(&task, 10).unwrap();
     assert_eq!(links.len(), 1);
     assert_eq!(links[0].target, person);
+    let mailbox = crate::web::entity_profile::sender(&memory, "demo:inbox.csv:m1")
+        .unwrap()
+        .unwrap();
+    assert_ne!(
+        person, mailbox,
+        "same display name is not identity evidence"
+    );
+    let event = find("meeting", "Meeting");
+    let links = memory.slot_links(&event, 10).unwrap();
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].target, mailbox);
+    assert!(
+        crate::web::entity_profile::sender(&memory, "demo:inbox.csv:missing")
+            .unwrap()
+            .is_none()
+    );
     let events = memory.slot_history(&task, 0, 10).unwrap();
     let assignment = events
         .iter()

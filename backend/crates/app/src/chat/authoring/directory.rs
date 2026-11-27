@@ -57,10 +57,14 @@ impl Directory {
                 continue;
             };
             let mailbox = match entity.slots.remove(CONTACT_SLOT) {
-                Some(contact) => {
-                    imported_field(memory, contact, "Contact", "demo:calendar.ics:", "email")?
-                        .and_then(|email| mailbox(&email))
-                }
+                Some(contact) => imported_field(
+                    memory,
+                    contact,
+                    "Contact",
+                    "demo:org_structure.csv:",
+                    "email",
+                )?
+                .and_then(|email| mailbox(&email)),
                 None => None,
             };
             people.push(Person { position, mailbox });

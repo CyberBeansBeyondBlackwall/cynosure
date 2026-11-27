@@ -135,13 +135,54 @@ test("phone carousel retains its maximum height and selected page; older unread 
     const data: EntityProfile = {
       id: person,
       name: { text: "Тестовый адресат", source: "synthetic" },
-      role: null,
+      role: { text: "Координатор", source: "synthetic" },
+      relationship: { text: "Коллега", source: "synthetic" },
+      kind: "person",
+      start: null,
+      end: null,
+      email: { text: "user@example.invalid", source: "synthetic" },
+      focus: [],
+      details: [],
+      agent_note: null,
       facts: [{ text: "Подтверждённый факт", source: "synthetic" }],
-      related: [],
+      related: Array.from({ length: 4 }, (_, i) => ({
+        id: `synthetic-task-${i}`,
+        kind: "task",
+        title: { text: `Тестовая задача ${i + 1}`, source: "synthetic" },
+        due: null,
+        status: null,
+        waiting: null,
+        relation_sources: ["synthetic"],
+      })),
       related_truncated: false,
     };
     return r.fulfill({ json: data });
   });
+  await page.route("**/api/entity-profile?id=synthetic-task-3", (route) =>
+    route.fulfill({
+      json: {
+        id: "synthetic-task-3",
+        kind: "task",
+        name: { text: "Тестовая задача 4", source: "synthetic" },
+        role: null,
+        relationship: null,
+        email: null,
+        start: null,
+        end: null,
+        facts: [],
+        details: [],
+        related: [],
+        related_truncated: false,
+        focus: [
+          { field: "status", value: { text: "В работе", source: "synthetic" } },
+        ],
+        agent_note: {
+          text: "Попросить владельца подтвердить срок",
+          source: "synthetic",
+        },
+      },
+    }),
+  );
   await page.goto("/");
   const deck = page.locator(".chat-deck");
   await expect(deck).toBeInViewport();
@@ -155,9 +196,38 @@ test("phone carousel retains its maximum height and selected page; older unread 
   await expect(
     dialog.getByRole("heading", { name: "Тестовый адресат" }),
   ).toBeVisible();
+  await expect(dialog.getByText("Координатор · Коллега")).toBeVisible();
+  await expect(
+    dialog.getByRole("link", { name: "user@example.invalid" }),
+  ).toHaveAttribute("href", "mailto:user@example.invalid");
+  await expect(dialog.getByText("Подтверждённый факт")).toBeHidden();
+  await dialog.getByText("Подробнее", { exact: true }).click();
   await expect(dialog.getByText("Подтверждённый факт")).toBeVisible();
-  await expect(dialog.getByText("Связано")).toHaveCount(0);
-  await dialog.getByRole("button", { name: "Закрыть" }).click();
+  const panel = await dialog.boundingBox();
+  await expect(
+    dialog.getByRole("button", { name: "Тестовая задача 4" }),
+  ).toBeHidden();
+  await dialog.getByText("ещё 1", { exact: true }).click();
+  expect((await dialog.boundingBox())?.height).toBe(panel?.height);
+  const opener = dialog.getByRole("button", { name: "Тестовая задача 4" });
+  await opener.focus();
+  await page.keyboard.press("Enter");
+  await expect(
+    dialog.getByRole("heading", { name: "Тестовая задача 4" }),
+  ).toBeVisible();
+  await expect(
+    dialog.getByText("Попросить владельца подтвердить срок"),
+  ).toBeVisible();
+  await expect(
+    dialog.getByRole("button", { name: "‹ Тестовый адресат" }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(opener).toBeFocused();
+  await opener.click();
+  await dialog.getByRole("button", { name: "‹ Тестовый адресат" }).click();
+  await expect(opener).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
   await visible().getByRole("button", { name: "Да", exact: true }).click();
   await expect(visible()).toHaveAttribute("data-state", "approved");
   await expect(visible()).toHaveAttribute("data-page", "p1");
@@ -340,7 +410,7 @@ test("dark morning digest is one surface and the day grid places typed calendar 
   await expect(chip).toHaveCSS("background-color", "rgb(240, 160, 112)");
   await expect(widget.getByRole("button", { name: "Ольге" })).toHaveCSS(
     "text-decoration-style",
-    "dashed",
+    "dotted",
   );
   await expect(widget.getByRole("heading", { name: "День" })).toHaveCSS(
     "color",

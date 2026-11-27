@@ -11,7 +11,6 @@ import type {
   ChatMessage,
   ChatPageRevision,
   ChatSend,
-  EntityProfile,
   WorkflowRule,
   WorkflowRuleUpdate,
 } from "../generated/api";
@@ -53,7 +52,6 @@ export const chatApi = {
     request<unknown>("/api/chat/decisions/revise", input),
   undo: (input: ChatPageRevision) =>
     request<unknown>("/api/chat/decisions/undo", input),
-  profile: (id: string) => get<EntityProfile>("entity-profile", { id }),
 };
 
 export const pages = (body: ChatBody) =>

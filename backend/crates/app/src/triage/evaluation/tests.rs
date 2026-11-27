@@ -36,7 +36,7 @@ fn fixture(inbox: &str) -> (tempfile::TempDir, std::path::PathBuf) {
         ("leader_profile.md", "# Synthetic manager"),
         (
             "org_structure.csv",
-            "id,name,position,role_for_leader,reports_to\np1,Test Person,Owner,Staff,Manager\n",
+            "id,name,position,role_for_leader,reports_to,email\np1,Test Person,Owner,Staff,Manager,tester@example.invalid\n",
         ),
         (
             "tasks.csv",

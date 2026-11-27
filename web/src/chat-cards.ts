@@ -5,7 +5,6 @@ import type {
   ChatDraft,
   ChatEntityId,
   DecisionPage,
-  EntityProfile,
   TextPart,
 } from "../generated/api";
 import { button } from "./ui";
@@ -358,43 +357,6 @@ export const sectionTitle = (
     { attrs: { "data-section": role ?? false, "data-attention": attention } },
     text,
   );
-export function profileDetails(profile: EntityProfile): VNode[] {
-  return [
-    ...(profile.role ? [h("p.muted", profile.role.text)] : []),
-    ...(profile.facts.length
-      ? [
-          sectionTitle("Что известно"),
-          h(
-            "ul",
-            profile.facts.map((f) => h("li", f.text)),
-          ),
-        ]
-      : []),
-    ...(profile.related.length
-      ? [
-          sectionTitle("Связано"),
-          h(
-            "ul",
-            profile.related.map((r) =>
-              h("li", { key: r.id }, [
-                h("div", r.title.text),
-                h(
-                  "small.muted",
-                  [r.due?.text, r.status?.text, r.waiting?.text]
-                    .filter(Boolean)
-                    .join(" · "),
-                ),
-              ]),
-            ),
-          ),
-        ]
-      : []),
-    ...(profile.related_truncated
-      ? [h("p.muted", "Показана часть связанных записей.")]
-      : []),
-  ];
-}
-
 // Interim addition while the producer's generated union is landing. A changed
 // generated Contact shape will fail at the typed call in the body renderer.
 type ContactShape = {
