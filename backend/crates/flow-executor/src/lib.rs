@@ -141,6 +141,12 @@ pub enum Start {
     PluginEvent {
         reader: String,
     },
+    /// Like PluginEvent, but use only the specific next sequence selected by
+    /// the host. Another driver may have already advanced the reader.
+    SelectedPluginEvent {
+        reader: String,
+        sequence: u64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -253,6 +259,12 @@ impl Executor {
     /// Create a run; never reuse its ID, including after terminal completion.
     pub async fn start(&self, run: RunId, flow: Flow, start: Start) -> Result<Status> {
         let plan = self.compile(flow)?;
+        let (start, selected) = match start {
+            Start::SelectedPluginEvent { reader, sequence } => {
+                (Start::PluginEvent { reader }, Some(sequence))
+            }
+            start => (start, None),
+        };
         let (inputs, cursors) = match (&plan.flow.trigger, start) {
             (Trigger::Manual, Start::Manual(inputs)) => (inputs, vec![]),
             (Trigger::Schedule { .. }, Start::Schedule) => (Bindings::new(), vec![]),
@@ -261,8 +273,15 @@ impl Executor {
                     return Err(invalid("trigger reader uses reserved flow-executor prefix"));
                 }
                 let Some((envelope, cursor)) = self.host.next_inbound(reader, plugin).await? else {
-                    return Err(invalid("no trigger event available"));
+                    return Err(if selected.is_some() {
+                        Error::Conflict
+                    } else {
+                        invalid("no trigger event available")
+                    });
                 };
+                if selected.is_some_and(|sequence| sequence != envelope.sequence) {
+                    return Err(Error::Conflict);
+                }
                 match envelope.payload {
                     Payload::Event {
                         event: name,

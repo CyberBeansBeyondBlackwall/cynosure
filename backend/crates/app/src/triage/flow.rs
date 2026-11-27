@@ -139,7 +139,7 @@ pub(crate) fn configured_flow(profiled: bool) -> Flow {
     flow
 }
 
-fn control(flow: &mut Flow, from: &str, to: &str, route: ControlRoute) {
+pub(super) fn control(flow: &mut Flow, from: &str, to: &str, route: ControlRoute) {
     flow.control_edges.insert(
         format!("{from}:{to}"),
         ControlEdge {
@@ -150,7 +150,7 @@ fn control(flow: &mut Flow, from: &str, to: &str, route: ControlRoute) {
     );
 }
 
-fn data(flow: &mut Flow, from: &str, from_port: &str, to: &str, to_port: &str) {
+pub(super) fn data(flow: &mut Flow, from: &str, from_port: &str, to: &str, to_port: &str) {
     let port = |node: &str, port: &str| PortRef {
         node: node.into(),
         port: port.into(),

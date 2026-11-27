@@ -1,6 +1,9 @@
 //! Trusted local mail planning and simulated dispatch. This module has no transport.
 pub mod evaluation;
 mod flow;
+#[cfg(all(test, unix))]
+mod trial_acceptance;
+
 pub(crate) use flow::configured_flow;
 pub use flow::flow;
 

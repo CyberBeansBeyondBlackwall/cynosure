@@ -1,5 +1,5 @@
 mod automation;
-mod workflows;
+pub(crate) mod workflows;
 
 use std::{path::Path, sync::Mutex, time::Duration};
 
@@ -22,7 +22,15 @@ impl ChatStore {
         Ok(Self(Mutex::new(db)))
     }
 
-    fn write<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+    pub(crate) fn install_authored_event_guard(&self) -> Result<()> {
+        self.0
+            .lock()
+            .expect("chat database lock")
+            .execute_batch(include_str!("authored-event-guard.sql"))?;
+        Ok(())
+    }
+
+    fn write<T>(&self, f: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T>) -> Result<T> {
         let mut db = self.0.lock().expect("chat database lock");
         let tx = db.transaction_with_behavior(Immediate)?;
         let result = f(&tx)?;

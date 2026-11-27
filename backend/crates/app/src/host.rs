@@ -415,6 +415,7 @@ impl UserHost {
                         .map(|p| (p.plugin.clone(), p.clone()))
                         .collect(),
                     components: catalog.clone(),
+                    scheduler_installed: scheduler.is_some(),
                     transition: Default::default(),
                 });
         let (executor, approvals) = Executor::wire(
@@ -427,9 +428,13 @@ impl UserHost {
         if let Some(scheduler) = &scheduler {
             scheduler.validate(&executor)?;
         }
+        let chat = crate::chat::ChatStore::open(&storage.path)?;
+        if authored_workflows.is_some() {
+            chat.install_authored_event_guard()?;
+        }
         Ok(Arc::new(Self {
             authored_workflows,
-            chat: crate::chat::ChatStore::open(&storage.path)?,
+            chat,
             chat_think: think,
             chat_replies: Default::default(),
             chat_sync: Default::default(),
@@ -547,6 +552,9 @@ impl UserHost {
             eprintln!("local automation receipt projection failed: {err}");
         } else if let Err(err) = self.tick_scheduler().await {
             eprintln!("scheduler: {err}");
+        }
+        if let Err(err) = self.dispatch_authored_events().await {
+            eprintln!("authored trigger: {err}");
         }
         if self.triage.is_some() && self.next_mail().await.is_err() {
             eprintln!("could not start the next inbound mail run");

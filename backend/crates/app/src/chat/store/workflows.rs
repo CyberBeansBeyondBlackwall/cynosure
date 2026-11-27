@@ -1,12 +1,19 @@
 use std::fmt::Write;
 
-use cynosure_contract::{channel::RunId, flow::Node};
+use cynosure_contract::{
+    channel::RunId,
+    flow::{Node, Trigger},
+};
 use cynosure_flow_executor::checker::CheckedFlow;
 
 use super::*;
 use crate::authored_workflows::{
     WorkflowError, WorkflowRule, WorkflowRuleUpdate, WorkflowSnapshot, WorkflowVersion,
 };
+
+pub(crate) fn event_reader(activation: i64) -> String {
+    format!("authored/event/{activation}")
+}
 
 struct Activation {
     sequence: i64,
@@ -84,7 +91,7 @@ impl ChatStore {
         actor: &str,
         at: i64,
         request: ChatDecision,
-        check: impl FnOnce(&WorkflowSnapshot) -> Result<()>,
+        check: impl FnOnce(&WorkflowSnapshot) -> Result<CheckedFlow>,
     ) -> Result<()> {
         self.write(|db| {
             let target = request.target;
@@ -105,8 +112,8 @@ impl ChatStore {
                     if latest(db,actor,&shown.version.name)?.map(|a| a.sequence) != baseline {
                         return Err(WorkflowError::Stale.into());
                     }
-                    check(&shown)?;
-                    record(db, actor, at, &shown, "enable", Some(&key))?;
+                    let checked = check(&shown)?;
+                    record(db, actor, at, &shown, "enable", Some(&key), Some(&checked.flow.trigger))?;
                     DecisionState::Approved
                 }
                 ChatAnswer::No => DecisionState::Rejected,
@@ -140,7 +147,7 @@ impl ChatStore {
         actor: &str,
         at: i64,
         update: WorkflowRuleUpdate,
-        check: impl FnOnce(&WorkflowSnapshot) -> Result<()>,
+        check: impl FnOnce(&WorkflowSnapshot) -> Result<CheckedFlow>,
     ) -> Result<()> {
         let (name, revision, restore) = match update {
             WorkflowRuleUpdate::Disable { name, revision } => (name, revision, None),
@@ -156,14 +163,14 @@ impl ChatStore {
                 return Err(WorkflowError::Stale.into());
             }
             match restore {
-                None if current.enabled => record(db, actor, at, &current.snapshot, "disable", None),
+                None if current.enabled => record(db, actor, at, &current.snapshot, "disable", None, None),
                 Some(commit) if !current.enabled || current.snapshot.version.commit != commit => {
                     let shown = db.query_row(
                         "SELECT name,commit_id,document FROM authored_activation WHERE actor=?1 AND name=?2 AND commit_id=?3 AND action='enable' ORDER BY sequence DESC LIMIT 1",
                         params![actor,name,commit], |r| snapshot(r,0),
                     ).optional()?.ok_or(WorkflowError::Stale)?;
-                    check(&shown)?;
-                    record(db, actor, at, &shown, "restore", None)
+                    let checked = check(&shown)?;
+                    record(db, actor, at, &shown, "restore", None, Some(&checked.flow.trigger))
                 }
                 _ => Err(WorkflowError::Stale.into()),
             }
@@ -179,6 +186,51 @@ impl ChatStore {
         Ok(latest(&db, actor, name)?
             .filter(|a| a.enabled)
             .map(|a| (a.sequence, a.snapshot)))
+    }
+
+    pub(crate) fn enabled_event_workflows(
+        &self,
+        actor: &str,
+    ) -> Result<Vec<(i64, WorkflowSnapshot, String, String)>> {
+        let db = self.0.lock().expect("chat database lock");
+        let mut rows = db.prepare(
+            "SELECT a.sequence,a.name,a.commit_id,a.document,r.plugin,r.event
+             FROM authored_event_route r JOIN authored_activation a ON r.activation=a.sequence
+             WHERE a.actor=?1 AND NOT EXISTS (
+               SELECT 1 FROM authored_activation newer WHERE newer.actor=a.actor AND newer.name=a.name AND newer.sequence>a.sequence
+             ) ORDER BY a.sequence"
+        )?;
+        let result = rows
+            .query_map([actor], |r| {
+                Ok((r.get(0)?, snapshot(r, 1)?, r.get(4)?, r.get(5)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(result)
+    }
+
+    pub(crate) fn reserve_workflow_event(
+        &self,
+        actor: &str,
+        activation: i64,
+        run: &RunId,
+        version: &WorkflowVersion,
+    ) -> Result<()> {
+        self.write(|db| {
+            if !latest(db, actor, &version.name)?
+                .is_some_and(|a| a.enabled && a.sequence == activation)
+            {
+                return Err(WorkflowError::Stale.into());
+            }
+            db.execute(
+                "INSERT INTO authored_run_pin VALUES (?1,?2,?3) ON CONFLICT(run) DO NOTHING",
+                params![run.0, version.name, version.commit],
+            )?;
+            db.execute(
+                "INSERT INTO authored_event_reservation VALUES (?1,?2) ON CONFLICT(run) DO NOTHING",
+                params![run.0, activation],
+            )?;
+            Ok(())
+        })
     }
 
     pub(crate) fn pin_workflow_run(
@@ -237,15 +289,28 @@ fn latest(db: &Connection, actor: &str, name: &str) -> Result<Option<Activation>
 }
 
 fn record(
-    db: &Connection,
+    db: &rusqlite::Transaction<'_>,
     actor: &str,
     at: i64,
     snapshot: &WorkflowSnapshot,
     action: &str,
     page: Option<&str>,
+    trigger: Option<&Trigger>,
 ) -> Result<()> {
     db.execute("INSERT INTO authored_activation(actor,at_ms,name,commit_id,document,action,page) VALUES (?1,?2,?3,?4,?5,?6,?7)",
         params![actor,at,snapshot.version.name,snapshot.version.commit,snapshot.document,action,page])?;
+    if let Some(Trigger::PluginEvent { plugin, event }) = trigger {
+        let activation = db.last_insert_rowid();
+        db.execute(
+            "INSERT INTO authored_event_route VALUES (?1,?2,?3)",
+            params![activation, plugin, event],
+        )?;
+        cynosure_plugin_channels::SqliteJournal::seed_inbound_reader(
+            db,
+            &event_reader(activation),
+            plugin,
+        )?;
+    }
     Ok(())
 }
 
@@ -258,8 +323,13 @@ fn proposal_card(
     let from = previous.map_or("нет включённой версии", |p| {
         &p.version.commit
     });
+    let trigger = match &checked.flow.trigger {
+        Trigger::Manual => "Ручной запуск".into(),
+        Trigger::PluginEvent { plugin, event } => format!("Событие {plugin}.{event}"),
+        Trigger::Schedule { expression, .. } => format!("Расписание {expression}"),
+    };
     let mut overview = format!(
-        "Ручной запуск · начальный шаг «{}». Версия: {}. Сравнение: {from}.\n",
+        "{trigger} · начальный шаг «{}». Версия: {}. Сравнение: {from}.\n",
         checked.flow.entry, shown.version.commit
     );
     for (id, node) in &checked.flow.nodes {

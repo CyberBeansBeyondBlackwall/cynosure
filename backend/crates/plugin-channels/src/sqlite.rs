@@ -57,6 +57,23 @@ impl SqliteJournal {
         Ok(Self { jobs })
     }
 
+    /// Seed a newly installed inbound reader at the stream's current tail.
+    /// Call inside the same write transaction that makes the reader active.
+    /// An existing reader is an error, not something to rewind.
+    pub fn seed_inbound_reader(
+        tx: &Transaction<'_>,
+        reader: &str,
+        plugin: &str,
+    ) -> std::result::Result<(), JournalError> {
+        tx.execute(
+            "INSERT INTO cursors(reader,plugin,direction,sequence)
+            SELECT ?1,plugin,direction,MAX(sequence) FROM messages
+            WHERE plugin=?2 AND direction='inbound' GROUP BY plugin,direction",
+            params![reader, plugin],
+        )?;
+        Ok(())
+    }
+
     fn call<T: Send + 'static>(
         &self,
         op: impl FnOnce(&mut Connection) -> Result<T> + Send + 'static,

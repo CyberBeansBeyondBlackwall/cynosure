@@ -61,3 +61,13 @@ CREATE TABLE IF NOT EXISTS authored_run_pin (
     name TEXT NOT NULL,
     commit_id TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS authored_event_route (
+    activation INTEGER PRIMARY KEY REFERENCES authored_activation(sequence),
+    plugin TEXT NOT NULL,
+    event TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS authored_event_reservation (
+    run TEXT PRIMARY KEY REFERENCES authored_run_pin(run),
+    activation INTEGER NOT NULL REFERENCES authored_event_route(activation)
+);

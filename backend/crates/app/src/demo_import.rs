@@ -167,6 +167,11 @@ pub async fn import_with_storage(archive: &Path, mut storage: UserStorage) -> Re
     plan.commit(&storage).await
 }
 
+#[cfg(all(test, unix))]
+pub(crate) fn trial_mail(path: &Path) -> Result<Vec<Value>> {
+    Ok(Plan::load(path)?.inbound)
+}
+
 impl Plan {
     fn load(path: &Path) -> Result<Self> {
         let mut zip = ZipArchive::new(File::open(path)?).map_err(|_| "invalid demo ZIP")?;

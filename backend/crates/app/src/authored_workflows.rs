@@ -3,9 +3,10 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use cynosure_contract::{
-    channel::RunId,
+    channel::{Direction, Payload, RunId, StreamKey},
     chat::{ChatDecision, ChatLink},
     flow::Trigger,
+    journal::{CursorAdvance, CursorKey, Journal},
     plugin::PluginRegistration,
     types::Bindings,
 };
@@ -69,6 +70,7 @@ pub(crate) struct Installed {
     pub(crate) config: AuthoredWorkflows,
     pub(crate) plugins: BTreeMap<String, PluginRegistration>,
     pub(crate) components: cynosure_base_types::ComponentCatalog,
+    pub(crate) scheduler_installed: bool,
     pub(crate) transition: tokio::sync::Mutex<()>,
 }
 
@@ -127,6 +129,14 @@ impl Installed {
         match checked.flow.trigger {
             Trigger::Manual => Ok(checked),
             Trigger::Schedule { .. } => Err(WorkflowError::UnsupportedTrigger("schedule").into()),
+            Trigger::PluginEvent {
+                ref plugin,
+                ref event,
+            } if (plugin == crate::mail::PLUGIN && event == crate::mail::RECEIVED)
+                || (plugin == crate::scheduler::PLUGIN && self.scheduler_installed) =>
+            {
+                Ok(checked)
+            }
             Trigger::PluginEvent { .. } => {
                 Err(WorkflowError::UnsupportedTrigger("plugin_event").into())
             }
@@ -237,7 +247,8 @@ impl UserHost {
         self.chat
             .decide_workflow(actor, self.clock.now_ms(), request, |shown| {
                 let checked = authored.recheck(shown)?;
-                Ok(self.executor.validate_flow(checked.flow)?)
+                self.executor.validate_flow(checked.flow.clone())?;
+                Ok(checked)
             })?;
         Ok(true)
     }
@@ -261,12 +272,13 @@ impl UserHost {
         self.chat
             .update_workflow_rule(actor, self.clock.now_ms(), update, |shown| {
                 let checked = authored.recheck(shown)?;
-                Ok(self.executor.validate_flow(checked.flow)?)
+                self.executor.validate_flow(checked.flow.clone())?;
+                Ok(checked)
             })
     }
 
     /// Trusted manual trigger. No start if the rule is disabled or absent.
-    /// All other trigger kinds are rejected at admission, not installed inertly.
+    /// An event workflow cannot be started through this entry point.
     pub async fn start_authored_manual(
         &self,
         name: &str,
@@ -280,6 +292,9 @@ impl UserHost {
             return Ok(None);
         };
         let checked = authored.recheck(&snapshot)?;
+        if checked.flow.trigger != Trigger::Manual {
+            return Err(WorkflowError::UnsupportedTrigger("manual start of event workflow").into());
+        }
         let run = RunId(format!("authored/{}", uuid::Uuid::new_v4()));
         // Persist identity before the executor commits a recoverable checkpoint.
         // An interrupted attempt may leave a reservation, but never a run
@@ -292,8 +307,110 @@ impl UserHost {
         Ok(Some(run))
     }
 
+    pub(crate) async fn dispatch_authored_events(&self) -> Result<()> {
+        let Some(authored) = &self.authored_workflows else {
+            return Ok(());
+        };
+        let _guard = authored.transition.lock().await;
+        let actor = &authored.config.actor;
+        let mut failure = None;
+        for (activation, snapshot, plugin, event) in self.chat.enabled_event_workflows(actor)? {
+            if let Err(err) = self
+                .dispatch_authored_route(authored, activation, &snapshot, plugin, event)
+                .await
+            {
+                failure.get_or_insert(err);
+            }
+        }
+        failure.map_or(Ok(()), Err)
+    }
+
+    async fn dispatch_authored_route(
+        &self,
+        authored: &Installed,
+        activation: i64,
+        snapshot: &WorkflowSnapshot,
+        plugin: String,
+        event: String,
+    ) -> Result<()> {
+        // If an installation was removed, fail closed without consuming its
+        // events. An operator can restore it or explicitly disable the rule.
+        let schema = authored
+            .plugins
+            .get(&plugin)
+            .and_then(|p| p.events.get(&event))
+            .ok_or(WorkflowError::UnsupportedTrigger(
+                "event registration missing",
+            ))?;
+        let reader = crate::chat::event_reader(activation);
+        let stream = StreamKey {
+            plugin: plugin.clone(),
+            direction: Direction::Inbound,
+        };
+        let key = CursorKey {
+            reader: reader.clone(),
+            stream: stream.clone(),
+        };
+        let mut cursor = self.journal.cursor(key.clone()).await?;
+        for envelope in self.journal.read_after(stream, cursor, 128).await? {
+            let sequence = envelope.sequence;
+            if let Payload::Event {
+                event: name,
+                run: None,
+                value,
+            } = envelope.payload
+                && name == event
+                && cynosure_base_types::value_matches_type(&value, schema)
+            {
+                let checked = authored.recheck(snapshot)?;
+                if checked.flow.trigger
+                    != (Trigger::PluginEvent {
+                        plugin: plugin.clone(),
+                        event: event.clone(),
+                    })
+                {
+                    return Err(WorkflowError::ChangedSnapshot.into());
+                }
+                let run = RunId(format!("{reader}/{sequence}"));
+                self.chat.reserve_workflow_event(
+                    &authored.config.actor,
+                    activation,
+                    &run,
+                    &snapshot.version,
+                )?;
+                match self
+                    .executor
+                    .start(
+                        run,
+                        checked.flow,
+                        Start::SelectedPluginEvent {
+                            reader: reader.clone(),
+                            sequence,
+                        },
+                    )
+                    .await
+                {
+                    Ok(_) => (),
+                    Err(cynosure_flow_executor::Error::Conflict) => break,
+                    Err(err) => return Err(err.into()),
+                }
+            } else if !self
+                .journal
+                .advance_cursor(CursorAdvance {
+                    key: key.clone(),
+                    expected: cursor,
+                    through: sequence,
+                })
+                .await?
+            {
+                break;
+            }
+            cursor = sequence;
+        }
+        Ok(())
+    }
+
     pub async fn authored_run_version(&self, run: &RunId) -> Result<Option<WorkflowVersion>> {
-        use cynosure_contract::journal::Journal;
         if self.journal.load_checkpoint(run.clone()).await?.is_none() {
             return Ok(None);
         }
@@ -447,3 +564,6 @@ mod repository {
         }
     }
 }
+
+#[cfg(all(test, unix))]
+mod events_tests;
