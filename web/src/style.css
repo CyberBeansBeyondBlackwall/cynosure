@@ -914,3 +914,16 @@ dd {
     grid-template-columns: 1fr;
   }
 }
+
+.chat-question p,
+.chat-draft-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.workflow-rule code {
+  overflow-wrap: anywhere;
+}
+.workflow-rule button {
+  display: block;
+  margin-block: 4px 8px;
+}

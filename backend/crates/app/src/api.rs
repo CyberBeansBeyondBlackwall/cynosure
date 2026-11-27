@@ -235,6 +235,8 @@ pub fn typescript() -> String {
         ChatDecision,
         ChatAnswer
     );
+    use crate::authored_workflows::*;
+    emit!(WorkflowVersion, WorkflowRule, WorkflowRuleUpdate);
     use crate::automation::*;
     emit!(
         AutomationCase,

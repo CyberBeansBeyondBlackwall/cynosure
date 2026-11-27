@@ -33,3 +33,31 @@ CREATE TABLE IF NOT EXISTS chat_automation_outbox (
     id TEXT PRIMARY KEY,
     pending TEXT NOT NULL
 );
+
+-- Separate in-process authority; a chat card payload is never an enable token.
+CREATE TABLE IF NOT EXISTS authored_proposal (
+    page TEXT PRIMARY KEY,
+    message TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    name TEXT NOT NULL,
+    commit_id TEXT NOT NULL,
+    document TEXT NOT NULL,
+    baseline INTEGER
+);
+CREATE TABLE IF NOT EXISTS authored_activation (
+    sequence INTEGER PRIMARY KEY,
+    actor TEXT NOT NULL,
+    at_ms INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    commit_id TEXT NOT NULL,
+    document TEXT NOT NULL,
+    action TEXT NOT NULL CHECK (action IN ('enable', 'disable', 'restore')),
+    page TEXT UNIQUE REFERENCES authored_proposal(page)
+);
+CREATE INDEX IF NOT EXISTS authored_activation_rule
+    ON authored_activation(actor, name, sequence DESC);
+CREATE TABLE IF NOT EXISTS authored_run_pin (
+    run TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    commit_id TEXT NOT NULL
+);

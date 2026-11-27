@@ -74,6 +74,7 @@ pub struct UserStorage {
     pub(crate) clock: Arc<dyn Clock>,
     scheduler: Option<scheduler::Config>,
     calendar_reschedule: bool,
+    authored_workflows: Option<crate::authored_workflows::AuthoredWorkflows>,
 }
 
 struct ProfileBinding {
@@ -91,6 +92,7 @@ impl UserStorage {
             clock,
             scheduler: None,
             calendar_reschedule: false,
+            authored_workflows: None,
         })
     }
 
@@ -119,6 +121,15 @@ impl UserStorage {
             &self.path,
             self.profile.as_ref().map(|p| p.fingerprint.as_str()),
         )
+    }
+
+    /// Opt in to authored workflows with trusted version and review adapters.
+    pub fn with_authored_workflows(
+        mut self,
+        config: crate::authored_workflows::AuthoredWorkflows,
+    ) -> Self {
+        self.authored_workflows = Some(config);
+        self
     }
 
     /// Install the scheduler for this user without creating any schedules.
@@ -266,6 +277,7 @@ pub(crate) fn notification_node() -> NodeKey {
 }
 
 pub struct UserHost {
+    pub(crate) authored_workflows: Option<crate::authored_workflows::Installed>,
     pub chat: crate::chat::ChatStore,
     chat_think: Arc<dyn Think>,
     chat_replies: tokio::sync::Mutex<()>,
@@ -392,6 +404,19 @@ impl UserHost {
             .then(|| calendar_reschedule::Installed::register(&storage.path, &mut channels))
             .transpose()?;
         let journal = Arc::new(SqliteJournal::open(&storage.path)?);
+        let authored_workflows =
+            storage
+                .authored_workflows
+                .clone()
+                .map(|config| crate::authored_workflows::Installed {
+                    config,
+                    plugins: channels
+                        .registrations()
+                        .map(|p| (p.plugin.clone(), p.clone()))
+                        .collect(),
+                    components: catalog.clone(),
+                    transition: Default::default(),
+                });
         let (executor, approvals) = Executor::wire(
             journal.clone(),
             think.clone(),
@@ -403,6 +428,7 @@ impl UserHost {
             scheduler.validate(&executor)?;
         }
         Ok(Arc::new(Self {
+            authored_workflows,
             chat: crate::chat::ChatStore::open(&storage.path)?,
             chat_think: think,
             chat_replies: Default::default(),

@@ -11,11 +11,16 @@ import type {
   ChatPageRevision,
   ChatSend,
   EntityProfile,
+  WorkflowRule,
+  WorkflowRuleUpdate,
 } from "../generated/api";
 import { get, request } from "./api";
 
 export const chatApi = {
   automation: () => get<AutomationRule | null>("chat/automation", {}),
+  workflowRules: () => get<WorkflowRule[]>("workflows/rules", {}),
+  updateWorkflowRule: (input: WorkflowRuleUpdate) =>
+    request<void>("/api/workflows/rules", input),
   offer: (target: ChatLink) =>
     request<AutomationCase | null>("/api/chat/automation/offer", target),
   updateRule: (input: AutomationUpdate) =>

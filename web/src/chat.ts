@@ -9,6 +9,8 @@ import type {
   DecisionPage,
   DoneWithoutYou,
   EntityProfile,
+  WorkflowRule,
+  WorkflowRuleUpdate,
 } from "../generated/api";
 import type { Result } from "./api";
 import {
@@ -59,6 +61,9 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
   let rule: AutomationRule | null = null;
   let ruleError: string | null = null;
   let ruleBusy = false;
+  let workflowRules: WorkflowRule[] = [];
+  let workflowError: string | null = null;
+  let workflowBusy = false;
   const ruleLinks = new Map<string, number[]>();
   const loadingLinks = new Set<string>();
   let stream: EventSource | undefined;
@@ -284,10 +289,29 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
     ruleError = fresh.ok ? null : fresh.message;
     render();
   }
+  async function refreshWorkflows() {
+    const result = await chatApi.workflowRules();
+    if (!active) return;
+    if (result.ok) workflowRules = result.value;
+    workflowError = result.ok ? null : result.message;
+    render();
+  }
+  async function updateWorkflow(update: WorkflowRuleUpdate) {
+    if (workflowBusy) return;
+    workflowBusy = true;
+    render();
+    const saved = await chatApi.updateWorkflowRule(update);
+    await refreshWorkflows();
+    if (!active) return;
+    workflowBusy = false;
+    if (!saved.ok) workflowError = saved.message;
+    render();
+  }
   function openRule(kind: "assistant" | "edit-rule") {
     ruleError = null;
     show({ kind });
     void refreshRule();
+    if (kind === "assistant") void refreshWorkflows();
   }
   async function saveRule(mode: AutomationMode) {
     if (ruleBusy) return;
@@ -442,7 +466,55 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
               button("Изменить правило", () => openRule("edit-rule")),
             ]),
           );
-        } else content.push(h("p.muted", "Нет сохранённых правил."));
+        } else if (!workflowRules.length) {
+          content.push(h("p.muted", "Нет сохранённых правил."));
+        }
+        if (workflowError) content.push(alert(workflowError));
+        for (const {
+          name,
+          revision,
+          enabled,
+          version,
+          restore,
+        } of workflowRules) {
+          content.push(
+            h("section.workflow-rule", { key: name }, [
+              h("h3", name),
+              h("p", enabled ? "Включён · ручной запуск" : "Выключен"),
+              h("code", version.commit),
+              ...(enabled
+                ? [
+                    button(
+                      "Выключить поток",
+                      () =>
+                        void updateWorkflow({
+                          action: "disable",
+                          name,
+                          revision,
+                        }),
+                      workflowBusy,
+                    ),
+                  ]
+                : []),
+              ...restore.map(({ commit }) =>
+                h("div", { key: commit }, [
+                  h("code", commit),
+                  button(
+                    "Вернуть эту версию",
+                    () =>
+                      void updateWorkflow({
+                        action: "restore",
+                        name,
+                        revision,
+                        commit,
+                      }),
+                    workflowBusy,
+                  ),
+                ]),
+              ),
+            ]),
+          );
+        }
         break;
     }
     if (

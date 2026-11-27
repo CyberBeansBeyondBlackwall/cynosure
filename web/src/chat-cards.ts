@@ -44,7 +44,7 @@ export type CardActions = {
 function draft(d: ChatDraft, open: OpenProfile) {
   return h("div.chat-draft", [
     h("small", rich(d.caption, open)),
-    h("div", d.text),
+    h("div.chat-draft-text", d.text),
   ]);
 }
 function decision(page: DecisionPage, active: boolean, a: CardActions) {

@@ -148,6 +148,13 @@ pub(super) async fn decide(
         let host = user.host.clone();
         let _guard = host.chat_sync.lock().await;
         chat::reconcile(&host).await.map_err(WebError::internal)?;
+        if host
+            .decide_workflow(&user.id, request)
+            .await
+            .map_err(super::workflows::error)?
+        {
+            return Ok(StatusCode::NO_CONTENT);
+        }
         let (link, page) = decision_page(&host, request.target)?;
         if page.state != DecisionState::Pending {
             return Err(WebError::stale());

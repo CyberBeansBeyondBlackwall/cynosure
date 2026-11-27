@@ -2,6 +2,7 @@ mod chat;
 pub(crate) mod entity_profile;
 pub(crate) mod inbox;
 mod memory;
+mod workflows;
 
 use std::{path::PathBuf, sync::Arc};
 
@@ -83,6 +84,10 @@ pub fn router(user: MockUser, assets: PathBuf) -> Router {
         .route(
             "/chat/automation/links/{message}",
             get(chat::automation_links),
+        )
+        .route(
+            "/workflows/rules",
+            get(workflows::rules).post(workflows::update),
         )
         .merge(entity_profile::routes())
         .route("/inbox", get(inbox::get_inbox))

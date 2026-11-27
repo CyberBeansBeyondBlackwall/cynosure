@@ -2,6 +2,7 @@
 
 pub mod api;
 pub mod assignment_followup;
+pub mod authored_workflows;
 mod automation;
 pub mod calendar_reschedule;
 pub mod chat;

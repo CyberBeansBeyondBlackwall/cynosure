@@ -1,4 +1,5 @@
 mod automation;
+mod workflows;
 
 use std::{path::Path, sync::Mutex, time::Duration};
 
