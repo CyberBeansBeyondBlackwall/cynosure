@@ -18,6 +18,7 @@ mod web;
 pub mod web_ask;
 #[cfg(unix)]
 pub mod workflow_repo;
+pub mod workflow_try;
 
 pub use host::{DemoClock, NoModel, UserHost, UserStorage};
 pub use web::{MockUser, router};
