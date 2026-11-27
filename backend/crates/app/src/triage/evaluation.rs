@@ -140,7 +140,7 @@ fn parse_gold(csv: &str) -> Result<HashMap<String, Gold>> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum End {
+pub(crate) enum End {
     Pending,
     Completed,
     Failed,
@@ -274,7 +274,7 @@ async fn evaluate_archive(
     Ok(report)
 }
 
-async fn drive_one(host: &UserHost, run: &RunId) -> Result<End> {
+pub(crate) async fn drive_one(host: &UserHost, run: &RunId) -> Result<End> {
     // A stuck run (or model failure) must count against coverage. On the
     // fresh evaluator DB the largest stream has a handful of entries per mail.
     for _ in 0..2048 {

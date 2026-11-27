@@ -90,3 +90,10 @@ accept-chat-workflow opt_in archive="" git="" request="" matching_id="" other_id
 # Local browser fixture: one pending scenario, no model or external effects.
 serve-scenario-synthetic port="0": build-web
     cargo run --manifest-path backend/Cargo.toml --locked -p cynosure-app --example scenario_web -- {{quote(port)}}
+
+# Explicit local ChatGPT opt-in; nothing is sent until the demo button is pressed.
+live-morning archive port="0": build-web
+    cargo run --manifest-path backend/Cargo.toml --locked -p cynosure-app --example live_morning -- {{quote(archive)}} {{quote(port)}}
+
+live-morning-checkpoint db port="0": build-web
+    cargo run --manifest-path backend/Cargo.toml --locked -p cynosure-app --example live_morning -- --checkpoint {{quote(db)}} {{quote(port)}}

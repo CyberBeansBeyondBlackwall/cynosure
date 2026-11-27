@@ -109,6 +109,7 @@ impl Fixture {
             Some(origin),
             Some(app),
             [(alice.id.clone(), alice), (bob.id.clone(), bob)].into(),
+            None,
         );
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .await

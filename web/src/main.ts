@@ -9,6 +9,7 @@ import {
   type VNode,
 } from "snabbdom";
 import { mountChat } from "./chat";
+import { liveMorning } from "./live-morning";
 import { memoryView } from "./memory";
 import { initial, type Message, routeFromHash, update } from "./model";
 import { openTelegram } from "./telegram";
@@ -27,6 +28,10 @@ let node: VNode | Element = mount;
 let model = initial;
 let closeChat: (() => void) | undefined;
 let telegram: Awaited<ReturnType<typeof openTelegram>> = null;
+let lastView: Parameters<typeof render> | undefined;
+const demo = liveMorning(() => {
+  if (lastView) render(...lastView);
+});
 
 type Theme = "dark" | "light";
 const themeKey = "cynosure-theme";
@@ -64,6 +69,9 @@ function send(message: Message) {
 }
 
 function render(view: VNode, memory: boolean, profile?: VNode) {
+  lastView = [view, memory, profile];
+  const demoControl = memory ? undefined : demo.control();
+  const demoStatus = memory ? undefined : demo.status();
   node = patch(
     node,
     h("div#app", { class: { "chat-app": !memory } }, [
@@ -74,6 +82,7 @@ function render(view: VNode, memory: boolean, profile?: VNode) {
             ...(profile ? [profile] : []),
           ]),
           h("div.top-controls", [
+            ...(demoControl ? [demoControl] : []),
             h("nav", { attrs: { "aria-label": "Разделы" } }, [
               h(
                 "a",
@@ -113,6 +122,7 @@ function render(view: VNode, memory: boolean, profile?: VNode) {
               : []),
           ]),
         ]),
+        ...(demoStatus ? [demoStatus] : []),
       ]),
       view,
     ]),
@@ -171,6 +181,7 @@ async function start() {
   }
   window.addEventListener("hashchange", navigate);
   navigate();
+  demo.discover();
 }
 void start();
 

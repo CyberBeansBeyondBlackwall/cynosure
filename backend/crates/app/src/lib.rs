@@ -39,3 +39,6 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 #[doc(hidden)]
 pub mod reference_preview;
+
+#[doc(hidden)]
+pub mod live_morning;

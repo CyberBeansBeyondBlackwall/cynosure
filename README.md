@@ -318,3 +318,26 @@ changes memory. A trusted offline writer may record a reviewed mapping using
 the original sources; it must not infer identity from a partial name, shared
 initial or adjacent topic. The response contains at most twelve short facts;
 `related_truncated` indicates the scan exceeded 200 links in either direction.
+
+### Live morning demo (local only)
+
+Run `just chatgpt-login` once, then `just live-morning /path/to/approved.zip`
+(or add a port argument). Open the printed loopback URL. The chat starts empty
+at 07:59 Moscow time on December 10, 2026. Press **демо: утро** once to run
+mail triage and the scheduled morning. This click authorizes sending archive
+content to the signed-in ChatGPT provider (`gpt-6.2-sol`); use only an archive
+approved for that provider. The normal app has no demo route or button.
+Mail effects are local simulations and no outbound notification worker runs.
+
+Each launch imports into a private temporary database. The server logs the
+elapsed time through publication and the morning composition call/token totals,
+including how many calls reported no usage. These totals exclude preparatory
+mail triage. Restart the command for a fresh demo.
+
+For a normal morning after a chronological mail replay, run
+`just live-morning-checkpoint /path/to/private-db-copy.sqlite` instead. Use a
+fresh, disposable copy of a verified, fully applied replay database with no
+previous morning run. This mode retains the replay's pending decisions and
+existing tasks, and skips mail import and research. The copy is modified by
+the demo; keep the original checkpoint untouched. The same debug button
+triggers the scheduled morning on the copy.

@@ -4,6 +4,7 @@ mod chat;
 mod day;
 pub(crate) mod entity_profile;
 pub(crate) mod inbox;
+mod live_morning;
 mod memory;
 mod mini_app;
 #[cfg(unix)]
@@ -94,7 +95,15 @@ impl FromRequestParts<()> for SelectedUser {
 }
 
 pub fn router(user: MockUser, assets: PathBuf) -> Router {
-    build_router(user, assets, None, None, HashMap::new())
+    build_router(user, assets, None, None, HashMap::new(), None)
+}
+
+pub(crate) fn with_live_morning(
+    user: MockUser,
+    assets: PathBuf,
+    demo: Arc<crate::live_morning::Demo>,
+) -> Router {
+    build_router(user, assets, None, None, HashMap::new(), Some(demo))
 }
 
 fn build_router(
@@ -103,8 +112,10 @@ fn build_router(
     origin: Option<access::PublicOrigin>,
     telegram: Option<mini_app::MiniApp>,
     users: HashMap<String, MockUser>,
+    demo: Option<Arc<crate::live_morning::Demo>>,
 ) -> Router {
     let api = Router::new()
+        .merge(demo.map(live_morning::routes).unwrap_or_default())
         .merge(profile_routes())
         .route("/assistant-work", get(assistant_work::report))
         .route(

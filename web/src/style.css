@@ -1144,3 +1144,14 @@ a[href^="tel:"] {
 :root[data-telegram] .chat-sheet-scroll {
   padding-bottom: 32px;
 }
+
+.live-morning-toggle {
+  white-space: nowrap;
+}
+.live-morning-status:not(:empty) {
+  max-width: var(--app-width);
+  margin: 0 auto;
+  padding: 0 16px 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
