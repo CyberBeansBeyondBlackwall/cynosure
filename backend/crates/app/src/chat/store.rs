@@ -119,7 +119,13 @@ impl ChatStore {
             let command = send
                 .reply_to
                 .is_none()
-                .then(|| crate::todo::command(&send.text))
+                .then(|| {
+                    crate::todo::command(&send.text).or_else(|| match send.text.trim() {
+                        "/сценарии" => Some("Сценарии"),
+                        "/решения" => Some("Решения"),
+                        _ => None,
+                    })
+                })
                 .flatten();
             let body = ChatBody::User {
                 text: send.text,

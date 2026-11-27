@@ -19,6 +19,8 @@ use ts_rs::TS;
 
 use crate::{Result, UserHost, workflow_try};
 
+pub(crate) mod scenarios;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct WorkflowVersion {
     pub name: String,
@@ -186,6 +188,10 @@ pub struct WorkflowRule {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WorkflowRuleUpdate {
     Disable {
+        name: String,
+        revision: String,
+    },
+    Revert {
         name: String,
         revision: String,
     },

@@ -96,3 +96,7 @@ CREATE TABLE IF NOT EXISTS chat_profile_notice (
 );
 
 CREATE TABLE IF NOT EXISTS chat_send_receipt (key TEXT PRIMARY KEY NOT NULL, message TEXT NOT NULL);
+
+CREATE TABLE IF NOT EXISTS authored_activation_viewed (
+    activation INTEGER PRIMARY KEY REFERENCES authored_activation(sequence)
+);

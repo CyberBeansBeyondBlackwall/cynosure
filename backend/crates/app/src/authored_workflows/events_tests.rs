@@ -487,3 +487,98 @@ async fn authored_scheduler_routes_only_an_installed_named_occurrence() {
     assert_eq!(host.authored_run_version(&run).await.unwrap(), Some(v));
     assert_eq!(notices(&host, "scheduler-chat-effect"), 1);
 }
+
+#[tokio::test]
+async fn scenario_history_survives_reload_and_only_a_checked_new_revision_can_revert() {
+    let (_dir, storage) = setup(Arc::new(TestClock::default()));
+    let host = open(&storage, true);
+    let first = save(&host, mail_flow("private-fixture-prompt-one"));
+    let link = host.propose_workflow(first.clone(), None).await.unwrap();
+    assert!(host.scenario_changes(ACTOR).unwrap().is_empty());
+    yes(&host, ACTOR, link).await.unwrap();
+    let same = host.propose_workflow(first.clone(), None).await.unwrap();
+    yes(&host, ACTOR, same).await.unwrap();
+    let events = host.scenario_changes(ACTOR).unwrap();
+    assert_eq!(events.len(), 1);
+    assert!(host.scenario_changes("other").is_err());
+    let first_rev = events[0].revision.parse().unwrap();
+    assert!(host.scenario_viewed("other", first_rev).is_err());
+    host.scenario_viewed(ACTOR, first_rev).unwrap();
+    let next = save(&host, mail_flow("private-fixture-prompt-two"));
+    let link = host.propose_workflow(next.clone(), None).await.unwrap();
+    yes(&host, ACTOR, link).await.unwrap();
+    drop(host);
+
+    // Missing host registration makes the historical target inadmissible.
+    let missing = open(&storage, false);
+    let changes = missing.scenario_changes(ACTOR).unwrap();
+    assert_eq!(changes.len(), 2);
+    assert!(changes[0].viewed && !changes[0].latest);
+    assert!(!changes[1].viewed && changes[1].latest);
+    let latest = changes[1].revision.clone();
+    let revert = |revision| WorkflowRuleUpdate::Revert {
+        name: NAME.into(),
+        revision,
+    };
+    assert!(
+        missing
+            .update_workflow_rule(ACTOR, revert(latest.clone()))
+            .await
+            .is_err()
+    );
+    assert_eq!(missing.scenario_changes(ACTOR).unwrap().len(), 2);
+    drop(missing);
+
+    let host = open(&storage, true);
+    assert!(host.scenario_detail(ACTOR, first_rev).is_err());
+    assert!(
+        host.update_workflow_rule(ACTOR, revert(changes[0].revision.clone()))
+            .await
+            .is_err()
+    );
+    let shown = host
+        .scenario_detail(ACTOR, latest.parse().unwrap())
+        .unwrap();
+    assert!(
+        shown
+            .current
+            .graph
+            .as_ref()
+            .unwrap()
+            .steps
+            .iter()
+            .any(|s| s.changed)
+    );
+    assert!(
+        !serde_json::to_string(&shown)
+            .unwrap()
+            .contains("private-fixture-prompt")
+    );
+    host.update_workflow_rule(ACTOR, revert(latest))
+        .await
+        .unwrap();
+    let changes = host.scenario_changes(ACTOR).unwrap();
+    assert_eq!(changes.len(), 3);
+    assert!(!changes[1].latest && changes[2].latest && changes[2].enabled);
+    let rules = host.workflow_rules(ACTOR).unwrap();
+    assert_eq!(rules[0].version, first);
+    let revision = rules[0].revision.clone();
+    host.update_workflow_rule(
+        ACTOR,
+        WorkflowRuleUpdate::Disable {
+            name: NAME.into(),
+            revision,
+        },
+    )
+    .await
+    .unwrap();
+    let changes = host.scenario_changes(ACTOR).unwrap();
+    assert_eq!(changes.len(), 4);
+    assert!(changes[3].latest && !changes[3].enabled);
+    host.update_workflow_rule(ACTOR, revert(changes[3].revision.clone()))
+        .await
+        .unwrap();
+    let changes = host.scenario_changes(ACTOR).unwrap();
+    assert_eq!(changes.len(), 5);
+    assert!(changes[4].latest && changes[4].enabled);
+}

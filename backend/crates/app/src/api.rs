@@ -258,7 +258,16 @@ pub fn typescript() -> String {
         TodoUpdate,
         TodoLetter
     );
+    use crate::authored_workflows::scenarios::*;
     use crate::authored_workflows::*;
+    emit!(
+        ScenarioChange,
+        ScenarioDetail,
+        ScenarioState,
+        ScenarioGraph,
+        ScenarioStep,
+        ScenarioRoute
+    );
     emit!(WorkflowVersion, WorkflowRule, WorkflowRuleUpdate);
     use crate::automation::*;
     emit!(

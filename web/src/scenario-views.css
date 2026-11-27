@@ -1,0 +1,78 @@
+.scenario-link {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.scenario-list-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.75rem;
+  padding-block: 0.5rem;
+  border-bottom: 1px solid var(--line);
+}
+.scenario-version,
+.scenario-actions {
+  margin-block: 0.75rem;
+}
+.scenario-version > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.scenario-graph {
+  display: grid;
+  gap: 0.45rem;
+  overflow-wrap: anywhere;
+}
+.scenario-step {
+  display: grid;
+  gap: 0.2rem;
+  padding: 0.5rem 0.7rem;
+  border-inline-start: 3px solid currentColor;
+  background: color-mix(in srgb, currentColor 6%, transparent);
+}
+.scenario-step[data-step="Ассистент"],
+.scenario-updated,
+.scenario-chip {
+  color: var(--section-assistant);
+}
+.scenario-approval {
+  font-weight: 650;
+}
+.scenario-lane {
+  display: grid;
+  gap: 0.45rem;
+  padding-inline-start: 0.45rem;
+  border-inline-start: 1px solid currentColor;
+}
+/* Keep the indent bounded on a phone even on deeply nested routes. */
+.scenario-lane .scenario-lane .scenario-lane {
+  padding-inline-start: 0;
+  border: none;
+}
+.scenario-reference {
+  margin: 0;
+}
+.scenario-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.scenario-step[data-step="Ваше решение"] {
+  border-inline-start-color: var(--section-decision);
+}
+.scenario-step[data-step="Пауза"] {
+  border-inline-start-color: var(--section-day);
+}
+.scenario-step[data-step="Действие"] {
+  border-inline-start-color: var(--section-task);
+}
+.scenario-chip button {
+  color: var(--section-assistant);
+}
