@@ -101,8 +101,8 @@ impl MemoryThink {
 
     /// Opt-in recovery for uncommitted, read-only research. Retries reuse the
     /// same invocation and completed tool history; they do not rerun reads.
-    /// At most three extra turns: one transient retry, one schema correction,
-    /// and one host-evidence correction. Corrections are output-only.
+    /// At most four extra turns: one transient retry, one mail tool correction,
+    /// one schema correction and one host-evidence correction. Final-answer corrections are output-only.
     pub async fn run_observed_recovering(
         &self,
         request: ThinkRequest,
@@ -133,6 +133,8 @@ impl MemoryThink {
             observe: observations.is_some(),
             ..Default::default()
         };
+        context.inspect_tool_reply = check.is_some() && context.mail;
+        context.tool_correction = context.inspect_tool_reply;
         let mut attempt = None;
         let mut step = 0;
         let mut transport_retry = check.is_some();
@@ -150,6 +152,7 @@ impl MemoryThink {
             };
             let response_count = context.responses.len();
             context.usage = None;
+            context.tool_issue = None;
             context.stage = ResearchStage::ModelTurn;
             let started = context.observe.then(Instant::now);
             let reply = self
@@ -211,7 +214,22 @@ impl MemoryThink {
                             | ThinkError::Incomplete
                             | ThinkError::HttpStatus(408 | 429 | 500 | 502 | 503 | 504)
                     );
-                    let retried = if transient && transport_retry {
+                    let tool_issue = context.tool_issue.take();
+                    let retried = if matches!(error, ThinkError::InvalidToolCall)
+                        && mode == ToolMode::Allow
+                        && context.tool_correction
+                        && tool_issue.is_some_and(model::ToolReplyIssue::correctable)
+                    {
+                        context.tool_correction = false;
+                        if context.rejected_items.is_empty() {
+                            request.spec.task.push_str(concat!(
+                                "\nThe previous tool batch was rejected before any of its calls ran. ",
+                                "Send a fresh batch of at most eight advertised read tools with schema-valid, bounded arguments, ",
+                                "or return a result grounded in the evidence already available."
+                            ));
+                        }
+                        true
+                    } else if transient && transport_retry {
                         transport_retry = false;
                         true
                     } else if matches!(error, ThinkError::SchemaMismatch) && schema_correction {
@@ -223,7 +241,11 @@ impl MemoryThink {
                         false
                     };
                     if let Some(o) = &mut observations {
-                        o.issue(&error, error.code(), retried);
+                        o.issue(
+                            &error,
+                            tool_issue.map_or(error.code(), model::ToolReplyIssue::code),
+                            retried,
+                        );
                     }
                     if retried {
                         context.responses.truncate(response_count);

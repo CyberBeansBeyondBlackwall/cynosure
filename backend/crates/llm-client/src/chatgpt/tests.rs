@@ -584,3 +584,251 @@ async fn observed_responses_recovers_with_same_mail_evidence_and_meters_each_tur
     );
     worker.join().unwrap();
 }
+
+fn call(id: &str, name: &str, arguments: &str) -> Json {
+    json!({"type":"function_call", "call_id":id, "name":name, "arguments":arguments})
+}
+
+fn completed_calls(req: tiny_http::Request, items: &[Json]) {
+    let body = json!({
+        "type": "response.completed", "response": {
+            "status":"completed", "output":items,
+            "usage":{"input_tokens":17,"output_tokens":5,"output_tokens_details":{"reasoning_tokens":2}},
+        }
+    });
+    reply(req, 200, "text/event-stream", &format!("data: {body}\n\n"));
+}
+
+fn mail_options() -> crate::ObservedOptions {
+    crate::ObservedOptions {
+        find_open_mail_decisions: Some(Arc::new(|_| panic!("no mail-decision lookup expected"))),
+    }
+}
+
+fn mail_agent(client: ChatGptThink) -> (tempfile::TempDir, std::path::PathBuf, MemoryThink) {
+    let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tmp");
+    fs::create_dir_all(&scratch).unwrap();
+    let temp = tempfile::tempdir_in(scratch).unwrap();
+    let db = temp.path().join("synthetic.sqlite");
+    let store = MemoryStore::open(&db, ComponentCatalog::starter(), Default::default()).unwrap();
+    store.put_source("paper", "The cube is blue.").unwrap();
+    let agent = MemoryThink::open(
+        Arc::new(ConfiguredThink::ChatGpt(client)),
+        Arc::new(store).reader(),
+        3,
+    )
+    .unwrap();
+    (temp, db, agent)
+}
+
+fn outputs(body: &Json) -> Vec<(&str, Json)> {
+    body["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["type"] == "function_call_output")
+        .map(|item| {
+            (
+                item["call_id"].as_str().unwrap(),
+                serde_json::from_str(item["output"].as_str().unwrap()).unwrap(),
+            )
+        })
+        .collect()
+}
+
+fn audited_steps(db: &std::path::Path) -> Vec<u32> {
+    let db = rusqlite::Connection::open(db).unwrap();
+    db.prepare("SELECT step FROM llm_tool_audit ORDER BY step")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn mail_tool_correction_preserves_history_usage_and_validates_final_once() {
+    let (_credentials, store) = seeded_store();
+    let (client, server) = harness(store);
+    let (_temp, db, agent) = mail_agent(client);
+    let worker = std::thread::spawn(move || {
+        let (req, _) = incoming(&server, "/responses", Some("fixture-access"));
+        completed_calls(req, &[call("first", "read_source", r#"{"id":"paper"}"#)]);
+        let (req, body) = incoming(&server, "/responses", Some("fixture-access"));
+        let prior = outputs(&body);
+        assert_eq!(
+            prior,
+            [("first", json!({"ok":true,"result":"The cube is blue."}))]
+        );
+        let rejected = [
+            call("sibling", "read_source", r#"{"id":"paper"}"#),
+            call(
+                "bad",
+                "read_source",
+                r#"{"id":42,"bad":"synthetic-private-marker"}"#,
+            ),
+        ];
+        completed_calls(req, &rejected);
+        let (req, body) = incoming(&server, "/responses", Some("fixture-access"));
+        assert_eq!(body["input"].as_array().unwrap()[3..5], rejected); // original call envelopes and IDs
+        let corrected = outputs(&body);
+        assert_eq!(corrected[0], prior[0]);
+        assert_eq!(corrected.len(), 3);
+        for ((id, output), expected_id) in corrected[1..].iter().zip(["sibling", "bad"]) {
+            assert_eq!(*id, expected_id);
+            assert_eq!(output["ok"], false);
+            assert_eq!(output["error"]["code"], "tool_argument_schema");
+            assert!(output.get("result").is_none());
+            assert!(!output.to_string().contains("synthetic-private-marker"));
+        }
+        completed_calls(
+            req,
+            &[call("corrected", "read_source", r#"{"id":"paper"}"#)],
+        );
+        let (req, body) = incoming(&server, "/responses", Some("fixture-access"));
+        let final_outputs = outputs(&body);
+        assert_eq!(final_outputs[..3], corrected);
+        assert_eq!(final_outputs[3], ("corrected", prior[0].1.clone()));
+        assert_eq!(body["tools"], json!([])); // no extra tool round purchased
+        reply(req, 200, "text/event-stream", ANSWER);
+    });
+    let mut accepted = 0;
+    let observed = agent
+        .run_observed_recovering(request(), mail_options(), |value, evidence| {
+            assert_eq!(*value, Value::Bool(true));
+            assert_eq!(evidence.iter().map(|e| e.step).collect::<Vec<_>>(), [1, 3]);
+            accepted += 1;
+            Ok(())
+        })
+        .await;
+    worker.join().unwrap();
+    assert_eq!(observed.result, Ok(Value::Bool(true)));
+    assert_eq!(accepted, 1);
+    assert_eq!(observed.tool_calls, 2);
+    assert_eq!(audited_steps(&db), [1, 3]);
+    assert_eq!(observed.turns.len(), 4);
+    assert_eq!(observed.turns[1].usage.unwrap().input_tokens, 17);
+    assert_eq!(observed.turns[1].usage.unwrap().reasoning_tokens, Some(2));
+    assert_eq!(
+        observed.issues,
+        [crate::ObservedIssue {
+            step: 2,
+            stage: crate::ResearchStage::ModelDecode,
+            code: "tool_argument_schema",
+            http_status: None,
+            retried: true,
+        }]
+    );
+}
+
+#[tokio::test]
+async fn mail_tool_correction_stops_after_one_and_default_paths_do_not_retry() {
+    for (observed_mail, recovery) in [(true, true), (true, false), (false, true)] {
+        let (_credentials, store) = seeded_store();
+        let (client, server) = harness(store);
+        let (_temp, db, agent) = mail_agent(client);
+        let worker = std::thread::spawn(move || {
+            let (req, _) = incoming(&server, "/responses", Some("fixture-access"));
+            completed_calls(req, &[call("bad", "read_source", r#"{"id":42}"#)]);
+            if observed_mail && recovery {
+                let (req, body) = incoming(&server, "/responses", Some("fixture-access"));
+                assert_eq!(outputs(&body)[0].0, "bad");
+                completed_calls(
+                    req,
+                    &[call(
+                        "bad_again",
+                        "search_text",
+                        r#"{"text":"cube","limit":51}"#,
+                    )],
+                );
+            }
+        });
+        let options = if observed_mail {
+            mail_options()
+        } else {
+            Default::default()
+        };
+        let observed = if recovery {
+            agent
+                .run_observed_recovering(request(), options, |_, _| panic!("no final answer"))
+                .await
+        } else {
+            agent.run_observed(request(), options).await
+        };
+        worker.join().unwrap();
+        assert_eq!(observed.result, Err(ThinkError::InvalidToolCall));
+        assert_eq!(observed.tool_calls, 0);
+        assert!(observed.evidence.is_empty());
+        assert!(audited_steps(&db).is_empty());
+        assert_eq!(
+            observed
+                .issues
+                .iter()
+                .map(|i| (i.code, i.retried))
+                .collect::<Vec<_>>(),
+            if observed_mail && recovery {
+                vec![
+                    ("tool_argument_schema", true),
+                    ("tool_argument_limits", false),
+                ]
+            } else {
+                vec![("invalid_tool_call", false)]
+            }
+        );
+    }
+}
+
+#[test]
+fn tool_reply_inspection_classifies_limits_but_never_repairs_unsafe_siblings() {
+    let read = |id: &str| call(id, "read_source", r#"{"id":"paper"}"#);
+    let bad = call("bad", "read_source", r#"{"id":42}"#);
+    let mut missing_arguments = read("missing");
+    missing_arguments
+        .as_object_mut()
+        .unwrap()
+        .remove("arguments");
+    let oversized = (0..=crate::model::MAX_CALLS)
+        .map(|i| read(&format!("new_{i}")))
+        .collect();
+    for (items, code, output_count) in [
+        (oversized, "tool_batch_size", 9),
+        (vec![bad.clone(), missing_arguments], "tool_call_framing", 0),
+        (vec![bad.clone(), read("bad")], "tool_call_correlation", 0),
+        (vec![bad.clone(), read("prior")], "tool_call_correlation", 0),
+        (vec![bad.clone(), read(" ")], "tool_call_correlation", 0),
+        (
+            vec![bad, call("other", "change_memory", "{}")],
+            "tool_not_advertised",
+            0,
+        ),
+        (
+            vec![call(
+                "big",
+                "read_source",
+                &" ".repeat(crate::tools::MAX_ARGUMENT_BYTES + 1),
+            )],
+            "tool_argument_size",
+            0,
+        ),
+    ] {
+        let mut context = ModelContext {
+            mail: true,
+            tool_correction: true,
+            responses: vec![vec![read("prior")]],
+            ..Default::default()
+        };
+        assert_eq!(
+            responses::inspect_tool_reply(&items, ToolMode::Allow, &mut context),
+            Err(ThinkError::InvalidToolCall)
+        );
+        assert_eq!(context.tool_issue.unwrap().code(), code);
+        assert_eq!(
+            context
+                .rejected_items
+                .iter()
+                .filter(|i| i["type"] == "function_call_output")
+                .count(),
+            output_count
+        );
+    }
+}

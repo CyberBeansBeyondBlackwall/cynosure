@@ -9,6 +9,7 @@ use serde_json::Value as Json;
 use crate::{MemoryTool, ResearchStage, ThinkError};
 
 pub(crate) const MAX_CALLS: usize = 8;
+pub(crate) const MAX_CALL_ID_BYTES: usize = 128;
 
 /// Provider correlation ID, echoed in the tool message but never audited.
 #[derive(Clone, PartialEq, Eq)]
@@ -72,6 +73,13 @@ pub struct ModelContext {
     pub(crate) stage: ResearchStage,
     pub(crate) usage: Option<ThinkUsage>,
     pub(crate) responses: Vec<Vec<Json>>,
+    pub(crate) inspect_tool_reply: bool,
+    pub(crate) tool_correction: bool,
+    pub(crate) tool_issue: Option<ToolReplyIssue>,
+    // Rejected Responses items + their error outputs. No read history or
+    // evidence is produced for them. Once a tool round completes, this prefix
+    // is folded into its provider replay items so ordering survives later turns.
+    pub(crate) rejected_items: Vec<Json>,
 }
 
 pub(crate) fn validate_calls(calls: &[ToolCall]) -> Result<(), ThinkError> {
@@ -80,10 +88,42 @@ pub(crate) fn validate_calls(calls: &[ToolCall]) -> Result<(), ThinkError> {
     }
     let mut ids = HashSet::new();
     for call in calls {
-        if call.id.is_empty() || call.id.len() > 128 || !ids.insert(&call.id) {
+        if call.id.is_empty() || call.id.len() > MAX_CALL_ID_BYTES || !ids.insert(&call.id) {
             return Err(ThinkError::InvalidToolCall);
         }
         call.tool.validate()?;
     }
     Ok(())
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ToolReplyIssue {
+    Framing,
+    Correlation,
+    Unadvertised,
+    ArgumentSchema,
+    ArgumentSize,
+    ArgumentLimits,
+    BatchSize,
+}
+
+impl ToolReplyIssue {
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Self::Framing => "tool_call_framing",
+            Self::Correlation => "tool_call_correlation",
+            Self::Unadvertised => "tool_not_advertised",
+            Self::ArgumentSchema => "tool_argument_schema",
+            Self::ArgumentSize => "tool_argument_size",
+            Self::ArgumentLimits => "tool_argument_limits",
+            Self::BatchSize => "tool_batch_size",
+        }
+    }
+
+    pub(crate) fn correctable(self) -> bool {
+        matches!(
+            self,
+            Self::ArgumentSchema | Self::ArgumentSize | Self::ArgumentLimits | Self::BatchSize
+        )
+    }
 }

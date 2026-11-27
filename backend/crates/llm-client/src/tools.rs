@@ -13,7 +13,7 @@ use crate::ThinkError;
 const MAX_LIMIT: u32 = 50;
 const MAX_FILTERS: usize = 16;
 const PAGE: u32 = 64;
-const MAX_ARGUMENT_BYTES: usize = 16 * 1024;
+pub(crate) const MAX_ARGUMENT_BYTES: usize = 16 * 1024;
 pub(crate) const MAX_RESULT_BYTES: usize = 64 * 1024;
 
 // Provider schemas require explicit nulls, unlike the contract's compact form.

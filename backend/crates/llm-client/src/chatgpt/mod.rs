@@ -131,9 +131,14 @@ impl ChatGptThink {
         let (items, usage) = responses::completed_with_usage(&body)?;
         context.usage = usage;
         context.stage = crate::ResearchStage::ModelDecode;
+        if context.inspect_tool_reply {
+            responses::inspect_tool_reply(&items, mode, context)?;
+        }
         let step = responses::decode(&request.spec.response, &items, mode)?;
         if matches!(&step, Step::Calls(_)) {
-            context.responses.push(items);
+            let mut replay = std::mem::take(&mut context.rejected_items);
+            replay.extend(items);
+            context.responses.push(replay);
         }
         Ok((step, usage))
     }

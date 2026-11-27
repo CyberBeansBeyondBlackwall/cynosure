@@ -612,6 +612,14 @@ async fn recovery_keeps_letter_history_and_applies_once_before_the_next_letter()
         assert_eq!(final_turns[0].1, final_turns[1].1);
         assert!(final_turns[2].1.contains(hint));
         assert!(!final_turns[3].1.contains(hint));
+        // Reopening and redelivering the recovered letter must not research
+        // it again or duplicate the decision or repeat attachment.
+        drop(host);
+        let host = UserHost::open_ingestion(&storage, model.clone(), 2)?;
+        let redelivery = deliver(&host, &storage, ORIGINAL).await?;
+        assert_ne!(redelivery, first);
+        script.assert_researched(&[first, next]);
+        assert_eq!(model.final_turns.lock().unwrap().len(), 4);
         assert_eq!(host.chat.pending_pages()?.len(), 1);
         let decisions = host.list_mail_decisions(2).await?;
         assert_eq!(decisions.len(), 1);

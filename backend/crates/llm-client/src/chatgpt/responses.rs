@@ -5,10 +5,16 @@ use cynosure_contract::{
     think::{ThinkRequest, ThinkUsage},
     types::Type,
 };
+use std::collections::HashSet;
+
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
 
-use crate::{Step, ThinkError, ToolCall, ToolMode, ToolTurn, model, schema, sse, tools};
+use crate::{
+    ModelContext, Step, ThinkError, ToolCall, ToolMode, ToolTurn,
+    model::{self, ToolReplyIssue},
+    schema, sse, tools,
+};
 
 pub(super) fn request(
     model: &str,
@@ -39,6 +45,7 @@ pub(super) fn request(
             "type": "function_call_output", "call_id": result.call.id, "output": result.output.to_string(),
         })));
     }
+    input.extend(context.rejected_items.iter().cloned());
     let tools: Vec<_> = if mode == ToolMode::Allow {
         tools::definitions(context.mail)
             .into_iter()
@@ -159,6 +166,124 @@ pub(super) fn completed_with_usage(
     Ok((items, reported))
 }
 
+// Check the entire turn's identities and capabilities before considering
+// correction. A bad argument in one call must not hide a trust failure in a
+// sibling. Use the same argument decoder and limits as normal execution.
+pub(super) fn inspect_tool_reply(
+    items: &[Json],
+    mode: ToolMode,
+    context: &mut ModelContext,
+) -> Result<(), ThinkError> {
+    use ToolReplyIssue::*;
+    let reject = |context: &mut ModelContext, issue| {
+        context.tool_issue = Some(issue);
+        Err(ThinkError::InvalidToolCall)
+    };
+    let calls: Vec<_> = items
+        .iter()
+        .filter(|item| item["type"] == "function_call")
+        .collect();
+    if calls.is_empty() {
+        return Ok(());
+    }
+    if mode == ToolMode::FinalOnly {
+        return Err(ThinkError::StepLimit);
+    }
+    for item in items {
+        match item["type"].as_str() {
+            Some("reasoning" | "function_call") => {}
+            Some("message") if item["role"] == "assistant" => {
+                // Preserve valid assistant commentary alongside calls. A
+                // refusal or malformed content must not reach the retry path.
+                append_message(item, &mut String::new())?;
+            }
+            _ => return reject(context, Framing),
+        }
+    }
+    let advertised = tools::definitions(context.mail);
+    let mut ids: HashSet<_> = context
+        .responses
+        .iter()
+        .flatten()
+        .chain(&context.rejected_items)
+        .filter(|item| item["type"] == "function_call")
+        .filter_map(|item| item["call_id"].as_str())
+        .collect();
+    for call in &calls {
+        let Some(id) = call["call_id"].as_str() else {
+            return reject(context, Correlation);
+        };
+        if id.is_empty()
+            || id.len() > model::MAX_CALL_ID_BYTES
+            || !id.bytes().all(|b| b.is_ascii_graphic())
+            || !ids.insert(id)
+        {
+            return reject(context, Correlation);
+        }
+        let Some(name) = call["name"].as_str() else {
+            return reject(context, Framing);
+        };
+        if !advertised
+            .iter()
+            .any(|tool| tool["function"]["name"] == name)
+        {
+            return reject(context, Unadvertised);
+        }
+        if !call["arguments"].is_string() {
+            return reject(context, Framing);
+        }
+    }
+
+    let batch_issue = if calls.len() > model::MAX_CALLS {
+        Some(BatchSize)
+    } else {
+        None
+    };
+    let mut argument_issue = None;
+    // Cap the exceptional transcript independently of the execution cap. For
+    // a very large batch, oversized arguments or broken JSON, ask for a fresh
+    // batch without replaying the rejected response as provider input.
+    let mut can_replay = calls.len() <= 2 * model::MAX_CALLS;
+    for call in &calls {
+        let args = call["arguments"].as_str().expect("checked call framing");
+        let name = call["name"].as_str().expect("checked call framing");
+        let issue = if args.len() > tools::MAX_ARGUMENT_BYTES {
+            can_replay = false;
+            Some(ArgumentSize)
+        } else {
+            match tools::decode(name, args) {
+                Err(_) => {
+                    can_replay &=
+                        serde_json::from_str::<Json>(args).is_ok_and(|args| args.is_object());
+                    Some(ArgumentSchema)
+                }
+                Ok(tool) if tool.validate().is_err() => Some(ArgumentLimits),
+                Ok(_) => None,
+            }
+        };
+        argument_issue = argument_issue.or(issue);
+    }
+    let Some(issue) = batch_issue.or(argument_issue) else {
+        return Ok(());
+    };
+    if context.tool_correction
+        && can_replay
+        && tools::bounded(&items, 2 * model::MAX_CALLS * tools::MAX_ARGUMENT_BYTES).is_ok()
+    {
+        context.rejected_items.extend_from_slice(items);
+        let error = json!({"ok":false,"error":{
+            "code": issue.code(),
+            "message": "No calls in this batch ran. Send a new batch of at most eight advertised tools with schema-valid arguments within limits."
+        }}).to_string();
+        context.rejected_items.extend(calls.into_iter().map(|call| {
+            json!({
+                "type": "function_call_output", "call_id": call["call_id"], "output": error,
+            })
+        }));
+    }
+    reject(context, issue)
+}
+
 pub(super) fn decode(ty: &Type, items: &[Json], mode: ToolMode) -> Result<Step, ThinkError> {
     let mut calls = Vec::new();
     let mut text = String::new();
@@ -178,18 +303,7 @@ pub(super) fn decode(ty: &Type, items: &[Json], mode: ToolMode) -> Result<Step, 
             }
             Some("message") if item["role"] == "assistant" => {
                 messages += 1;
-                for part in item["content"]
-                    .as_array()
-                    .ok_or(ThinkError::InvalidResponse)?
-                {
-                    match part["type"].as_str() {
-                        Some("refusal") => return Err(ThinkError::Refused),
-                        Some("output_text") => {
-                            text.push_str(part["text"].as_str().ok_or(ThinkError::InvalidResponse)?)
-                        }
-                        _ => return Err(ThinkError::InvalidResponse),
-                    }
-                }
+                append_message(item, &mut text)?;
             }
             _ => return Err(ThinkError::InvalidResponse),
         }
@@ -205,4 +319,20 @@ pub(super) fn decode(ty: &Type, items: &[Json], mode: ToolMode) -> Result<Step, 
         return Err(ThinkError::InvalidResponse);
     }
     Ok(Step::Final(schema::decode(ty, &text)?))
+}
+
+fn append_message(item: &Json, text: &mut String) -> Result<(), ThinkError> {
+    for part in item["content"]
+        .as_array()
+        .ok_or(ThinkError::InvalidResponse)?
+    {
+        match part["type"].as_str() {
+            Some("refusal") => return Err(ThinkError::Refused),
+            Some("output_text") => {
+                text.push_str(part["text"].as_str().ok_or(ThinkError::InvalidResponse)?)
+            }
+            _ => return Err(ThinkError::InvalidResponse),
+        }
+    }
+    Ok(())
 }
