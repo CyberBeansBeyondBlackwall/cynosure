@@ -1,0 +1,98 @@
+.todo-widget {
+  scroll-margin-top: 8px;
+}
+.todo-group {
+  display: grid;
+  gap: 2px;
+  margin-block: 8px;
+}
+.todo-label {
+  font: 500 0.76rem var(--display);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin: 0;
+}
+.todo-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 5px 0;
+}
+.todo-body {
+  flex: 1;
+  min-width: 0;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+.todo-why {
+  display: block;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+button.todo-box {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  min-height: 0;
+  margin-top: 2px;
+  padding: 0;
+  line-height: 1;
+  border: 1px solid var(--muted);
+  border-radius: 2px;
+  background: transparent;
+  color: inherit;
+}
+.todo-row[data-state="done"] .todo-box {
+  background: var(--approved);
+  border-color: var(--approved);
+  color: var(--paper);
+}
+.todo-row[data-state="dropped"] .todo-box {
+  background: var(--reject);
+  border-color: transparent;
+  color: var(--paper);
+}
+.todo-row:not([data-state="open"]) .todo-text {
+  color: var(--muted);
+}
+.todo-row[data-state="dropped"] .todo-text {
+  text-decoration: line-through;
+}
+button.todo-drop {
+  flex: none;
+  background: transparent;
+  color: var(--muted);
+  border: 0;
+  padding: 0 4px;
+  font-size: 1.15rem;
+  line-height: 1;
+}
+button.todo-link {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 0.17em;
+  text-decoration-thickness: 1px;
+  text-align: left;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+button.todo-person {
+  text-decoration-style: dashed;
+}
+.todo-lists-summary {
+  color: var(--muted);
+  font-size: 0.8rem;
+  margin-block: 6px 0;
+}
+.chat-todo-chip {
+  align-self: flex-start;
+}
+.todo-letter {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.todo-external {
+  display: block;
+  color: var(--external-link);
+}

@@ -2,6 +2,7 @@ mod chat;
 pub(crate) mod entity_profile;
 pub(crate) mod inbox;
 mod memory;
+mod todo;
 mod workflows;
 
 use std::{path::PathBuf, sync::Arc};
@@ -91,6 +92,8 @@ pub fn router(user: MockUser, assets: PathBuf) -> Router {
             get(workflows::rules).post(workflows::update),
         )
         .merge(entity_profile::routes())
+        .route("/todo", get(todo::view).post(todo::update))
+        .route("/todo/letter", get(todo::letter))
         .route("/inbox", get(inbox::get_inbox))
         .route("/events", get(inbox::events))
         .route("/decisions", post(inbox::decide))

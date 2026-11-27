@@ -63,3 +63,21 @@ receipt or startup fails. The earlier digest and rule change are marked read in
 the preview history so the target morning is the entry point. There is no
 calendar move, deadline change, or external delivery. Without the opt-in field
 there is no completed effect; no placeholder is inserted.
+
+## Optional: task and list views
+
+`todos` is an optional array of explicit local scenario selections. Each entry
+has a `source` already imported in memory, local `date` (`YYYY-MM-DD`), and a
+one-line `why`. Use `kind: "reply"` only for inbox rows requiring a personal
+reply; sender, subject and letter are read from the import. The archive has no
+provider reply URLs, so the letter sheet omits the external action. Use
+`kind: "hands_only"` with `title` for manager-only work; a linked memory entity
+can be given as `entity` (or `person` for a mail sender). Imported assignments
+are not automatically personal work.
+
+Set `monday: true` on hands-only selections intended for the Monday list, and
+`todo_monday: true` at scenario level to replay the weekly schedule. Without a
+schedule occurrence these stay in the list. `todo_cap` overrides the default
+five new/open non-mail places; skipped candidates are counted in the report.
+The existing scoped reminder scenario supplies «Жду от других» when opted in.
+Opening a view or changing a task's state has no external effect.

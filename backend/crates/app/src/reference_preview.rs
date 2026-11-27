@@ -47,6 +47,11 @@ struct Scenario {
     time_zone: String,
     morning: String,
     reviews: [Review; 2],
+    #[serde(default)]
+    todos: Vec<crate::todo::Candidate>,
+    todo_cap: Option<u32>,
+    #[serde(default)]
+    todo_monday: bool,
     opt_in_local_reminder: Option<reminder::OptIn>,
 }
 
@@ -219,6 +224,7 @@ pub async fn run() -> Result<()> {
     let storage = UserStorage::new(&db, clock.clone())?;
     demo_import::import_with_storage(Path::new(archive), storage).await?;
     let storage = UserStorage::new(&db, clock.clone())?;
+    let storage = storage.with_todo_cap(scenario.todo_cap.unwrap_or(crate::todo::DEFAULT_CAP));
     let memory = storage.open_memory()?;
     let [one, two] = scenario.reviews;
     let drafts = [
@@ -226,6 +232,26 @@ pub async fn run() -> Result<()> {
         draft(&memory.reader(), two, morning - 1)?,
     ];
     let host = assignment_followup::open_with_digest(storage, zone.name(), scope, judge, true)?;
+    if scenario.todo_monday {
+        use chrono::Datelike;
+        let monday =
+            local - chrono::Duration::days(i64::from(local.weekday().num_days_from_monday()));
+        clock.set(local_time(zone, monday)? - 60_000);
+        let schedule =
+            crate::todo::create_monday_schedule(&host, local.minute(), local.hour()).await?;
+        wait(
+            &host,
+            async || Ok(completed(&host, &schedule).await?.then_some(())),
+            "todo Monday schedule creation timed out",
+        )
+        .await?;
+    }
+    clock.set(morning - 1);
+    host.admit_todos(scenario.todos, zone)?;
+    if scenario.todo_monday {
+        host.tick_scheduler().await?;
+    }
+    clock.set(baseline.map_or(morning, |(_, at)| at) - 60_000);
     let cadence = format!("{} {} * * *", local.minute(), local.hour());
     let schedule = assignment_followup::create_digest_schedule(&host, cadence).await?;
     wait(

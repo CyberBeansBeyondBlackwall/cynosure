@@ -16,6 +16,7 @@ pub mod meeting_protocol;
 pub mod morning_digest;
 pub mod scheduler;
 pub mod telegram;
+pub mod todo;
 pub mod triage;
 mod web;
 pub mod web_ask;

@@ -236,6 +236,15 @@ pub fn typescript() -> String {
         ChatDecisionRevision,
         ChatAnswer
     );
+    use crate::todo::*;
+    emit!(
+        TodoStatus,
+        TodoContent,
+        TodoRow,
+        TodoView,
+        TodoUpdate,
+        TodoLetter
+    );
     use crate::authored_workflows::*;
     emit!(WorkflowVersion, WorkflowRule, WorkflowRuleUpdate);
     use crate::automation::*;

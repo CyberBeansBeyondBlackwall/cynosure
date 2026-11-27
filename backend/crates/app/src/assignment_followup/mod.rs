@@ -81,7 +81,9 @@ pub fn open_with_digest(
             Some(crate::morning_digest::flow()),
         );
     }
-    let storage = storage.with_scheduler(scheduler::Config::new(zone, bindings)?);
+    bindings.insert(crate::todo::MONDAY.into(), None);
+    let mut storage = storage.with_scheduler(scheduler::Config::new(zone, bindings)?);
+    storage.todo_waiting = scope.only_task_source.is_some().then(|| scope.clone());
     let memory = storage.open_memory()?;
     UserHost::open(
         &storage,
@@ -111,7 +113,7 @@ pub async fn create_digest_schedule(
     create_event_schedule(host, crate::morning_digest::EVENT, expression).await
 }
 
-async fn create_event_schedule(
+pub(crate) async fn create_event_schedule(
     host: &UserHost,
     event: &str,
     expression: String,
@@ -373,3 +375,29 @@ impl Think for Followup {
 
 #[cfg(test)]
 mod tests;
+
+pub(crate) fn waiting_rows(
+    host: &UserHost,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<Vec<crate::todo::TodoRow>> {
+    use crate::todo::{TodoContent, TodoRow, TodoStatus};
+    let Some(scope) = &host.todo_waiting else {
+        return Ok(vec![]);
+    };
+    let at = now.with_timezone(&chrono_tz::Europe::Moscow).to_rfc3339();
+    let rows = snapshot::scan(&host.memory.reader(), scope, &at)?;
+    Ok(rows
+        .into_iter()
+        .map(|row| TodoRow {
+            id: format!("assignment:{}", row.entity.0),
+            source: row.task_source,
+            why: format!("Поручено: {}", row.owner_name),
+            content: TodoContent::Action {
+                title: row.title,
+                entity: Some(row.entity.0),
+            },
+            status: TodoStatus::Open,
+            carried: None,
+        })
+        .collect())
+}

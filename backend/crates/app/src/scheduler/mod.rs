@@ -53,6 +53,8 @@ impl Config {
 
 pub(crate) struct Installed {
     plugin: Scheduler,
+    time_zone: Tz,
+    events: std::collections::BTreeSet<String>,
     routes: BTreeMap<String, Flow>,
 }
 
@@ -69,7 +71,16 @@ impl Installed {
             .iter()
             .filter_map(|(name, flow)| Some((name.clone(), flow.as_ref()?.clone())))
             .collect();
-        Ok(Self { plugin, routes })
+        Ok(Self {
+            plugin,
+            routes,
+            time_zone: config.time_zone,
+            events: config.events.keys().cloned().collect(),
+        })
+    }
+
+    pub(crate) fn event_time_zone(&self, event: &str) -> Option<Tz> {
+        self.events.contains(event).then_some(self.time_zone)
     }
 
     pub(crate) fn validate(&self, executor: &Executor) -> Result<()> {

@@ -102,12 +102,30 @@ impl ChatStore {
             {
                 return Ok(None);
             }
+            let command = send
+                .reply_to
+                .is_none()
+                .then(|| crate::todo::command(&send.text))
+                .flatten();
             let body = ChatBody::User {
                 text: send.text,
-                read_by_assistant: false,
+                read_by_assistant: command.is_some(),
                 reaction: None,
             };
-            Ok(Some(insert(db, at, body, send.reply_to, None)?))
+            let user = insert(db, at, body, send.reply_to, None)?;
+            if let Some(title) = command {
+                insert(
+                    db,
+                    at,
+                    ChatBody::Service { text: plain(title) },
+                    Some(ChatLink {
+                        message: user.id,
+                        page: None,
+                    }),
+                    None,
+                )?;
+            }
+            Ok(Some(user))
         })
     }
 

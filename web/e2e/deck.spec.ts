@@ -284,6 +284,7 @@ test("dark morning digest is one surface and the day grid places typed calendar 
   await expect(widget).toHaveCount(1);
   await expect(widget.locator("h2")).toHaveText([
     "Решения",
+    "Задачи",
     "Сделано без вас",
     "День",
   ]);

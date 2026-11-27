@@ -10,6 +10,9 @@ import type {
   DecisionPage,
   DoneWithoutYou,
   EntityProfile,
+  TodoRow,
+  TodoStatus,
+  TodoView,
   WorkflowRule,
   WorkflowRuleUpdate,
 } from "../generated/api";
@@ -34,6 +37,15 @@ import {
   unread,
 } from "./chat-data";
 import { type DayDetails, dayView } from "./chat-day";
+import {
+  activeLabel,
+  overflowNote,
+  type TodoSheet,
+  todoApi,
+  todoDetails,
+  todoLists,
+  todoWidget,
+} from "./chat-todo";
 import { alert, button } from "./ui";
 
 type Sheet =
@@ -43,6 +55,7 @@ type Sheet =
       page: DecisionPage;
       text: string;
     }
+  | TodoSheet
   | { kind: "entity"; label: string; data?: Result<EntityProfile> }
   | { kind: "action"; item: DoneWithoutYou; editable: boolean }
   | { kind: "calendar"; details: DayDetails }
@@ -50,6 +63,8 @@ type Sheet =
   | { kind: "offer"; target: ChatLink }
   | { kind: "edit-rule" };
 const views = [
+  ["/задачи", "почта и дела"],
+  ["/списки", "по понедельникам и жду от других"],
   ["/ждут", "решения для вас"],
   ["/должны", "кто мне что должен"],
   ["/сегодня", "день по времени"],
@@ -65,6 +80,73 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
   const deciding = new Set<string>();
   let openedFrom: HTMLElement | null = null;
   let sheet: Sheet | null = null;
+  const sheetParents: Sheet[] = [];
+  let todos: TodoView | undefined;
+  let todoError: string | null = null;
+  let todoBusy = false;
+  let todoRead = 0;
+  async function refreshTodos() {
+    const revision = ++todoRead;
+    const result = await todoApi.view();
+    if (!active || revision !== todoRead) return;
+    if (result.ok) todos = result.value;
+    todoError = result.ok ? null : result.message;
+    render();
+  }
+  async function updateTodo(row: TodoRow, status: TodoStatus) {
+    if (todoBusy) return;
+    todoBusy = true;
+    render();
+    const result = await todoApi.update(row.id, row.status, status);
+    await refreshTodos();
+    if (!active) return;
+    todoBusy = false;
+    if (!result.ok) todoError = result.message;
+    render();
+  }
+  function pushSheet(next: Sheet) {
+    if (sheet) sheetParents.push(sheet);
+    show(next);
+  }
+  function todoSender(row: TodoRow) {
+    if (row.content.kind !== "mail") return;
+    const { person, sender } = row.content;
+    if (person) void profile(person, sender, Boolean(sheet));
+    else pushSheet({ kind: "todo-sender", row });
+  }
+  function todoActions(message: string) {
+    return {
+      show: (row: TodoRow) => void showTodoDetail(row, message),
+      sender: todoSender,
+      update: (row: TodoRow, status: TodoStatus) =>
+        void updateTodo(row, status),
+      busy: todoBusy,
+    };
+  }
+  async function showTodoDetail(row: TodoRow, message: string) {
+    const open: TodoSheet = { kind: "todo-detail", row, message };
+    pushSheet(open);
+    if (row.content.kind !== "mail") return;
+    const letter = await todoApi.letter(row.id);
+    open.letter = letter;
+    if (active && sheet === open) render();
+  }
+  function taskWidget(id: string) {
+    return todoWidget(
+      todos,
+      todoActions(id),
+      () => pushSheet({ kind: "todo-lists", message: id }),
+      id,
+      todoError,
+      () => void refreshTodos(),
+    );
+  }
+  function jumpTodo() {
+    const widgets = thread?.querySelectorAll<HTMLElement>("[data-todo=tasks]");
+    const latest = widgets?.[widgets.length - 1];
+    if (latest) latest.scrollIntoView({ block: "start" });
+    else void submit("/задачи");
+  }
   let rule: AutomationRule | null = null;
   let ruleError: string | null = null;
   let ruleBusy = false;
@@ -180,6 +262,7 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
   }
   async function load() {
     backlogError = null;
+    void refreshTodos();
     render();
     // The API has no unread or pending locator. Walk all keyset pages before
     // choosing the initial anchor, including decisions far behind the tail.
@@ -270,6 +353,8 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
     error = null;
     sending = true;
     const respondingTo = reply;
+    if (!reply && (text === "/задачи" || text === "/списки"))
+      void refreshTodos();
     const through = log.cursor;
     render();
     const r = await chatApi.send({ text, reply_to: respondingTo });
@@ -379,13 +464,15 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
   function dismiss() {
     document.querySelector<HTMLDialogElement>(".chat-sheet")?.close();
     sheet = null;
+    sheetParents.length = 0;
     render();
     openedFrom?.focus({ preventScroll: true });
     openedFrom = null;
   }
-  async function profile(id: string, label: string) {
+  async function profile(id: string, label: string, nested = false) {
     const opening: Sheet = { kind: "entity", label };
-    show(opening);
+    if (nested) pushSheet(opening);
+    else show(opening);
     const data = await chatApi.profile(id);
     if (sheet === opening) {
       sheet = { ...opening, data };
@@ -424,6 +511,38 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
           ),
         ];
         break;
+      case "todo-lists":
+        title = "Списки";
+        content = todoLists(todos, todoActions(open.message));
+        break;
+      case "todo-sender":
+        title =
+          open.row.content.kind === "mail"
+            ? open.row.content.sender
+            : "Отправитель";
+        content = [
+          h(
+            "p",
+            open.row.content.kind === "mail" ? open.row.content.email : "",
+          ),
+        ];
+        break;
+      case "todo-detail": {
+        const item = open.row.content;
+        title = item.kind === "mail" ? item.subject : item.title;
+        content = todoDetails(open, {
+          profile: (id, label) => void profile(id, label, true),
+          sender: () => todoSender(open.row),
+          discuss: () => {
+            dismiss();
+            input = `О письме «${item.kind === "mail" ? item.subject : title}» (${open.row.source}): `;
+            discuss({ message: open.message, page: null });
+            const field = composer();
+            if (field) field.value = input;
+          },
+        });
+        break;
+      }
       case "entity":
         title = open.data?.ok ? open.data.value.name.text : open.label;
         content = open.data?.ok
@@ -589,7 +708,15 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
           h("div.chat-sheet-handle", { attrs: { "aria-hidden": "true" } }),
           h("div.chat-sheet-head", [
             h("h2#chat-sheet-title", title),
-            button("Закрыть", requestDismiss, ruleBusy),
+            sheetParents.length
+              ? button(
+                  `‹ ${sheetParents.at(-1)?.kind === "todo-lists" ? "Списки" : "Назад"}`,
+                  () => {
+                    sheet = sheetParents.pop() ?? null;
+                    render();
+                  },
+                )
+              : button("Закрыть", requestDismiss, ruleBusy),
           ]),
           ...content,
         ]),
@@ -616,6 +743,22 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
       | Contact;
     const isUser = body.kind === "user";
     const isService = body.kind === "service";
+    const parent = message.reply_to && log.get(message.reply_to.message)?.body;
+    const command =
+      body.kind === "service" &&
+      parent &&
+      parent.kind === "user" &&
+      parent.read_by_assistant
+        ? parent.text.trim()
+        : null;
+    const todoCommand =
+      command === "/задачи" &&
+      body.kind === "service" &&
+      plain(body.text) === "Задачи";
+    const listCommand =
+      command === "/списки" &&
+      body.kind === "service" &&
+      plain(body.text) === "Списки";
     const deck = () =>
       decisionDeck(pages(message.body), selected.get(id), {
         profile,
@@ -668,8 +811,10 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
       case "morning":
         content = h("div.chat-morning", [
           decisionSection(),
+          taskWidget(id),
           h("div.chat-section", [
             sectionTitle("Сделано без вас", "assistant"),
+            ...(todos?.overflow ? [overflowNote(todos.overflow)] : []),
             ...(body.done.length
               ? body.done.map((item, i) =>
                   doneRow(
@@ -712,8 +857,22 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
         content = contactView(body);
         break;
     }
-    const linked = message.reply_to;
-    const widget = body.kind === "morning" || body.kind === "decisions";
+    if (todoCommand)
+      content = h("div", [
+        taskWidget(id),
+        ...(todos?.overflow ? [overflowNote(todos.overflow)] : []),
+      ]);
+    if (listCommand)
+      content = h("section.chat-section", [
+        sectionTitle("Списки", "task"),
+        ...todoLists(todos, todoActions(id)),
+      ]);
+    const linked = todoCommand || listCommand ? null : message.reply_to;
+    const widget =
+      body.kind === "morning" ||
+      body.kind === "decisions" ||
+      todoCommand ||
+      listCommand;
     return h(
       "article.chat-message",
       {
@@ -723,7 +882,7 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
           "data-message": id,
           "data-unread": unread(message),
         },
-        class: { "chat-user": isUser, "chat-service": isService },
+        class: { "chat-user": isUser, "chat-service": isService && !widget },
         hook: {
           insert: () => {
             if (
@@ -846,6 +1005,15 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
                     "div.chat-pending",
                     { attrs: { "data-section": "decision" } },
                     [button(pendingLabel(count), jumpPending, !firstPending())],
+                  ),
+                ]
+              : []),
+            ...(ready && todos?.active
+              ? [
+                  h(
+                    "div.chat-pending.chat-todo-chip",
+                    { attrs: { "data-section": "task" } },
+                    [button(activeLabel(todos.active), jumpTodo)],
                   ),
                 ]
               : []),

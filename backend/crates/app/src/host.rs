@@ -73,6 +73,8 @@ pub struct UserStorage {
     profile: Option<ProfileBinding>,
     pub(crate) clock: Arc<dyn Clock>,
     scheduler: Option<scheduler::Config>,
+    todo_cap: u32,
+    pub(crate) todo_waiting: Option<crate::assignment_followup::Scope>,
     calendar_reschedule: bool,
     authored_workflows: Option<crate::authored_workflows::AuthoredWorkflows>,
 }
@@ -91,6 +93,8 @@ impl UserStorage {
             profile: None,
             clock,
             scheduler: None,
+            todo_cap: crate::todo::DEFAULT_CAP,
+            todo_waiting: None,
             calendar_reschedule: false,
             authored_workflows: None,
         })
@@ -129,6 +133,11 @@ impl UserStorage {
         config: crate::authored_workflows::AuthoredWorkflows,
     ) -> Self {
         self.authored_workflows = Some(config);
+        self
+    }
+
+    pub fn with_todo_cap(mut self, cap: u32) -> Self {
+        self.todo_cap = cap;
         self
     }
 
@@ -279,6 +288,8 @@ pub(crate) fn notification_node() -> NodeKey {
 pub struct UserHost {
     pub(crate) authored_workflows: Option<crate::authored_workflows::Installed>,
     pub chat: crate::chat::ChatStore,
+    pub(crate) todo: crate::todo::Store,
+    pub(crate) todo_waiting: Option<crate::assignment_followup::Scope>,
     chat_think: Arc<dyn Think>,
     chat_replies: tokio::sync::Mutex<()>,
     pub(crate) chat_sync: tokio::sync::Mutex<()>,
@@ -435,6 +446,8 @@ impl UserHost {
         Ok(Arc::new(Self {
             authored_workflows,
             chat,
+            todo: crate::todo::Store::open(&storage.path, storage.todo_cap)?,
+            todo_waiting: storage.todo_waiting.clone(),
             chat_think: think,
             chat_replies: Default::default(),
             chat_sync: Default::default(),
@@ -528,6 +541,9 @@ impl UserHost {
             scheduler
                 .tick(&self.executor, self.journal.as_ref(), self.clock.now_ms())
                 .await?;
+            if let Some(zone) = scheduler.event_time_zone(crate::todo::MONDAY) {
+                self.todo.tick(self.journal.as_ref(), zone).await?;
+            }
         }
         Ok(())
     }
