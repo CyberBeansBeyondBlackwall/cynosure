@@ -1,0 +1,44 @@
+.slash-composer {
+  position: relative;
+}
+.slash-composer.slash-open .chat-input {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+.slash-menu {
+  position: absolute;
+  z-index: 1;
+  inset: auto 0 calc(100% - 1px);
+  display: grid;
+  padding: 4px 0;
+  border: 1px solid var(--line);
+  border-radius: 0;
+  background: var(--surface);
+}
+.slash-menu button {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 14px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: 15px;
+  text-align: left;
+  clip-path: none;
+}
+.slash-menu button:hover:not(:disabled) {
+  background: var(--sunk);
+}
+.slash-menu b {
+  flex: none;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.slash-menu span {
+  min-width: 0;
+  color: var(--muted);
+}

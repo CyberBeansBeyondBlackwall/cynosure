@@ -40,7 +40,7 @@ async fn main() -> cynosure_app::Result<()> {
         [(
             key.clone(),
             Capability {
-                effect: Effect::Ordinary,
+                effect: Effect::CustomerCommitment,
                 approval_supported: true,
                 slot_command_supported: false,
                 wait: None,

@@ -12,6 +12,8 @@ test("approved JSON, offscreen attention receipt and new revert survive reload",
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
   const rowText = "Изменён сценарий «synthetic-confirm»";
+  const link = () =>
+    page.getByRole("button", { name: "«synthetic-confirm»", exact: true });
   const changes = async () =>
     (await (
       await request.get("/api/workflows/changes")
@@ -57,15 +59,13 @@ test("approved JSON, offscreen attention receipt and new revert survive reload",
     ).status(),
   ).toBe(204);
   await page.goto("/");
-  const chip = page.getByRole("button", { name: "Сценарий изменён ↓" });
+  const chip = page.getByRole("button", { name: "Сценарий изменён" });
   await expect(chip).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: rowText }),
-  ).not.toBeInViewport();
+  await expect(link()).not.toBeInViewport();
   await chip.click();
-  await expect(page.getByRole("button", { name: rowText })).toBeInViewport();
+  await expect(link()).toBeInViewport();
   await expect.poll(async () => (await changes())[1]?.viewed).toBe(true);
-  await page.getByRole("button", { name: rowText }).click();
+  await link().click();
   const sheet = page.getByRole("dialog");
   await expect(sheet.getByText("Выключен", { exact: true })).toBeVisible();
   await sheet.getByText("До этого", { exact: true }).click();
@@ -78,15 +78,26 @@ test("approved JSON, offscreen attention receipt and new revert survive reload",
       .getByText("Включён", { exact: true }),
   ).toBeVisible();
   const graph = sheet.locator("section.scenario-version .scenario-graph");
-  await expect(graph.getByText("Если: Да", { exact: true })).toBeVisible();
-  await expect(graph.getByText("Если: Нет", { exact: true })).toBeVisible();
-  await expect(graph.getByText("Если: confirm", { exact: true })).toBeVisible();
-  await expect(graph.getByText("Если: wait", { exact: true })).toBeVisible();
+  for (const label of ["Да", "Нет", "confirm", "wait"])
+    await expect(
+      graph
+        .locator(".scenario-when")
+        .filter({ hasText: new RegExp(`^если ${label}`) }),
+    ).toBeVisible();
+  for (const kind of ["Когда", "Ассистент", "Если", "Ваше решение", "Пауза"])
+    await expect(
+      graph.locator(`.scenario-step[data-step="${kind}"]`).first(),
+    ).toBeVisible();
   await expect(
-    graph.getByText("только с вашего одобрения", { exact: true }),
+    graph.getByText(
+      "только с вашего одобрения — обязательства перед клиентом",
+      { exact: true },
+    ),
   ).toHaveCount(1);
-  await expect(graph.getByText(/^↺/)).toBeVisible();
-  await expect(graph.getByText(/^↪/)).toBeVisible();
+  await expect(
+    graph.getByText(/^↺ снова → «Решаю: да или нет»$/),
+  ).toBeVisible();
+  await expect(graph.getByText(/^↪ дальше → «/)).toBeVisible();
   await expect(graph.getByText(/Synthetic .* prompt/)).toHaveCount(0);
   expect(
     await sheet.evaluate((node) => node.scrollWidth <= node.clientWidth),
@@ -94,12 +105,18 @@ test("approved JSON, offscreen attention receipt and new revert survive reload",
   await sheet.getByRole("button", { name: "Закрыть" }).click();
   await page.reload();
   await expect(page.getByText(rowText, { exact: true })).toHaveCount(3);
-  await expect(page.getByRole("button", { name: rowText })).toHaveCount(1);
+  await expect(link()).toHaveCount(1);
   const input = page.getByRole("textbox", { name: "Сообщение" });
   await input.fill("/");
-  await expect(page.getByRole("button", { name: /^\/день/ })).toHaveCount(0);
-  await expect(page.locator(".chat-views button")).toHaveCount(5);
-  await page.getByRole("button", { name: /^\/сценарии/ }).click();
+  await expect(page.locator(".slash-menu button b")).toHaveText([
+    "/решения",
+    "/задачи",
+    "/списки",
+    "/день",
+    "/работа",
+    "/сценарии",
+  ]);
+  await page.getByRole("menuitem", { name: /^\/сценарии/ }).click();
   await expect(
     page.getByRole("button", { name: "synthetic-confirm", exact: true }),
   ).toBeVisible();

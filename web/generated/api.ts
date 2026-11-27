@@ -63,7 +63,15 @@ export type ScenarioChange = { name: string, revision: string, at_ms: string, la
 export type ScenarioDetail = { current: ScenarioState, prior: ScenarioState | null, now_ms: string, };
 export type ScenarioState = { enabled: boolean, graph: ScenarioGraph | null, };
 export type ScenarioGraph = { trigger: string, entry: number, steps: Array<ScenarioStep>, };
-export type ScenarioStep = { kind: string, action: string | null, approval: boolean, changed: boolean, routes: Array<ScenarioRoute>, };
+export type ScenarioStep = { kind: string,
+/**
+ * A short display line derived from the node's structure only.
+ */
+text: string | null,
+/**
+ * The mandatory approval category, when the action belongs to one.
+ */
+protected: string | null, changed: boolean, routes: Array<ScenarioRoute>, };
 export type ScenarioRoute = { to: number, label: string | null, changed: boolean, };
 export type WorkflowVersion = { name: string, commit: string, };
 export type WorkflowRule = { name: string, revision: string, version: WorkflowVersion, enabled: boolean, restore: Array<WorkflowVersion>, };

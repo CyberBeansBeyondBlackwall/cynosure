@@ -123,6 +123,7 @@ impl ChatStore {
                     crate::todo::command(&send.text).or_else(|| match send.text.trim() {
                         "/сценарии" => Some("Сценарии"),
                         "/решения" => Some("Решения"),
+                        "/день" => Some("День"),
                         _ => None,
                     })
                 })

@@ -72,10 +72,12 @@ import {
 import {
   type ScenarioSheet,
   scenarioApi,
+  scenarioChip,
   scenarioDetails,
-  scenarioLabel,
+  scenarioLine,
   scenarioList,
 } from "./scenario-views";
+import { slashComposer } from "./slash-menu";
 import { alert, button } from "./ui";
 
 type PreferenceSheet = {
@@ -102,13 +104,6 @@ type Sheet =
   | { kind: "assistant" }
   | { kind: "offer"; target: ChatLink }
   | { kind: "edit-rule" };
-const views = [
-  ["/задачи", "почта и дела"],
-  ["/списки", "по понедельникам и жду от других"],
-  ["/решения", "решения для вас"],
-  ["/сценарии", "принятые сценарии"],
-  ["/работа", "работа ассистента"],
-] as const;
 const localDay = new Intl.DateTimeFormat("ru", { dateStyle: "long" });
 const localTime = new Intl.DateTimeFormat("ru", { timeStyle: "short" });
 const instant = (m: ChatMessage) => new Date(Number(m.at_ms));
@@ -654,11 +649,11 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
     scenarioDetailsByRevision.set(revision, result);
     render();
   }
-  function openScenario(name: string) {
+  function openScenario(name: string, mode: ScenarioSheet["mode"] = "flow") {
     workflowError = null;
     const revision = latestScenario(name)?.revision;
     if (revision) void loadScenarioDetail(revision);
-    pushSheet({ kind: "scenario", name });
+    pushSheet({ kind: "scenario", name, mode });
   }
   function refreshScenarios() {
     refreshingScenarios ??= (async () => {
@@ -1013,6 +1008,7 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
         const change = latestScenario(open.name);
         content = change
           ? scenarioDetails(
+              open,
               change,
               scenarioDetailsByRevision.get(change.revision),
               workflowBusy,
@@ -1122,6 +1118,10 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
       command === "/решения" &&
       body.kind === "service" &&
       plain(body.text) === "Решения";
+    const dayCommand =
+      command === "/день" &&
+      body.kind === "service" &&
+      plain(body.text) === "День";
     const deck = (source = message, pendingOnly = false) =>
       decisionDeck(
         pages(source.body).filter((p) => !pendingOnly || p.state === "pending"),
@@ -1255,7 +1255,7 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
       );
     if (scenarioCommand)
       content = h("section.chat-section", [
-        sectionTitle("Сценарии"),
+        sectionTitle("Сценарии", "assistant"),
         ...scenarioList(scenarios, scenarioError, openScenario),
       ]);
     if (decisionsCommand) {
@@ -1270,7 +1270,30 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
           : [h("p.chat-section-empty.muted", "Нет решений.")]),
       ]);
     }
+    if (dayCommand) {
+      // The day lives in the morning summary; show today's, never a stale one.
+      const morning = log
+        .ordered()
+        .map((m) => m.body)
+        .filter((b) => b.kind === "morning")
+        .at(-1);
+      const today =
+        morning &&
+        new Intl.DateTimeFormat("en-CA", {
+          timeZone: morning.time_zone,
+        }).format(instant(message)) === morning.date;
+      content = h("section.chat-section", [
+        sectionTitle("День", "day"),
+        morning && today
+          ? dayView(morning, (details) => show({ kind: "calendar", details }))
+          : h(
+              "p.chat-section-empty.muted",
+              "Расписание на сегодня появится с утренней сводкой.",
+            ),
+      ]);
+    }
     const commandWidget =
+      dayCommand ||
       todoCommand ||
       listCommand ||
       workCommand ||
@@ -1383,23 +1406,13 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
                 },
               },
               [
-                h("div.chat-bubble", [
-                  change.latest
-                    ? h(
-                        "button.scenario-link",
-                        {
-                          attrs: { type: "button" },
-                          on: {
-                            click: () => {
-                              void viewScenario(change.revision);
-                              openScenario(change.name);
-                            },
-                          },
-                        },
-                        scenarioLabel(change),
-                      )
-                    : h("span", scenarioLabel(change)),
-                ]),
+                h(
+                  "div.chat-bubble",
+                  scenarioLine(change, () => {
+                    void viewScenario(change.revision);
+                    openScenario(change.name, "change");
+                  }),
+                ),
               ],
             ),
         }))
@@ -1469,13 +1482,7 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
                   ),
                 ]
               : []),
-            ...(unseen
-              ? [
-                  h("div.chat-pending.scenario-chip", [
-                    button("Сценарий изменён ↓", () => jumpScenario(unseen)),
-                  ]),
-                ]
-              : []),
+            ...(unseen ? [scenarioChip(() => jumpScenario(unseen))] : []),
             ...(ready && todos?.active
               ? [
                   h(
@@ -1496,48 +1503,37 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
                   ]),
                 ]
               : []),
-            ...(!reply && input.startsWith("/")
-              ? [
-                  h(
-                    "div.chat-views",
-                    views
-                      .filter(([command]) => command.startsWith(input))
-                      .map(([command, desc]) =>
-                        button(
-                          `${command} · ${desc}`,
-                          () => void submit(command),
-                          sending || !outbox,
-                        ),
-                      ),
-                  ),
-                ]
-              : []),
-            h("div.chat-input", [
-              h("input", {
-                attrs: {
-                  placeholder: "Сообщение или /",
-                  "aria-label": "Сообщение",
-                  readonly: sending,
-                },
-                on: {
-                  input: (e: Event) => {
-                    input = (e.target as HTMLInputElement).value;
-                    render();
-                  },
-                },
-              }),
-              h(
-                "button.primary",
-                {
+            slashComposer(
+              reply ? "" : input,
+              (command) => void submit(command),
+              sending || !outbox,
+              h("div.chat-input", [
+                h("input", {
                   attrs: {
-                    type: "submit",
-                    "aria-label": "Отправить",
-                    disabled: sending || !outbox || !input.trim(),
+                    placeholder: "Сообщение или /",
+                    "aria-label": "Сообщение",
+                    readonly: sending,
                   },
-                },
-                "↑",
-              ),
-            ]),
+                  on: {
+                    input: (e: Event) => {
+                      input = (e.target as HTMLInputElement).value;
+                      render();
+                    },
+                  },
+                }),
+                h(
+                  "button.primary",
+                  {
+                    attrs: {
+                      type: "submit",
+                      "aria-label": "Отправить",
+                      disabled: sending || !outbox || !input.trim(),
+                    },
+                  },
+                  "↑",
+                ),
+              ]),
+            ),
           ],
         ),
         ...(sheet ? [sheetView(sheet)] : []),
