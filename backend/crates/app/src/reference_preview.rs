@@ -343,6 +343,19 @@ pub async fn run() -> Result<()> {
     {
         return Err("expected an unread morning with the requested local receipt state".into());
     }
+    // The same checks the agent gets back; here they gate the dataset run.
+    let reader = host.memory.reader();
+    let mut checked = crate::widget_checks::message(&reader, &message.body)?;
+    checked.extend(crate::widget_checks::todos(
+        &reader,
+        &host.todo.view(local.date())?,
+    )?);
+    for item in &checked {
+        eprintln!("widget check: {item}");
+    }
+    if !checked.is_empty() {
+        return Err("morning widget checks failed".into());
+    }
     if let Some(port) = port {
         let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
         println!("http://{}", listener.local_addr()?);

@@ -12,6 +12,7 @@ pub mod plugin;
 pub mod slot;
 pub mod think;
 pub mod types;
+pub mod widget;
 
 use std::{error::Error, future::Future, pin::Pin};
 

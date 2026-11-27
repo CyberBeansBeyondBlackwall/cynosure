@@ -62,6 +62,11 @@ impl UserHost {
         let at = timestamp(self.clock.now_ms())?;
         let today = at.with_timezone(&zone).date_naive();
         let reader = self.memory.reader();
+        // Return check diagnostics to the agent before admitting anything.
+        crate::widget_checks::into_result(crate::widget_checks::todo_candidates(
+            &reader,
+            &candidates,
+        )?)?;
         let mut items = Vec::new();
         for candidate in candidates {
             if candidate.date > today

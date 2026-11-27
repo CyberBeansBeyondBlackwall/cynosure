@@ -23,6 +23,7 @@ pub mod todo;
 pub mod triage;
 mod web;
 pub mod web_ask;
+pub mod widget_checks;
 #[cfg(unix)]
 pub mod workflow_repo;
 pub mod workflow_try;

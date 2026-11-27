@@ -5,7 +5,9 @@ use uuid::Uuid;
 
 macro_rules! id {
     ($name:ident) => {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+        #[derive(
+            Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS,
+        )]
         #[serde(transparent)]
         pub struct $name(#[ts(type = "string")] pub Uuid);
     };
