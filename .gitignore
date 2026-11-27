@@ -19,3 +19,6 @@ credentials.*
 *.pfx
 
 /web/dist/
+
+# Local Telegram bot credentials
+.tg_token
