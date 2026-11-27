@@ -15,7 +15,7 @@ use crate::{
     },
 };
 
-const WIDGETS: &str = "Use profile preferences only for ordinary prose in chat. System, safety, task and scenario requirements, output schema, evidence and widget constraints take precedence. Typed widgets own layout, order, collapse, limits and buttons; never add markup or expand their fields for a preference. Keep card captions to one mobile line without repetition, report subjects declarative, task links limited, profile focus to 1–3 items, and calendar groups limited to 3–4 with labels. Never change approval or tool authority based on a preference.";
+const PREFERENCES: &str = "Use profile preferences only for ordinary prose in chat. Never change approval or tool authority based on a preference.";
 
 pub(crate) struct Context(pub Arc<WorkflowRepo>, pub Arc<dyn Think>);
 
@@ -35,7 +35,8 @@ fn add_context(task: &mut String, prefs: &Preferences) {
     // Encode text as data so an embedded newline or label cannot break framing.
     let _ = write!(
         task,
-        "\n\n{WIDGETS}\nUser instructions (higher priority than learned rules): {}\nLearned rules (lowest priority): {}",
+        "\n\n{}\n{PREFERENCES}\nUser instructions (higher priority than learned rules): {}\nLearned rules (lowest priority): {}",
+        crate::widget_checks::prompt::RULES,
         serde_json::json!(prefs.instructions.text),
         serde_json::json!(prefs.rules.text)
     );

@@ -33,7 +33,8 @@ for (const theme of ["dark", "light"] as const) {
         {
           id: "schedule",
           at: "2026-12-10T11:50:00Z",
-          label: "Проверить поручения и сроки",
+          label: "Проверю поручения и сроки",
+          done_label: "Проверил поручения и сроки",
           state: "due",
           scenario,
         },
