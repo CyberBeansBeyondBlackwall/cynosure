@@ -110,7 +110,8 @@ test("approved JSON, offscreen attention receipt and new revert survive reload",
   expect(
     await sheet.evaluate((node) => node.scrollWidth <= node.clientWidth),
   ).toBe(true);
-  await sheet.getByRole("button", { name: "Закрыть" }).click();
+  await page.keyboard.press("Escape");
+  await expect(sheet).toBeHidden();
   await page.reload();
   await expect(page.getByText(rowText, { exact: true })).toHaveCount(3);
   await expect(link()).toHaveCount(1);
@@ -135,7 +136,9 @@ test("approved JSON, offscreen attention receipt and new revert survive reload",
   await input.fill("/де");
   await page.getByRole("menuitem", { name: /^\/день/ }).click();
   await day;
+  // The fixture has no morning: the «День» reply says so from /api/chat/day.
   await expect(
-    page.locator(".chat-message").last().getByRole("heading", { name: "День" }),
+    page.getByRole("heading", { name: "День", exact: true }).last(),
   ).toBeVisible();
+  await expect(page.getByText("Утренней сводки ещё не было.")).toBeVisible();
 });
