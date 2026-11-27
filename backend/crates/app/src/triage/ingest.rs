@@ -1,5 +1,6 @@
 //! Observed per-letter research, run by a trusted plugin in the mail executor.
 mod effects;
+pub(crate) mod recovery;
 pub(super) use effects::register_component;
 
 use std::{
@@ -12,7 +13,7 @@ use std::{
 use chrono::{DateTime, Utc};
 use cynosure_contract::{
     approval::CapabilityApproval,
-    channel::{Direction, InvocationRef, NodeOutcome, Payload, StreamKey},
+    channel::{Direction, InvocationRef, NodeOutcome, Payload, RunId, StreamKey},
     flow::{
         ControlRoute::{False, Next, True},
         Flow, Node, Trigger,
@@ -104,6 +105,7 @@ pub(crate) struct Ingestion {
     endpoint: PluginEndpoint,
     think: MemoryThink,
     db: Mutex<Connection>,
+    recovery_permit: Mutex<Option<RunId>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -180,6 +182,7 @@ impl Ingestion {
         );",
         )?;
         Ok(Self {
+            recovery_permit: Mutex::default(),
             endpoint,
             think: MemoryThink::open(model, reader, steps)?,
             db: Mutex::new(db),
@@ -187,12 +190,21 @@ impl Ingestion {
     }
 
     pub(crate) async fn dispatch(&self, host: &UserHost) -> Result<()> {
+        self.dispatch_only(host, None).await
+    }
+
+    async fn dispatch_only(&self, host: &UserHost, retry: Option<&RunId>) -> Result<()> {
         let mut cursor = self.endpoint.cursor().await?;
         let commands = self.endpoint.read_after(cursor, 32).await?;
         for cmd in commands {
             // If a crash landed between reply and cursor acknowledgement, the
             // correlated result is itself the completed dispatch. Never reply twice.
             if !self.has_reply(host, &cmd).await? {
+                if retry.is_some_and(|run| run != &cmd.invocation().run) {
+                    return Err(
+                        "unrelated analysis pending; cannot drive the reserved mail retry".into(),
+                    );
+                }
                 let reply = self.analyze(host, &cmd).await?;
                 self.endpoint.reply(&cmd, reply).await?;
             }
@@ -229,7 +241,8 @@ impl Ingestion {
         let event = as_record(&cmd.inputs()["event"]);
         let source = as_text(&event["source"]);
         let owner = serde_json::to_string(cmd.invocation())?;
-        let sequence = cmd
+        let fingerprint = fingerprint(event)?;
+        let canonical_sequence = cmd
             .invocation()
             .run
             .0
@@ -237,24 +250,18 @@ impl Ingestion {
             .and_then(|s| s.strip_prefix(':'))
             .and_then(|s| s.parse::<u64>().ok())
             .filter(|s| *s > 0);
-        let Some(sequence) = sequence else {
-            return Ok(failed("not a canonical inbound run"));
+        let recovery = canonical_sequence.is_none();
+        let sequence = match canonical_sequence {
+            Some(sequence) => Some(sequence),
+            None => self.retry_sequence(&cmd.invocation().run, source, &fingerprint)?,
         };
-        let original = host
-            .journal
-            .read_after(
-                StreamKey {
-                    plugin: mail::PLUGIN.into(),
-                    direction: Direction::Inbound,
-                },
-                sequence - 1,
-                1,
-            )
-            .await?
-            .pop();
+        let Some(sequence) = sequence else {
+            return Ok(failed(
+                "not a canonical inbound run or authorized replay retry",
+            ));
+        };
         if source.trim().is_empty()
-            || !matches!(original, Some(row) if row.sequence == sequence &&
-            matches!(&row.payload, Payload::Event { event: name, run: None, value: Value::Record(fields) } if name == mail::RECEIVED && fields == event))
+            || recovery::inbound(host, sequence).await?.as_ref() != Some(event)
         {
             return Ok(failed("ingestion input does not match its inbound event"));
         }
@@ -262,10 +269,13 @@ impl Ingestion {
             return Ok(failed("invalid original receipt time"));
         };
         let at = DateTime::parse_from_rfc3339(at)?.timestamp_millis();
-        let fingerprint = format!("{:x}", Sha256::digest(serde_json::to_vec(event)?));
         let (status, saved) = {
             let db = self.db.lock().expect("mail ingestion db");
-            db.execute("INSERT OR IGNORE INTO mail_ingestion_v1(source, fingerprint, owner, status) VALUES (?1,?2,?3,'research')", params![source, fingerprint, owner])?;
+            if recovery {
+                self.transfer(&db, cmd.invocation(), source, &fingerprint, &owner)?;
+            } else {
+                db.execute("INSERT OR IGNORE INTO mail_ingestion_v1(source, fingerprint, owner, status) VALUES (?1,?2,?3,'research')", params![source, fingerprint, owner])?;
+            }
             let (prior, prior_owner, status, plan): (String, String, String, Option<String>) = db
                 .query_row(
                 "SELECT fingerprint,owner,status,plan FROM mail_ingestion_v1 WHERE source=?1",
@@ -276,7 +286,7 @@ impl Ingestion {
                 return Ok(failed("conflicting inbound delivery for the same source"));
             }
             if prior_owner != owner {
-                return Ok(if status == "applied" {
+                return Ok(if !recovery && status == "applied" {
                     outcome(event, "redelivery", "", false)
                 } else {
                     failed("original delivery has not settled")
@@ -669,6 +679,10 @@ fn validate(
         links: links.into_iter().collect(),
         intent,
     })
+}
+
+fn fingerprint(event: &Bindings) -> Result<String> {
+    Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(event)?)))
 }
 
 fn failed(message: &str) -> NodeOutcome {

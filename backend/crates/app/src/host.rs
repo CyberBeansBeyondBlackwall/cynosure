@@ -334,13 +334,22 @@ pub struct UserHost {
     pub(crate) journal: Arc<SqliteJournal>,
     triage: Option<Triage>,
     pub(crate) mail_run_prefix: String,
-    ingestion: Option<triage::ingest::Ingestion>,
+    pub(crate) ingestion: Option<triage::ingest::Ingestion>,
     pub(crate) meeting_protocol: Option<crate::meeting_protocol::Installed>,
     scheduler: Option<scheduler::Installed>,
     calendar: Option<calendar_reschedule::Installed>,
     digest: Option<morning_digest::Installed>,
     pub(crate) compose: Arc<morning_digest::ComposeState>,
     pub(crate) clock: Arc<dyn Clock>,
+    _replay_lock: Option<Arc<std::fs::File>>,
+}
+
+type IngestionModel = Arc<dyn cynosure_llm_client::ModelStep>;
+
+struct IngestionConfig<'a> {
+    model: IngestionModel,
+    max_steps: u32,
+    intake: Option<&'a crate::demo_import::ReplayIntake>,
 }
 
 impl UserHost {
@@ -381,13 +390,43 @@ impl UserHost {
         model: Arc<dyn cynosure_llm_client::ModelStep>,
         max_steps: u32,
     ) -> Result<Arc<Self>> {
+        Self::open_ingestion_config(
+            storage,
+            IngestionConfig {
+                model,
+                max_steps,
+                intake: None,
+            },
+        )
+    }
+
+    pub(crate) fn open_replay_ingestion(
+        storage: &UserStorage,
+        model: IngestionModel,
+        max_steps: u32,
+        intake: &crate::demo_import::ReplayIntake,
+    ) -> Result<Arc<Self>> {
+        Self::open_ingestion_config(
+            storage,
+            IngestionConfig {
+                model,
+                max_steps,
+                intake: Some(intake),
+            },
+        )
+    }
+
+    fn open_ingestion_config(
+        storage: &UserStorage,
+        config: IngestionConfig<'_>,
+    ) -> Result<Arc<Self>> {
         Self::assemble(
             storage,
             |_| Ok(Arc::new(NoModel)),
             |_| Ok(()),
             true,
             None,
-            Some((model, max_steps)),
+            Some(config),
         )
     }
 
@@ -412,8 +451,22 @@ impl UserHost {
         register: impl FnOnce(&mut Channels) -> Result<()>,
         enable_triage: bool,
         install_meeting: Option<fn(&mut Channels) -> Result<crate::meeting_protocol::Installed>>,
-        ingestion: Option<(Arc<dyn cynosure_llm_client::ModelStep>, u32)>,
+        ingestion: Option<IngestionConfig<'_>>,
     ) -> Result<Arc<Self>> {
+        let replay_lock = if let Some(intake) = ingestion.as_ref().and_then(|config| config.intake)
+        {
+            Some(intake.lock_for(storage)?)
+        } else if triage::replay::is_replay_db(&storage.path)? {
+            let (lock, db) = crate::demo_import::import_lock(storage)?;
+            if triage::replay::pending_recovery(&db)? {
+                return Err(
+                    "replay has a reserved mail retry; use the exact frontier retry command".into(),
+                );
+            }
+            Some(Arc::new(lock))
+        } else {
+            None
+        };
         let instance = storage.check_binding()?;
         let mail_run_prefix = match instance {
             Some(instance) => format!("{}:{instance}", triage::READER),
@@ -491,15 +544,19 @@ impl UserHost {
             })
             .transpose()?;
         let ingestion = ingestion
-            .map(|(model, max_steps)| {
-                triage::ingest::Ingestion::open(
-                    &mut channels,
-                    &storage.path,
-                    model,
-                    reader.clone(),
-                    max_steps,
-                )
-            })
+            .map(
+                |IngestionConfig {
+                     model, max_steps, ..
+                 }| {
+                    triage::ingest::Ingestion::open(
+                        &mut channels,
+                        &storage.path,
+                        model,
+                        reader.clone(),
+                        max_steps,
+                    )
+                },
+            )
             .transpose()?;
         let digest = digest_zone
             .map(|zone| morning_digest::Installed::register(zone, &mut channels))
@@ -575,6 +632,7 @@ impl UserHost {
             digest,
             compose,
             clock: storage.clock.clone(),
+            _replay_lock: replay_lock,
         }))
     }
 
@@ -636,6 +694,14 @@ impl UserHost {
         Ok(Some((run, id.clone())))
     }
 
+    pub(crate) async fn dispatch_mail_retry(&self, run: &RunId) -> Result<()> {
+        self.triage
+            .as_ref()
+            .ok_or("mail planner not installed")?
+            .dispatch_scoped(&self.memory, &self.journal, Some(run))
+            .await
+    }
+
     pub(crate) async fn dispatch_triage(&self) -> Result<()> {
         if let Some(triage) = &self.triage {
             triage.dispatch(&self.memory, &self.journal).await?;
@@ -646,7 +712,7 @@ impl UserHost {
         Ok(())
     }
 
-    fn is_mail_run(&self, run: &RunId) -> bool {
+    pub(crate) fn is_mail_run(&self, run: &RunId) -> bool {
         run.0
             .strip_prefix(&self.mail_run_prefix)
             .and_then(|s| s.strip_prefix(':'))
@@ -656,13 +722,12 @@ impl UserHost {
     // A decision at a human hold does not stop later mail. A still-running
     // intake does: later research must see the completed earlier decisions.
     async fn active_mail(&self, strict: bool) -> Result<Vec<RunId>> {
+        let retry = self.chat.settled_retry()?;
         let mut active = vec![];
-        for run in self
-            .executor
-            .runs()
-            .await?
-            .into_iter()
-            .filter(|r| self.is_mail_run(r))
+        for run in
+            self.executor.runs().await?.into_iter().filter(|r| {
+                self.is_mail_run(r) || retry.as_ref().is_some_and(|(_, run, _)| r == run)
+            })
         {
             match self.status(&run).await? {
                 Status::AwaitingApproval(_) => {
@@ -673,6 +738,10 @@ impl UserHost {
                 }
                 Status::ApprovalGrace { due_ms, .. } if due_ms > self.clock.now_ms() => (),
                 Status::Completed { .. } | Status::Denied => (),
+                Status::Failed { .. }
+                    if retry
+                        .as_ref()
+                        .is_some_and(|(original, _, _)| original == &run) => {}
                 Status::Failed { .. } if strict => return Err(
                     "mail ingestion failed; inspect the local checkpoint before advancing replay"
                         .into(),

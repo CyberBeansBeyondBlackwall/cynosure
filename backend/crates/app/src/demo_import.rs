@@ -151,7 +151,7 @@ pub async fn import_static_with_storage(archive: &Path, storage: &UserStorage) -
     plan.commit(storage, true).await
 }
 
-fn import_lock(storage: &UserStorage) -> Result<(File, std::path::PathBuf)> {
+pub(crate) fn import_lock(storage: &UserStorage) -> Result<(File, std::path::PathBuf)> {
     let db = &storage.path;
     let parent = db.parent().ok_or("database path needs a parent")?;
     let leaf = db.file_name().ok_or("database path needs a file name")?;

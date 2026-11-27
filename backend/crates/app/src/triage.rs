@@ -15,7 +15,7 @@ use cynosure_base_types::ComponentCatalog;
 use cynosure_contract::{
     ContractFuture,
     approval::CapabilityApproval,
-    channel::{Direction, InvocationRef, NodeOutcome, Payload, StreamKey},
+    channel::{Direction, InvocationRef, NodeOutcome, Payload, RunId, StreamKey},
     journal::Journal,
     plugin::{NodeKey, NodeRegistration, PluginRegistration},
     slot::{Slot, SlotChange, SlotSelector},
@@ -203,8 +203,34 @@ impl Triage {
         memory: &Arc<MemoryStore>,
         journal: &SqliteJournal,
     ) -> Result<()> {
+        self.dispatch_scoped(memory, journal, None).await
+    }
+
+    pub(crate) async fn dispatch_scoped(
+        &self,
+        memory: &Arc<MemoryStore>,
+        journal: &SqliteJournal,
+        retry: Option<&RunId>,
+    ) -> Result<()> {
         let mut cursor = self.planner.cursor().await?;
+        let planner_results = if retry.is_some() {
+            successful_results(journal, PLANNER).await?
+        } else {
+            Default::default()
+        };
         for command in self.planner.read_after(cursor, 128).await? {
+            if retry.is_some() && planner_results.contains(command.invocation()) {
+                if !self.planner.acknowledge(cursor, command.sequence()).await? {
+                    break;
+                }
+                cursor = command.sequence();
+                continue;
+            }
+            if retry.is_some_and(|run| {
+                run != &command.invocation().run || !matches!(command.node(), "unpack" | "finish")
+            }) {
+                return Err("unrelated mail planner work pending during retry".into());
+            }
             let inputs = command.inputs();
             let outputs = match command.node() {
                 "unpack" | "finish" => inputs.clone(),
@@ -234,6 +260,11 @@ impl Triage {
         let results = recorded_outcomes(journal).await?;
         for command in commands {
             if !results.contains(command.invocation()) {
+                if retry.is_some_and(|run| {
+                    run != &command.invocation().run || command.node() != "review"
+                }) {
+                    return Err("unrelated mail effect pending during retry".into());
+                }
                 let local = command.node() == LOCAL_DELEGATE;
                 let authorized = !local
                     || self
@@ -334,8 +365,15 @@ impl Think for OfflineThink {
 pub(crate) async fn recorded_outcomes(
     journal: &SqliteJournal,
 ) -> Result<std::collections::HashSet<InvocationRef>> {
+    successful_results(journal, STUB).await
+}
+
+async fn successful_results(
+    journal: &SqliteJournal,
+    plugin: &str,
+) -> Result<std::collections::HashSet<InvocationRef>> {
     let stream = StreamKey {
-        plugin: STUB.into(),
+        plugin: plugin.into(),
         direction: Direction::Inbound,
     };
     let mut after = 0;

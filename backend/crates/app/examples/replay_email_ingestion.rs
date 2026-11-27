@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use cynosure_app::Result;
 
-const REPLAY_USAGE: &str = "Usage: replay_email_ingestion --live-chatgpt ARCHIVE --db PATH";
+const REPLAY_USAGE: &str = "Usage: replay_email_ingestion --live-chatgpt ARCHIVE --db PATH [--retry-frontier ARCHIVE_ID]\nRetry only the named failed original; on success run again without the retry flag to continue.";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -20,6 +20,15 @@ async fn main() -> Result<()> {
         return Err(REPLAY_USAGE.into());
     }
     let db = args.next().ok_or(REPLAY_USAGE)?;
+    let retry = match args.next().as_deref() {
+        None => None,
+        Some("--retry-frontier") => Some(
+            args.next()
+                .filter(|id| !id.trim().is_empty())
+                .ok_or(REPLAY_USAGE)?,
+        ),
+        _ => return Err(REPLAY_USAGE.into()),
+    };
     if archive.trim().is_empty() || db.trim().is_empty() || args.next().is_some() {
         return Err(REPLAY_USAGE.into());
     }
@@ -29,13 +38,25 @@ async fn main() -> Result<()> {
     let model = cynosure_llm_client::ChatGptThink::from_env()
         .map_err(|_| "invalid ChatGPT model configuration")?;
     const REPLAY_MAX_STEPS: u32 = 8;
-    let report = cynosure_app::triage::replay::run(
-        archive.as_ref(),
-        db.as_ref(),
-        Arc::new(model),
-        REPLAY_MAX_STEPS,
-    )
-    .await?;
+    use cynosure_app::triage::replay;
+    let report = if let Some(expected_id) = retry {
+        replay::retry_frontier(
+            archive.as_ref(),
+            db.as_ref(),
+            &expected_id,
+            Arc::new(model),
+            REPLAY_MAX_STEPS,
+        )
+        .await?
+    } else {
+        replay::run(
+            archive.as_ref(),
+            db.as_ref(),
+            Arc::new(model),
+            REPLAY_MAX_STEPS,
+        )
+        .await?
+    };
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
 }

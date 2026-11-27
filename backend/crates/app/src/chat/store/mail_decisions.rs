@@ -51,6 +51,30 @@ impl ChatStore {
         Ok(event_sequence(triage_prefix, run, activation))
     }
 
+    // Provenance is earned by a settled retry, never by parsing a manual run ID.
+    pub(crate) fn settled_retry(&self) -> Result<Option<(RunId, RunId, u64)>> {
+        let db = self.0.lock().expect("chat database lock");
+        // Hosts that never installed observed ingestion have no ingestion rows.
+        if !db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='mail_ingestion_v1' AND type='table')", [], |r| r.get::<_, bool>(0))? {
+            return Ok(None);
+        }
+        let row = db
+            .query_row(
+                "SELECT r.original_run,r.run,r.sequence FROM mail_ingestion_recovery_v1 r
+             JOIN checkpoints c ON c.run=r.original_run AND c.revision=r.original_revision
+             JOIN checkpoints m ON m.run=r.run
+             JOIN mail_ingestion_v1 i ON i.source=r.source AND i.fingerprint=r.fingerprint
+             WHERE r.settled=1 AND i.status='applied' AND i.plan IS NOT NULL
+               AND json_extract(i.owner,'$.run')=r.run",
+                [],
+                |r| Ok((RunId(r.get(0)?), RunId(r.get(1)?), r.get::<_, i64>(2)?)),
+            )
+            .optional()?;
+        Ok(row
+            .map(|(original, run, seq)| u64::try_from(seq).map(|seq| (original, run, seq)))
+            .transpose()?)
+    }
+
     pub(crate) fn checkpoint_revision(&self, run: &RunId) -> Result<Option<i64>> {
         checkpoint_revision(&self.0.lock().expect("chat database lock"), run)
     }

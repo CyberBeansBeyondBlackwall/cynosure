@@ -628,3 +628,331 @@ async fn chronological_ingestion_bootstraps_drains_and_resumes() -> Result<()> {
     assert_eq!(metered, 4);
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn frontier_recovery_is_opt_in_and_resumes_one_reserved_run() -> Result<()> {
+    use crate::triage::replay::{retry_frontier, run};
+    use cynosure_contract::{channel::RunId, think::ThinkRequest};
+    use cynosure_llm_client::{ModelStep, Step, StepFuture, ThinkError, ToolMode, ToolTurn};
+    use rusqlite::Connection;
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    #[derive(Default)]
+    struct Model(Mutex<Vec<(String, RunId)>>, AtomicBool);
+    impl ModelStep for Model {
+        fn step<'a>(
+            &'a self,
+            request: &'a ThinkRequest,
+            _: &'a [ToolTurn],
+            _: ToolMode,
+        ) -> StepFuture<'a> {
+            Box::pin(async move {
+                let Value::Record(event) = &request.inputs["event"] else {
+                    panic!("event")
+                };
+                let Value::Text(id) = &event["id"] else {
+                    panic!("id")
+                };
+                let run = &request.invocation.run;
+                self.0.lock().unwrap().push((id.clone(), run.clone()));
+                if id == "b"
+                    && (!run.0.starts_with("mail-recovery-v1:") || self.1.load(Ordering::Relaxed))
+                {
+                    return Err(ThinkError::InvalidToolCall);
+                }
+                let (kind, message) = if id == "b" {
+                    ("decision", "Approve the synthetic request?")
+                } else {
+                    ("record", "")
+                };
+                Ok(Step::Final(Value::Record(
+                    [
+                        ("summary".into(), text("Synthetic request")),
+                        ("links".into(), Value::List(vec![])),
+                        (
+                            "intent".into(),
+                            Value::Record(
+                                [
+                                    ("kind".into(), text(kind)),
+                                    ("message".into(), text(message)),
+                                    ("reference".into(), Value::Optional(None)),
+                                ]
+                                .into(),
+                            ),
+                        ),
+                    ]
+                    .into(),
+                )))
+            })
+        }
+    }
+
+    fs::create_dir_all("tmp")?;
+    let dir = tempfile::tempdir_in("tmp")?;
+    let archive = dir.path().join("replay.zip");
+    let db = dir.path().join("replay.sqlite");
+    let csv = REPLAY_MAIL.replace("end,2031-12-09", "end,2031-12-10");
+    replay_archive(&archive, Some(&csv.replace("2031-", "2026-")));
+    let model = Arc::new(Model::default());
+    assert!(
+        retry_frontier(&archive, &db, "b", model.clone(), 3)
+            .await
+            .is_err()
+    );
+    assert!(!db.exists());
+    assert!(run(&archive, &db, model.clone(), 3).await.is_err());
+    let conn = Connection::open(&db)?;
+    let count = |sql: &str| -> Result<i64> { Ok(conn.query_row(sql, [], |r| r.get(0))?) };
+    let original: RunId = model.0.lock().unwrap().last().unwrap().1.clone();
+    let checkpoint = || -> Result<(i64, String)> {
+        Ok(conn.query_row(
+            "SELECT revision,state FROM checkpoints WHERE run=?1",
+            [&original.0],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
+    };
+    let before = checkpoint()?;
+    let unchanged_frontier = || -> Result<()> {
+        assert_eq!(checkpoint()?, before);
+        assert_eq!(count("SELECT released FROM demo_mail_replay_v1")?, 2);
+        assert_eq!(count("SELECT last_sequence FROM demo_mail_replay_v1")?, 2);
+        assert_eq!(
+            count("SELECT sequence FROM cursors WHERE plugin='mail' AND direction='inbound'")?,
+            2
+        );
+        assert_eq!(
+            count("SELECT count(*) FROM messages WHERE plugin='mail' AND direction='inbound'")?,
+            2
+        );
+        assert_eq!(
+            count("SELECT count(*) FROM memory_source WHERE id='demo:inbox.csv:middle'")?,
+            0
+        );
+        Ok(())
+    };
+    unchanged_frontier()?;
+    assert!(run(&archive, &db, model.clone(), 3).await.is_err());
+    assert!(
+        retry_frontier(&archive, &db, "a", model.clone(), 3)
+            .await
+            .is_err()
+    );
+    assert!(
+        retry_frontier(&archive, &db, "middle", model.clone(), 3)
+            .await
+            .is_err()
+    );
+    let storage = UserStorage::new(&db, Arc::new(DemoClock::System))?;
+    let host = crate::UserHost::open_ingestion(&storage, model.clone(), 3)?;
+    assert!(
+        retry_frontier(&archive, &db, "b", model.clone(), 3)
+            .await
+            .is_err()
+    );
+    // Even the exact journal event cannot be analyzed by a forged manual run.
+    let event = crate::triage::ingest::recovery::inbound(&host, 2)
+        .await?
+        .unwrap();
+    let mut flow = crate::triage::ingest::flow();
+    flow.trigger = cynosure_contract::flow::Trigger::Manual;
+    let forged = RunId("mail-recovery-v1:unreserved".into());
+    host.start(
+        forged.clone(),
+        flow,
+        cynosure_flow_executor::Start::Manual([("event".into(), Value::Record(event))].into()),
+    )
+    .await?;
+    for _ in 0..32 {
+        host.poll_run(&forged).await?;
+        host.dispatch_triage().await?;
+    }
+    assert!(matches!(
+        host.status(&forged).await?,
+        cynosure_flow_executor::Status::Failed { .. }
+    ));
+    drop(host);
+    assert_eq!(count("SELECT count(*) FROM mail_ingestion_recovery_v1")?, 0);
+    let claim = "SELECT count(*) FROM mail_ingestion_recovery_v1";
+    // Fail closed on a mismatched ingestion fingerprint and an exhausted budget.
+    conn.execute_batch(
+        "UPDATE mail_ingestion_v1 SET fingerprint='x'||fingerprint WHERE source='demo:inbox.csv:b'",
+    )?;
+    assert!(
+        retry_frontier(&archive, &db, "b", model.clone(), 3)
+            .await
+            .is_err()
+    );
+    conn.execute_batch("UPDATE mail_ingestion_v1 SET fingerprint=substr(fingerprint,2) WHERE source='demo:inbox.csv:b';
+        INSERT INTO mail_ingestion_attempt_v1(id, source, status) VALUES (99,'demo:inbox.csv:b','interrupted')")?;
+    assert!(
+        retry_frontier(&archive, &db, "b", model.clone(), 3)
+            .await
+            .is_err()
+    );
+    conn.execute_batch("DELETE FROM mail_ingestion_attempt_v1 WHERE id=99")?;
+    assert_eq!(count(claim)?, 0);
+    assert_eq!(model.0.lock().unwrap().len(), 2); // The typed fake reports a terminal decode error.
+
+    // Force a restart after reservation but before checkpoint creation.
+    conn.execute_batch("CREATE TRIGGER stop_manual BEFORE INSERT ON checkpoints
+        WHEN NEW.run LIKE 'mail-recovery-v1:%' BEGIN SELECT RAISE(ABORT,'test checkpoint interrupt'); END")?;
+    assert!(
+        retry_frontier(&archive, &db, "b", model.clone(), 3)
+            .await
+            .is_err()
+    );
+    assert_eq!(count(claim)?, 1);
+    unchanged_frontier()?;
+    let retry: String = conn.query_row("SELECT run FROM mail_ingestion_recovery_v1", [], |r| {
+        r.get(0)
+    })?;
+    assert_eq!(
+        count(
+            "SELECT count(*) FROM checkpoints c JOIN mail_ingestion_recovery_v1 r ON c.run=r.run"
+        )?,
+        0
+    );
+    assert!(crate::UserHost::open_ingestion(&storage, model.clone(), 3).is_err());
+    conn.execute(
+        "UPDATE checkpoints SET revision=revision+1 WHERE run=?1",
+        [&original.0],
+    )?;
+    assert!(
+        retry_frontier(&archive, &db, "b", model.clone(), 3)
+            .await
+            .is_err()
+    );
+    conn.execute(
+        "UPDATE checkpoints SET revision=revision-1 WHERE run=?1",
+        [&original.0],
+    )?;
+    conn.execute_batch(
+        "DROP TRIGGER stop_manual;
+        CREATE TRIGGER stop_applied BEFORE UPDATE ON mail_ingestion_v1
+        WHEN NEW.source='demo:inbox.csv:b' AND NEW.status='applied'
+        BEGIN SELECT RAISE(ABORT,'test effect interruption'); END",
+    )?;
+    // Plan and first effect persist, but the applied bit and checkpoint do not settle.
+    assert!(
+        retry_frontier(&archive, &db, "b", model.clone(), 3)
+            .await
+            .is_err()
+    );
+    unchanged_frontier()?;
+    assert_eq!(
+        count(
+            "SELECT count(*) FROM mail_ingestion_v1 WHERE source='demo:inbox.csv:b' AND status='planned' AND plan IS NOT NULL"
+        )?,
+        1
+    );
+    assert!(run(&archive, &db, model.clone(), 3).await.is_err());
+    let writes = || count("SELECT count(*) FROM memory_event WHERE source='demo:inbox.csv:b'");
+    let after_effect = writes()?;
+    conn.execute_batch(
+        "DROP TRIGGER stop_applied;
+        CREATE TRIGGER stop_settled BEFORE UPDATE ON mail_ingestion_recovery_v1
+        WHEN NEW.settled=1 BEGIN SELECT RAISE(ABORT,'test settlement interruption'); END",
+    )?;
+    assert!(
+        retry_frontier(&archive, &db, "b", model.clone(), 3)
+            .await
+            .is_err()
+    );
+    assert!(run(&archive, &db, model.clone(), 3).await.is_err());
+    assert_eq!(writes()?, after_effect);
+    conn.execute_batch("DROP TRIGGER stop_settled")?;
+    let report = retry_frontier(&archive, &db, "b", model.clone(), 3).await?;
+    assert_eq!(report.letters_released, 0);
+    assert_eq!(report.open_mail_authorities, 1);
+    unchanged_frontier()?;
+    assert!(
+        retry_frontier(&archive, &db, "b", model.clone(), 3)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        count(
+            "SELECT count(*) FROM mail_ingestion_attempt_v1 WHERE source='demo:inbox.csv:b' AND status IN ('failed','accepted') AND elapsed_ms IS NOT NULL AND turns IS NOT NULL"
+        )?,
+        2
+    );
+    assert_eq!(
+        count("SELECT count(*) FROM mail_ingestion_recovery_v1 WHERE settled=1")?,
+        1
+    );
+    assert_eq!(writes()?, after_effect);
+    assert_eq!(after_effect, 1);
+    {
+        let host = crate::UserHost::open_ingestion(&storage, model.clone(), 3)?;
+        let decisions = host.list_mail_decisions_before(10, 3, i64::MAX).await?;
+        let [hold] = decisions.as_slice() else {
+            panic!("one recovered mail decision")
+        };
+        assert_eq!(hold.exact_ref.invocation().run.0, retry);
+        assert_eq!(hold.original.letter_source, "demo:inbox.csv:b");
+        let at = DemoClock::fixed_rfc3339("2026-12-06T21:00:00Z")?;
+        assert_eq!(
+            hold.original.original_received_at,
+            cynosure_contract::clock::Clock::now_ms(&at)
+        );
+        assert!(
+            host.list_mail_decisions_before(10, 2, i64::MAX)
+                .await?
+                .is_empty()
+        );
+        assert!(
+            host.list_mail_decisions_before(10, 3, hold.original.original_received_at - 1)
+                .await?
+                .is_empty()
+        );
+    }
+    assert_eq!(
+        run(&archive, &db, model.clone(), 3).await?.letters_released,
+        1
+    );
+    assert!(
+        retry_frontier(&archive, &db, "middle", model.clone(), 3)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        model
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(id, _)| id.as_str())
+            .collect::<Vec<_>>(),
+        ["a", "b", "b", "middle"]
+    );
+    assert_eq!(checkpoint()?, before);
+    // A second terminal failure is not another interruption or an invitation
+    // to spend a third research attempt; neither command can advance it.
+    let second_db = dir.path().join("second-failure.sqlite");
+    let failing = Arc::new(Model::default());
+    failing.1.store(true, Ordering::Relaxed);
+    assert!(run(&archive, &second_db, failing.clone(), 3).await.is_err());
+    assert!(
+        retry_frontier(&archive, &second_db, "b", failing.clone(), 3)
+            .await
+            .is_err()
+    );
+    assert!(
+        retry_frontier(&archive, &second_db, "b", failing.clone(), 3)
+            .await
+            .is_err()
+    );
+    assert!(run(&archive, &second_db, failing.clone(), 3).await.is_err());
+    assert_eq!(failing.0.lock().unwrap().len(), 3);
+    let second = Connection::open(second_db)?;
+    assert_eq!(
+        second.query_row("SELECT released FROM demo_mail_replay_v1", [], |r| r
+            .get::<_, u32>(0))?,
+        2
+    );
+    assert_eq!(second.query_row("SELECT count(*) FROM mail_ingestion_attempt_v1 WHERE source='demo:inbox.csv:b' AND status='failed'", [], |r| r.get::<_, u32>(0))?, 2);
+    Ok(())
+}

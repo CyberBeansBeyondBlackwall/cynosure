@@ -91,7 +91,11 @@ impl UserHost {
             return Ok(found);
         }
         let scope = self.chat.mail_decision_scope()?;
-        let runs = self.chat.mail_runs(&self.mail_run_prefix)?;
+        let mut runs = self.chat.mail_runs(&self.mail_run_prefix)?;
+        if let Some((_, run, sequence)) = self.chat.settled_retry()? {
+            runs.push((run, sequence));
+            runs.sort_unstable_by(|(a, _), (b, _)| a.0.cmp(&b.0));
+        }
         for (run, sequence) in runs {
             if sequence < sequence_cutoff
                 && let Some(evidence) = self.mail_decision(&scope, &run, sequence).await?
@@ -127,7 +131,14 @@ impl UserHost {
             return Ok(outcome);
         }
         let run = &exact_ref.invocation().run;
-        let Some(sequence) = self.chat.mail_sequence(&self.mail_run_prefix, run)? else {
+        let sequence = match self.chat.mail_sequence(&self.mail_run_prefix, run)? {
+            Some(sequence) => Some(sequence),
+            None => self
+                .chat
+                .settled_retry()?
+                .and_then(|(_, retry, sequence)| (&retry == run).then_some(sequence)),
+        };
+        let Some(sequence) = sequence else {
             return Ok(AttachMailRepeat::Stale);
         };
         let Some(evidence) = self

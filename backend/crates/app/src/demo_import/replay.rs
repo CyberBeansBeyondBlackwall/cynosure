@@ -20,7 +20,8 @@ pub struct ReleasedLetter {
 /// handle must not be passed to a model or a server route.
 pub struct ReplayIntake {
     // Same lock as the bulk and static importers, held until this handle drops.
-    _lock: File,
+    lock: Arc<File>,
+    path: std::path::PathBuf,
     db: Connection,
     memory: Arc<MemoryStore>,
     endpoint: PluginEndpoint,
@@ -66,7 +67,7 @@ impl ReplayIntake {
             return Err("replay requires a completed matching static import".into());
         }
         let endpoint = mail::register(&mut storage.open_channels()?)?;
-        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS demo_mail_replay_v1 (
@@ -91,12 +92,20 @@ impl ReplayIntake {
             return Err("different mail replay selection; use another scoped database".into());
         }
         Ok(Self {
-            _lock: lock,
+            lock: Arc::new(lock),
+            path,
             db,
             memory,
             endpoint,
             letters,
         })
+    }
+
+    pub(crate) fn lock_for(&self, storage: &UserStorage) -> Result<Arc<File>> {
+        if fs::canonicalize(&storage.path)? != self.path {
+            return Err("replay intake lock belongs to another database".into());
+        }
+        Ok(self.lock.clone())
     }
 
     /// Timing only: set the replay clock to this instant before releasing the
@@ -113,6 +122,21 @@ impl ReplayIntake {
         Ok(sequence.map(|seq| self.letters[released - 1].receipt(seq)))
     }
 
+    pub(crate) fn matches_frontier(
+        &self,
+        event: &cynosure_contract::types::Bindings,
+    ) -> Result<bool> {
+        let (released, _) = self.progress()?;
+        let Some(letter) = released.checked_sub(1).and_then(|i| self.letters.get(i)) else {
+            return Ok(false);
+        };
+        Ok(
+            matches!(&letter.value, Value::Record(fields) if fields == event)
+                && self.memory.reader().source(&letter.source)?.as_deref()
+                    == Some(&letter.original),
+        )
+    }
+
     /// Publish exactly one `mail.received` in selection order, or `None` at
     /// exhaustion. The caller must drain normal ingress before advancing the
     /// clock or calling again. This does not run or acknowledge the consumer.
@@ -124,6 +148,9 @@ impl ReplayIntake {
     /// already committed delivery. After an uncertain outcome, consult
     /// `last_released` and drain before calling again.
     pub fn release_next(&mut self) -> Result<Option<ReleasedLetter>> {
+        if crate::triage::replay::pending_recovery(&self.path)? {
+            return Err("cannot release later mail while the reserved retry is unsettled".into());
+        }
         let (released, _) = self.progress()?;
         let Some(letter) = self.letters.get(released) else {
             return Ok(None);

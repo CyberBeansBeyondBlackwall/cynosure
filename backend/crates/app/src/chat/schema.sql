@@ -115,3 +115,11 @@ CREATE TABLE IF NOT EXISTS mail_decision_repeat (
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS mail_decision_repeat_authority
     ON mail_decision_repeat(authority, received_at);
+
+CREATE TABLE IF NOT EXISTS mail_ingestion_recovery_v1 (
+    source TEXT PRIMARY KEY, singleton INTEGER NOT NULL UNIQUE CHECK (singleton=1),
+    sequence INTEGER NOT NULL CHECK (sequence>0), fingerprint TEXT NOT NULL,
+    original_run TEXT NOT NULL UNIQUE, original_revision INTEGER NOT NULL,
+    original_owner TEXT NOT NULL, run TEXT NOT NULL UNIQUE,
+    settled INTEGER NOT NULL DEFAULT 0 CHECK (settled IN (0,1))
+) STRICT;
