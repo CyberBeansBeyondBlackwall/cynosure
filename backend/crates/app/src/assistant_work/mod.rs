@@ -58,7 +58,10 @@ pub struct WorkStatus {
 pub struct WorkRun {
     pub id: String,
     pub at: String,
+    // What the assistant will do, in the future tense.
     pub label: String,
+    // The same action once the run is done, in the past tense.
+    pub done_label: String,
     pub state: WorkRunState,
     pub scenario: WorkScenario,
 }
@@ -164,17 +167,26 @@ pub(crate) async fn report(
     work.statuses = statuses.into_values().collect();
     let now = host.clock.now_ms();
     for run in host.work_schedule(zone, date).await? {
-        let (title, label, local_reminder) = match run.event.as_str() {
-            assignment_followup::EVENT => {
-                ("Контроль поручений", "Проверить поручения и сроки", true)
-            }
-            morning_digest::EVENT => ("Утренняя сводка", "Собрать утреннюю сводку", false),
+        let (title, label, done_label, local_reminder) = match run.event.as_str() {
+            assignment_followup::EVENT => (
+                "Контроль поручений",
+                "Проверю поручения и сроки",
+                "Проверил поручения и сроки",
+                true,
+            ),
+            morning_digest::EVENT => (
+                "Утренняя сводка",
+                "Соберу утреннюю сводку",
+                "Собрал утреннюю сводку",
+                false,
+            ),
             _ => continue,
         };
         work.plan.push(WorkRun {
             id: format!("{}:{}", run.id, run.at.timestamp_millis()),
             at: run.at.to_rfc3339(),
             label: label.into(),
+            done_label: done_label.into(),
             state: if run.triggered {
                 WorkRunState::Triggered
             } else if run.at.timestamp_millis() <= now {
