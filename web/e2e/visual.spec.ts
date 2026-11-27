@@ -32,6 +32,12 @@ test("phone starts with local Oswald in both scripts and remembers the selected 
     release();
   }
 
+  // The tab icon the page links to is served.
+  const icon = await page
+    .locator('link[rel="icon"]')
+    .evaluate((link: HTMLLinkElement) => link.href);
+  expect((await page.request.get(icon)).status()).toBe(200);
+
   const switcher = page.getByRole("button", { name: "Светлая тема" });
   await expect(switcher).toHaveAttribute("aria-pressed", "false");
   await expect(page.locator("html")).toHaveCSS("color-scheme", "dark");

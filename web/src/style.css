@@ -744,18 +744,6 @@ button.todo-drop:not(:focus-visible) {
   background: var(--event-fill, var(--calendar-violet-fill));
   border-inline-start: 3px solid var(--event-line, var(--calendar-violet));
 }
-.chat-day-entry[data-tone="1"] {
-  --event-line: var(--calendar-teal);
-  --event-fill: var(--calendar-teal-fill);
-}
-.chat-day-entry[data-tone="2"] {
-  --event-line: var(--calendar-gray);
-  --event-fill: var(--calendar-gray-fill);
-}
-.chat-day-entry[data-kind="free"]::before {
-  border: 1px dashed var(--strong-line);
-  background: none;
-}
 .chat-day-label {
   position: relative;
   display: block;
@@ -776,9 +764,6 @@ button.todo-drop:not(:focus-visible) {
 }
 .chat-day-label:hover {
   text-decoration: underline;
-}
-.chat-day-entry[data-kind="free"] .chat-day-label {
-  color: var(--muted);
 }
 .chat-quote,
 .chat-reply {
