@@ -1,3 +1,8 @@
+mod mail_decisions;
+pub use mail_decisions::{
+    AttachMailRepeat, MailDecisionEvidence, MailDecisionOrigin, MailDecisionRef,
+};
+
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},

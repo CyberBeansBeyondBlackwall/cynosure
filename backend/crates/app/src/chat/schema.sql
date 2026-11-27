@@ -100,3 +100,18 @@ CREATE TABLE IF NOT EXISTS chat_send_receipt (key TEXT PRIMARY KEY NOT NULL, mes
 CREATE TABLE IF NOT EXISTS authored_activation_viewed (
     activation INTEGER PRIMARY KEY REFERENCES authored_activation(sequence)
 );
+
+CREATE TABLE IF NOT EXISTS mail_decision_scope (
+    singleton INTEGER PRIMARY KEY CHECK (singleton=1),
+    scope TEXT NOT NULL
+) STRICT;
+INSERT OR IGNORE INTO mail_decision_scope VALUES (1, lower(hex(randomblob(16))));
+
+CREATE TABLE IF NOT EXISTS mail_decision_repeat (
+    letter_source TEXT PRIMARY KEY,
+    authority TEXT NOT NULL,
+    checkpoint_revision INTEGER NOT NULL,
+    received_at INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS mail_decision_repeat_authority
+    ON mail_decision_repeat(authority, received_at);

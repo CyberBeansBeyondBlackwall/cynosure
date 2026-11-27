@@ -28,7 +28,10 @@ pub mod widget_checks;
 pub mod workflow_repo;
 pub mod workflow_try;
 
-pub use host::{DemoClock, NoModel, UserHost, UserStorage};
+pub use host::{
+    AttachMailRepeat, DemoClock, MailDecisionEvidence, MailDecisionOrigin, MailDecisionRef,
+    NoModel, UserHost, UserStorage,
+};
 pub use web::{MockUser, WebConfig, router};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;

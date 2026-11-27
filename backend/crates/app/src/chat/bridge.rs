@@ -512,6 +512,7 @@ fn page(kind: DecisionKind, card: DecisionCard) -> DecisionPage {
         change_until: None,
         receipt: None,
         editable: None,
+        repeats: None,
     }
 }
 

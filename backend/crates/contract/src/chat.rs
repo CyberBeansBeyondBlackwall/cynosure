@@ -91,6 +91,15 @@ pub enum DecisionReceipt {
     },
 }
 
+/// Distinct repeat sources, excluding the original letter.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct DecisionRepeats {
+    pub count: u32,
+    /// Original receipt time of the latest repeat, in Unix milliseconds.
+    #[ts(type = "number")]
+    pub latest_received_at: i64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct DecisionPage {
     pub id: PageId,
@@ -111,6 +120,10 @@ pub struct DecisionPage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub editable: Option<bool>,
+    /// Display metadata only; never changes the frozen decision or its revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub repeats: Option<DecisionRepeats>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]

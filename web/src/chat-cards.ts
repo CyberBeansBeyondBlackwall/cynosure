@@ -27,6 +27,10 @@ export const rich = (parts: TextPart[], open: OpenProfile) =>
         ),
   );
 
+const repeatTime = new Intl.DateTimeFormat("ru", {
+  dateStyle: "short",
+  timeStyle: "short",
+});
 const outcomes = {
   approved: "Одобрено",
   rejected: "Отклонено",
@@ -91,6 +95,14 @@ function decision(page: DecisionPage, active: boolean, a: CardActions) {
     [
       h("div.chat-question", [
         h("h3", rich(card.question, a.profile)),
+        ...(page.repeats
+          ? [
+              h(
+                "p.muted",
+                `Прислали снова: ${page.repeats.count} · последний раз ${repeatTime.format(page.repeats.latest_received_at)}`,
+              ),
+            ]
+          : []),
         ...(card.extra?.length
           ? [h("p.muted", rich(card.extra, a.profile))]
           : []),

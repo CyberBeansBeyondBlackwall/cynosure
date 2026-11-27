@@ -235,6 +235,7 @@ pub fn typescript() -> String {
         DecisionState,
         DecisionCard,
         DecisionReceipt,
+        DecisionRepeats,
         DecisionPage,
         DoneWithoutYou,
         DayEntry,

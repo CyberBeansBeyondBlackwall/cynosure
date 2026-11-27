@@ -1,0 +1,204 @@
+use cynosure_contract::channel::{InvocationRef, RunId};
+
+use super::*;
+use crate::{
+    host::{AttachMailRepeat, MailDecisionRef},
+    mail,
+};
+
+impl ChatStore {
+    pub(crate) fn mail_decision_scope(&self) -> Result<String> {
+        let db = self.0.lock().expect("chat database lock");
+        Ok(db.query_row(
+            "SELECT scope FROM mail_decision_scope WHERE singleton=1",
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub(crate) fn mail_runs(&self, triage_prefix: &str) -> Result<Vec<(RunId, u64)>> {
+        let db = self.0.lock().expect("chat database lock");
+        let mut stmt = db.prepare(
+            "SELECT c.run, route.activation FROM checkpoints c
+             LEFT JOIN authored_event_reservation r ON r.run=c.run
+             LEFT JOIN authored_event_route route
+               ON route.activation=r.activation AND route.plugin=?2 AND route.event=?3
+             WHERE substr(c.run,1,length(?1)+1)=?1||':' OR route.activation IS NOT NULL
+             ORDER BY c.run",
+        )?;
+        let mut result = Vec::new();
+        for row in stmt.query_map(params![triage_prefix, mail::PLUGIN, mail::RECEIVED], |r| {
+            Ok((RunId(r.get(0)?), r.get::<_, Option<i64>>(1)?))
+        })? {
+            let (run, activation) = row?;
+            if let Some(sequence) = event_sequence(triage_prefix, &run, activation) {
+                result.push((run, sequence));
+            }
+        }
+        Ok(result)
+    }
+
+    pub(crate) fn mail_sequence(&self, triage_prefix: &str, run: &RunId) -> Result<Option<u64>> {
+        let db = self.0.lock().expect("chat database lock");
+        let activation = db
+            .query_row(
+                "SELECT r.activation FROM authored_event_reservation r JOIN authored_event_route a
+               ON a.activation=r.activation WHERE r.run=?1 AND a.plugin=?2 AND a.event=?3",
+                params![run.0, mail::PLUGIN, mail::RECEIVED],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(event_sequence(triage_prefix, run, activation))
+    }
+
+    pub(crate) fn checkpoint_revision(&self, run: &RunId) -> Result<Option<i64>> {
+        checkpoint_revision(&self.0.lock().expect("chat database lock"), run)
+    }
+
+    pub(crate) fn mail_ask_sequence(&self, invocation: &InvocationRef) -> Result<Option<u64>> {
+        let db = self.0.lock().expect("chat database lock");
+        let sequence = db
+            .query_row(
+                "SELECT sequence FROM messages WHERE plugin='web' AND direction='outbound'
+              AND json_extract(payload,'$.kind')='command' AND json_extract(payload,'$.node')='ask'
+              AND json_extract(payload,'$.invocation.run')=?1
+              AND json_extract(payload,'$.invocation.invocation')=?2 ORDER BY sequence LIMIT 1",
+                params![invocation.run.0, invocation.invocation.0],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?;
+        Ok(sequence.map(u64::try_from).transpose()?)
+    }
+
+    pub(crate) fn live_mail_metadata(
+        &self,
+        exact: &MailDecisionRef,
+    ) -> Result<Option<Option<DecisionRepeats>>> {
+        let mut db = self.0.lock().expect("chat database lock");
+        let tx = db.transaction()?;
+        if !live(&tx, exact)? {
+            return Ok(None);
+        }
+        Ok(Some(metadata(&tx, &exact.authority)?))
+    }
+
+    pub(crate) fn mail_repeat_replay(
+        &self,
+        source: &str,
+        exact: &MailDecisionRef,
+    ) -> Result<Option<AttachMailRepeat>> {
+        replay(&self.0.lock().expect("chat database lock"), source, exact)
+    }
+
+    pub(crate) fn attach_mail_repeat(
+        &self,
+        source: &str,
+        at: i64,
+        exact: &MailDecisionRef,
+    ) -> Result<AttachMailRepeat> {
+        // IMMEDIATE takes SQLite's writer lock before rechecking both the
+        // executor checkpoint and the reply journal. A pending web reply can
+        // exist durably before the checkpoint moves. Neither may slip in
+        // between this check and committing membership + chat projection.
+        self.write(|db| {
+            if let Some(outcome) = replay(db, source, exact)? {
+                return Ok(outcome);
+            }
+            if !live(db, exact)? {
+                return Ok(AttachMailRepeat::Stale);
+            }
+            let key = serde_json::to_string(&exact.authority)?;
+            db.execute(
+                "INSERT INTO mail_decision_repeat VALUES (?1,?2,?3,?4)",
+                params![source, key, exact.revision, at],
+            )?;
+            let binding = db
+                .query_row(
+                    "SELECT message,page FROM chat_binding WHERE source=?1",
+                    [&key],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                )
+                .optional()?;
+            if let Some((message, page)) = binding {
+                let id = PageId(Uuid::parse_str(&page)?);
+                let link = ChatLink {
+                    message: MessageId(Uuid::parse_str(&message)?),
+                    page: Some(id),
+                };
+                let mut current = lookup(db, link)?.ok_or("missing repeat presentation")?;
+                let page = current.body.page_mut(id).ok_or("missing repeat page")?;
+                page.repeats = metadata(db, &exact.authority)?;
+                append(db, &current, None)?;
+            }
+            Ok(AttachMailRepeat::Attached)
+        })
+    }
+}
+
+fn event_sequence(triage_prefix: &str, run: &RunId, activation: Option<i64>) -> Option<u64> {
+    // Run IDs for these two durable dispatchers end in the journal position
+    // they consumed. Authored runs must also have a matching mail reservation.
+    run.0
+        .strip_prefix(triage_prefix)
+        .and_then(|s| s.strip_prefix(':'))
+        .or_else(|| {
+            run.0
+                .strip_prefix(&format!("{}/", crate::chat::event_reader(activation?)))
+        })?
+        .parse::<u64>()
+        .ok()
+        .filter(|seq| *seq != 0)
+}
+
+fn checkpoint_revision(db: &Connection, run: &RunId) -> Result<Option<i64>> {
+    Ok(db
+        .query_row(
+            "SELECT revision FROM checkpoints WHERE run=?1",
+            [&run.0],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+fn live(db: &Connection, exact: &MailDecisionRef) -> Result<bool> {
+    let invocation = exact.invocation();
+    if checkpoint_revision(db, &invocation.run)? != Some(exact.revision) {
+        return Ok(false);
+    }
+    if matches!(exact.authority, Authority::Ask { .. }) {
+        let answered: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE plugin='web' AND direction='inbound'
+              AND json_extract(payload,'$.kind')='result'
+              AND json_extract(payload,'$.invocation.run')=?1
+              AND json_extract(payload,'$.invocation.invocation')=?2)",
+            params![invocation.run.0, invocation.invocation.0],
+            |row| row.get(0),
+        )?;
+        return Ok(!answered);
+    }
+    Ok(true)
+}
+
+fn replay(
+    db: &Connection,
+    source: &str,
+    exact: &MailDecisionRef,
+) -> Result<Option<AttachMailRepeat>> {
+    let key = serde_json::to_string(&exact.authority)?;
+    Ok(db.query_row(
+        "SELECT authority=?2 AND checkpoint_revision=?3 FROM mail_decision_repeat WHERE letter_source=?1",
+        params![source, key, exact.revision], |r| {
+            Ok(if r.get::<_, bool>(0)? { AttachMailRepeat::AlreadyAttached } else { AttachMailRepeat::SourceConflict })
+        },
+    ).optional()?)
+}
+
+pub(super) fn metadata(db: &Connection, authority: &Authority) -> Result<Option<DecisionRepeats>> {
+    if matches!(authority, Authority::Structure { .. }) {
+        return Ok(None);
+    }
+    Ok(db.query_row(
+        "SELECT COUNT(*), MAX(received_at) FROM mail_decision_repeat WHERE authority=?1 HAVING COUNT(*) > 0",
+        [serde_json::to_string(authority)?], |r| Ok(DecisionRepeats { count: r.get(0)?, latest_received_at: r.get(1)? }),
+    ).optional()?)
+}

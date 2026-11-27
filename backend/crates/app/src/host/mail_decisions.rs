@@ -1,0 +1,226 @@
+//! A repeat is evidence on an existing decision, not another executor input.
+use chrono::DateTime;
+use cynosure_contract::{
+    approval::ApprovalRequest,
+    channel::{Direction, InvocationRef, Payload, RunId, StreamKey},
+    chat::DecisionRepeats,
+    journal::Journal,
+    types::{Bindings, Value},
+};
+use cynosure_flow_executor::{Error as FlowError, Status};
+use sha2::{Digest, Sha256};
+
+use super::UserHost;
+use crate::{Result, chat::Authority, mail, triage, web_ask};
+
+/// Keep this value on the trusted side of the tool boundary. The tool sees
+/// only `id()` and evidence; resolve its choice against the listed snapshots.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MailDecisionRef {
+    scope: String,
+    pub(crate) authority: Authority,
+    pub(crate) revision: i64,
+}
+
+impl MailDecisionRef {
+    pub fn invocation(&self) -> &InvocationRef {
+        match &self.authority {
+            Authority::Approval(invocation) | Authority::Ask { invocation, .. } => invocation,
+            Authority::Structure { .. } => unreachable!("mail authority"),
+        }
+    }
+
+    pub fn id(&self) -> String {
+        let key = serde_json::to_vec(&(&self.scope, &self.authority, self.revision))
+            .expect("serializable mail decision reference");
+        format!("mail-decision:{:x}", Sha256::digest(key))
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct MailDecisionEvidence {
+    pub exact_ref: MailDecisionRef,
+    pub original: MailDecisionOrigin,
+    /// The typed, frozen request, not text scraped from its presentation.
+    pub request: ApprovalRequest,
+    pub repeats: Option<DecisionRepeats>,
+}
+
+#[derive(Clone, Debug)]
+pub struct MailDecisionOrigin {
+    pub letter_source: String,
+    pub original_received_at: i64,
+    pub sender: String,
+    pub subject: String,
+    /// Bounded excerpt of the actual inbound mail, not a matching rule.
+    pub body_excerpt: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttachMailRepeat {
+    Attached,
+    /// A retry of the same committed membership, including after it closed.
+    AlreadyAttached,
+    /// The snapshot no longer represents an outstanding authority. Refresh
+    /// and reason again; no membership or card was created.
+    Stale,
+    /// The original is not a repeat of itself.
+    Original,
+    /// A source can only be attached once, to one exact authority.
+    SourceConflict,
+}
+
+impl UserHost {
+    /// List at most 64 outstanding authorities in stable run order, including
+    /// authorities not yet published in chat. Chat pages never determine liveness.
+    pub async fn list_mail_decisions(&self, limit: usize) -> Result<Vec<MailDecisionEvidence>> {
+        let limit = limit.min(64);
+        let mut found = Vec::new();
+        if limit == 0 {
+            return Ok(found);
+        }
+        let scope = self.chat.mail_decision_scope()?;
+        let runs = self.chat.mail_runs(&self.mail_run_prefix)?;
+        for (run, sequence) in runs {
+            if let Some(evidence) = self.mail_decision(&scope, &run, sequence).await? {
+                found.push(evidence);
+                if found.len() == limit {
+                    break;
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// Attach an already-chosen repeat by durable transport/source identity and
+    /// its original receipt time in UTC milliseconds. This performs no match,
+    /// approval, invocation, or publication of a new card.
+    pub async fn attach_mail_repeat(
+        &self,
+        letter_source: &str,
+        original_received_at: i64,
+        exact_ref: &MailDecisionRef,
+    ) -> Result<AttachMailRepeat> {
+        if letter_source.trim().is_empty() {
+            return Err("empty repeat source".into());
+        }
+        let _guard = self.chat_sync.lock().await;
+        let scope = self.chat.mail_decision_scope()?;
+        if exact_ref.scope != scope {
+            return Ok(AttachMailRepeat::Stale);
+        }
+        if let Some(outcome) = self.chat.mail_repeat_replay(letter_source, exact_ref)? {
+            return Ok(outcome);
+        }
+        let run = &exact_ref.invocation().run;
+        let Some(sequence) = self.chat.mail_sequence(&self.mail_run_prefix, run)? else {
+            return Ok(AttachMailRepeat::Stale);
+        };
+        let Some(evidence) = self
+            .mail_decision(&scope, run, sequence)
+            .await?
+            .filter(|e| e.exact_ref == *exact_ref)
+        else {
+            return Ok(AttachMailRepeat::Stale);
+        };
+        if letter_source == evidence.original.letter_source {
+            return Ok(AttachMailRepeat::Original);
+        }
+        self.chat
+            .attach_mail_repeat(letter_source, original_received_at, exact_ref)
+    }
+
+    async fn mail_decision(
+        &self,
+        scope: &str,
+        run: &RunId,
+        sequence: u64,
+    ) -> Result<Option<MailDecisionEvidence>> {
+        // The executor validates its pinned catalog/slots. Read the revision
+        // first; the SQLite check after status rejects any intervening change.
+        let Some(revision) = self.chat.checkpoint_revision(run)? else {
+            return Ok(None);
+        };
+        let (request, authority) = match self.executor.status(run).await {
+            Ok(Status::AwaitingApproval(request)) if request.node.plugin == triage::STUB => {
+                let authority = Authority::Approval(request.invocation.clone());
+                (request, authority)
+            }
+            Ok(Status::AwaitingReply { request })
+                if request.node == web_ask::registration().key =>
+            {
+                let Some(sequence) = self.chat.mail_ask_sequence(&request.invocation)? else {
+                    return Ok(None);
+                };
+                let authority = Authority::Ask {
+                    sequence,
+                    invocation: request.invocation.clone(),
+                };
+                (request, authority)
+            }
+            Ok(_) | Err(FlowError::MissingRun | FlowError::CatalogChanged) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let exact_ref = MailDecisionRef {
+            scope: scope.into(),
+            authority,
+            revision,
+        };
+        let Some(original) = self.mail_origin(sequence).await? else {
+            return Ok(None);
+        };
+        let Some(repeats) = self.chat.live_mail_metadata(&exact_ref)? else {
+            return Ok(None);
+        };
+        Ok(Some(MailDecisionEvidence {
+            exact_ref,
+            original,
+            request,
+            repeats,
+        }))
+    }
+
+    async fn mail_origin(&self, sequence: u64) -> Result<Option<MailDecisionOrigin>> {
+        let stream = StreamKey {
+            plugin: mail::PLUGIN.into(),
+            direction: Direction::Inbound,
+        };
+        let Some(envelope) = self
+            .journal
+            .read_after(stream, sequence - 1, 1)
+            .await?
+            .pop()
+            .filter(|e| e.sequence == sequence)
+        else {
+            return Ok(None);
+        };
+        match envelope.payload {
+            Payload::Event {
+                event,
+                run: None,
+                value: Value::Record(fields),
+            } if event == mail::RECEIVED => Ok(Some(origin(&fields)?)),
+            _ => Ok(None),
+        }
+    }
+}
+
+fn origin(fields: &Bindings) -> Result<MailDecisionOrigin> {
+    let text = |key| match fields.get(key) {
+        Some(Value::Text(s)) => Ok(s.as_str()),
+        _ => Err("missing mail evidence field"),
+    };
+    let Some(Value::Time(at)) = fields.get("received") else {
+        return Err("missing mail receive time".into());
+    };
+    Ok(MailDecisionOrigin {
+        letter_source: text("source")?.into(),
+        original_received_at: DateTime::parse_from_rfc3339(at)?.timestamp_millis(),
+        sender: text("from_email")?.into(),
+        subject: text("subject")?.into(),
+        body_excerpt: text("body")?.chars().take(1600).collect(),
+    })
+}
+
+#[cfg(test)]
+mod tests;

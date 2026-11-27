@@ -102,6 +102,7 @@ async fn sends_only_opted_in_creations_and_keeps_independent_positions() {
                     change_until: None,
                     receipt: None,
                     editable: None,
+                    repeats: None,
                 }],
             },
             Some(notice.into()),

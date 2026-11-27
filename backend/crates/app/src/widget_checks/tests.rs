@@ -77,6 +77,7 @@ fn page(question: ChatText, extra: Option<ChatText>, caption: &str, draft: &str)
         change_until: None,
         receipt: None,
         editable: None,
+        repeats: None,
     }
 }
 

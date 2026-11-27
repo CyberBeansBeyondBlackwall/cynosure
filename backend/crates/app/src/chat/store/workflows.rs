@@ -99,6 +99,7 @@ impl ChatStore {
         change_until: None,
             receipt: None,
         editable: None,
+            repeats: None,
                     }],
                 },
                 reply_to,

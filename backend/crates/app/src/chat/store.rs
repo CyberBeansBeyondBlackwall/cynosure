@@ -1,4 +1,5 @@
 mod automation;
+mod mail_decisions;
 #[cfg(unix)]
 mod preferences;
 pub(crate) mod workflows;
@@ -402,6 +403,11 @@ impl ChatStore {
                     morning.sort_by_key(rank);
                 }
             }
+            for (authority, page) in pages {
+                if let Some(projected) = body.page_mut(page.id) {
+                    projected.repeats = mail_decisions::metadata(db, authority)?;
+                }
+            }
             let message = insert(db, at, body, None, notification)?;
             for (origin, page) in moved {
                 db.execute(
@@ -573,6 +579,7 @@ impl ChatStore {
                     p.previous_drafts.push(draft);
                 }
                 p.card = card;
+                p.repeats = mail_decisions::metadata(db, &next)?;
                 db.execute(
                     "UPDATE chat_binding SET source=?1 WHERE page=?2",
                     params![serde_json::to_string(&next)?, id.0.to_string()],
@@ -867,6 +874,7 @@ mod tests {
             change_until: None,
             receipt: None,
             editable: None,
+            repeats: None,
         };
         let decided = DecisionPage {
             id: PageId(Uuid::new_v4()),

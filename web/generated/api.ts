@@ -24,6 +24,11 @@ export type DecisionKind = "draft_review" | "exact_approval" | "structure";
 export type DecisionState = "pending" | "approved" | "rejected" | "revising" | "closed";
 export type DecisionCard = { question: Array<TextPart>, extra: Array<TextPart> | null, draft: ChatDraft | null, yes_label: string, no_label: string, };
 export type DecisionReceipt = { "kind": "failed", action: string, } | { "kind": "completed", action: string, at_ms: number, };
+export type DecisionRepeats = { count: number,
+/**
+ * Original receipt time of the latest repeat, in Unix milliseconds.
+ */
+latest_received_at: number, };
 export type DecisionPage = { id: PageId, revision: number, kind: DecisionKind, card: DecisionCard, previous_drafts: Array<ChatDraft>, state: DecisionState, undoable: boolean,
 /**
  * Unix milliseconds; only present while an exact decision can be changed.
@@ -32,7 +37,11 @@ change_until?: number,
 /**
  * Presentation only; never authorizes a release or supplies delivery evidence.
  */
-receipt?: DecisionReceipt, editable?: boolean, };
+receipt?: DecisionReceipt, editable?: boolean,
+/**
+ * Display metadata only; never changes the frozen decision or its revision.
+ */
+repeats?: DecisionRepeats, };
 export type DoneWithoutYou = { action: Array<TextPart>, reason: Array<TextPart>, rule: string, };
 export type DayEntry = { "kind": "meeting", title: string, start: string, end: string,
 /**

@@ -58,6 +58,7 @@ import {
   dayView,
   meetingFallback,
 } from "./chat-day";
+import { openDecisionGroups } from "./chat-decisions";
 import { chatIcon, chatTicks } from "./chat-icon";
 import {
   accountHeaders,
@@ -1236,55 +1237,51 @@ export function mountChat(
       command === "/день" &&
       body.kind === "service" &&
       plain(body.text) === "День";
-    const deck = (source = message, pendingOnly = false) =>
-      decisionDeck(
-        pages(source.body).filter((p) => !pendingOnly || p.state === "pending"),
-        selected.get(source.id),
-        {
-          profile,
-          select: (page) => {
-            selected.set(source.id, page);
-            render();
-          },
-          discuss: (page) => discuss({ message: source.id, page: page.id }),
-          decide: (page, selection) => void answer(source, page, selection),
-          blocked: (page) =>
-            deciding.has(page.id) ||
-            !!outbox
-              ?.entries()
-              .some(
-                (e) =>
-                  !e.failed &&
-                  e.kind === "decision" &&
-                  e.body.target.page === page.id,
-              ),
-          status: (page) =>
-            outbox
-              ?.entries()
-              .filter(
-                (e) => e.kind === "decision" && e.body.target.page === page.id,
-              )
-              .map(entryStatus)
-              .at(-1),
-          when: (ms) =>
-            source.body.kind === "morning"
-              ? new Intl.DateTimeFormat("ru", {
-                  timeStyle: "short",
-                  timeZone: source.body.time_zone,
-                }).format(ms)
-              : localTime.format(ms),
-          edit: (page) => {
-            if (!page.card.draft) return;
-            error = null;
-            show({
-              kind: "decision-edit",
-              message: source,
-              page,
-              text: page.card.draft.text,
-            });
-          },
+    const deck = (source = message, shown = pages(source.body)) =>
+      decisionDeck(shown, selected.get(source.id), {
+        profile,
+        select: (page) => {
+          selected.set(source.id, page);
+          render();
         },
-      );
+        discuss: (page) => discuss({ message: source.id, page: page.id }),
+        decide: (page, selection) => void answer(source, page, selection),
+        blocked: (page) =>
+          deciding.has(page.id) ||
+          !!outbox
+            ?.entries()
+            .some(
+              (e) =>
+                !e.failed &&
+                e.kind === "decision" &&
+                e.body.target.page === page.id,
+            ),
+        status: (page) =>
+          outbox
+            ?.entries()
+            .filter(
+              (e) => e.kind === "decision" && e.body.target.page === page.id,
+            )
+            .map(entryStatus)
+            .at(-1),
+        when: (ms) =>
+          source.body.kind === "morning"
+            ? new Intl.DateTimeFormat("ru", {
+                timeStyle: "short",
+                timeZone: source.body.time_zone,
+              }).format(ms)
+            : localTime.format(ms),
+        edit: (page) => {
+          if (!page.card.draft) return;
+          error = null;
+          show({
+            kind: "decision-edit",
+            message: source,
+            page,
+            text: page.card.draft.text,
+          });
+        },
+      });
     const decisionSection = () =>
       h("div.chat-section", [
         sectionTitle(
@@ -1378,12 +1375,12 @@ export function mountChat(
         ...scenarioList(scenarios, scenarioError, openScenario),
       ]);
     if (decisionsCommand) {
-      const pending = log
-        .ordered()
-        .filter((m) => pages(m.body).some((p) => p.state === "pending"));
+      const pending = openDecisionGroups(log.ordered(), (m) => pages(m.body));
       content = h("section.chat-section", [
         sectionTitle("Решения", "decision", pending.length > 0),
-        ...pending.map((m) => h("div", { key: m.id }, [deck(m, true)])),
+        ...pending.map(({ source, pages: shown }) =>
+          h("div", { key: shown[0].id }, [deck(source, shown)]),
+        ),
         ...(pending.length
           ? []
           : [h("p.chat-section-empty.muted", "Нет решений.")]),
