@@ -177,12 +177,18 @@ pub(crate) async fn publish_command(host: &UserHost, command: &ReceivedCommand) 
                     end: meeting.end,
                 });
             }
+            let done = morning_digest::completed_rows(
+                host,
+                &command.invocation().run,
+                &digest.scheduled_at,
+            )
+            .await?;
             let pages = super::bridge::update_existing(host).await?;
             let body = ChatBody::Morning {
                 date: digest.date,
                 time_zone: digest.time_zone,
                 pages: pages.iter().map(|(_, page)| page.clone()).collect(),
-                done: vec![],
+                done,
                 day,
             };
             (body, Some("Утренняя сводка".into()), pages)

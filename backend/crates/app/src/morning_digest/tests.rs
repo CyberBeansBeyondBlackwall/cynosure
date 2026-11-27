@@ -268,3 +268,185 @@ async fn wait<T, F: Future<Output = Option<T>>>(mut poll: impl FnMut() -> F) -> 
     .await
     .unwrap()
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scheduled_chat_keeps_one_authority_per_page_and_reports_only_windowed_receipts() {
+    use cynosure_contract::chat::{ChatBody, ChatLink, DecisionState, plain};
+
+    let friday = at("2026-12-11T08:30:00+03:00");
+    let monday = at("2026-12-14T08:30:00+03:00");
+    let clock = Arc::new(TestClock(AtomicI64::new(friday.timestamp_millis() - 1000)));
+    std::fs::create_dir_all("tmp").unwrap();
+    let dir = tempfile::tempdir_in("tmp").unwrap();
+    let storage = UserStorage::new(dir.path().join("chat-digest.sqlite"), clock.clone())
+        .unwrap()
+        .with_scheduler(
+            scheduler::Config::new("Europe/Moscow", [(EVENT.into(), Some(flow()))].into()).unwrap(),
+        );
+    let host = UserHost::open(&storage, Arc::new(NoModel), |_| Ok(())).unwrap();
+    let ask = |name: &'static str| {
+        let host = &host;
+        async move {
+            let run = RunId(name.into());
+            host.start(
+                run.clone(),
+                manual(crate::web_ask::registration().key),
+                Start::Manual(
+                    [(
+                        "draft".into(),
+                        crate::web_ask::draft_value(api::MessageDraft {
+                            recipient: "Fixture recipient".into(),
+                            text: name.into(),
+                        }),
+                    )]
+                    .into(),
+                ),
+            )
+            .await
+            .unwrap();
+            assert!(matches!(
+                host.poll_run(&run).await.unwrap().status,
+                Status::AwaitingReply { .. }
+            ));
+        }
+    };
+    let create = RunId("weekday-schedule".into());
+    host.start(
+        create.clone(),
+        manual(NodeKey {
+            plugin: scheduler::PLUGIN.into(),
+            name: "create".into(),
+        }),
+        Start::Manual(
+            [
+                ("event".into(), Value::Text(EVENT.into())),
+                ("expression".into(), Value::Text("30 8 * * 1-5".into())),
+            ]
+            .into(),
+        ),
+    )
+    .await
+    .unwrap();
+    let drive = || {
+        tokio::spawn({
+            let host = host.clone();
+            async move { host.drive().await }
+        })
+    };
+    let history = || host.chat.history(None, 100).unwrap().messages;
+    let morning = |date: &'static str| async move {
+        wait(|| async {
+            history()
+                .into_iter()
+                .find(|m| matches!(&m.body, ChatBody::Morning { date: d, .. } if d == date))
+        })
+        .await
+    };
+    ask("Already-published review").await;
+    let driver = drive();
+    let original = wait(|| async {
+        history()
+            .into_iter()
+            .find(|m| matches!(m.body, ChatBody::Decisions { .. }))
+    })
+    .await;
+    let original_link = ChatLink {
+        message: original.id,
+        page: Some(original.body.pages()[0].id),
+    };
+    wait(|| async {
+        matches!(
+            host.status(&create).await.unwrap(),
+            Status::Completed { .. }
+        )
+        .then_some(())
+    })
+    .await;
+    clock.0.store(friday.timestamp_millis(), Ordering::Relaxed);
+    let first = morning("2026-12-11").await;
+    assert!(
+        matches!(first.body, ChatBody::Morning { pages, done, .. } if pages.is_empty() && done.is_empty())
+    );
+    driver.abort();
+    let _ = driver.await;
+
+    // Both reviews are already live at the owner but have never been projected.
+    ask("First unpublished review").await;
+    ask("Second unpublished review").await;
+    assert_eq!(history().len(), 2);
+    let receipt = |id: &str, time| CompletedEffect {
+        id: format!("fixture/{id}"),
+        completed_at_ms: time,
+        action: plain(id),
+        reason: plain("Matched the user's opted-in rule"),
+        rule: RuleProvenance {
+            id: "fixture-rule".into(),
+            revision: "7".into(),
+            label: "Use the opted-in rule".into(),
+        },
+    };
+    for (id, time) in [
+        ("Previous boundary", friday.timestamp_millis()),
+        ("Weekend completion", friday.timestamp_millis() + 1),
+        ("Weekend completion", friday.timestamp_millis() + 1),
+        ("Current boundary", monday.timestamp_millis()),
+        ("After scheduled time", monday.timestamp_millis() + 1),
+    ] {
+        record_completed_effect(&host, &receipt(id, time))
+            .await
+            .unwrap();
+    }
+    // Wake later. The effect window still ends at the scheduled instant.
+    clock
+        .0
+        .store(monday.timestamp_millis() + 60_000, Ordering::Relaxed);
+    let driver = drive();
+    let current = morning("2026-12-14").await;
+    assert_eq!(history().len(), 3);
+    let ChatBody::Morning { pages, done, .. } = &current.body else {
+        unreachable!()
+    };
+    assert_eq!(pages.len(), 2);
+    assert!(pages.iter().all(|p| p.state == DecisionState::Pending));
+    let mut drafts = pages
+        .iter()
+        .map(|p| p.card.draft.as_ref().unwrap().text.as_str())
+        .collect::<Vec<_>>();
+    drafts.sort_unstable();
+    assert_eq!(
+        drafts,
+        ["First unpublished review", "Second unpublished review"]
+    );
+    assert_eq!(
+        done.iter().map(|d| d.action.clone()).collect::<Vec<_>>(),
+        [plain("Weekend completion"), plain("Current boundary")]
+    );
+    assert_eq!(done[0].reason, plain("Matched the user's opted-in rule"));
+    assert_eq!(done[0].rule, "Use the opted-in rule");
+
+    ask("Later review").await;
+    let later = wait(|| async {
+        history()
+            .into_iter()
+            .find(|m| m.id != original.id && matches!(m.body, ChatBody::Decisions { .. }))
+    })
+    .await;
+    assert_eq!(later.body.pages().len(), 1);
+    let after = history();
+    assert_eq!(after.len(), 4);
+    assert_eq!(
+        after.iter().find(|m| m.id == current.id).unwrap().body,
+        current.body
+    );
+    assert_eq!(
+        after
+            .iter()
+            .find(|m| m.id == original_link.message)
+            .unwrap()
+            .body
+            .pages()[0]
+            .id,
+        original_link.page.unwrap()
+    );
+    driver.abort();
+}

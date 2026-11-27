@@ -1,5 +1,6 @@
 //! Opt-in, deterministic morning digest. The scheduler owns cadence.
 mod collect;
+mod completed;
 mod widget;
 
 use chrono_tz::Tz;
@@ -14,6 +15,7 @@ use cynosure_plugin_channels::{Channels, PluginEndpoint};
 
 use crate::{Result, UserHost, scheduler};
 
+pub use completed::{CompletedEffect, RuleProvenance, record_completed_effect};
 pub use widget::{DigestDay, DigestMeeting, DigestOverdue};
 pub(crate) use widget::{WIDGET, latest, widget_registration};
 
@@ -124,6 +126,8 @@ impl Installed {
                     },
                 )
                 .await?;
+            self.advance_to_presentation(host, &command.invocation().run)
+                .await?;
             if !self
                 .endpoint
                 .acknowledge(cursor, command.sequence())
@@ -139,3 +143,40 @@ impl Installed {
 
 #[cfg(test)]
 mod tests;
+
+impl Installed {
+    async fn advance_to_presentation(
+        &self,
+        host: &UserHost,
+        run: &cynosure_contract::channel::RunId,
+    ) -> Result<()> {
+        use cynosure_flow_executor::Status;
+
+        // Stage the morning web command before the driver projects standalone
+        // pages. Only advance the digest's own read/presentation transitions.
+        let mut status = host.status(run).await?;
+        loop {
+            match status {
+                Status::AwaitingReply { ref request }
+                    if request.node == collect_registration().key => {}
+                Status::Ready { ref node } if node == WIDGET => (),
+                _ => return Ok(()),
+            }
+            let step = host.poll_run(run).await?;
+            if !step.progressed {
+                return Ok(());
+            }
+            status = step.status;
+        }
+    }
+}
+
+pub(crate) async fn completed_rows(
+    host: &UserHost,
+    run: &cynosure_contract::channel::RunId,
+    scheduled_at: &str,
+) -> Result<Vec<cynosure_contract::chat::DoneWithoutYou>> {
+    let at = chrono::DateTime::parse_from_rfc3339(scheduled_at)?.to_utc();
+    let previous = scheduler::previous_occurrence(host.journal.as_ref(), run, EVENT).await?;
+    completed::between(host.journal.as_ref(), previous, at).await
+}

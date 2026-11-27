@@ -134,3 +134,57 @@ impl Installed {
 
 #[cfg(test)]
 mod tests;
+
+/// Resolve an occurrence's predecessor from the trigger journal (not the
+/// mutable schedule, which may already have advanced or been edited).
+pub(crate) async fn previous_occurrence(
+    journal: &dyn Journal,
+    run: &RunId,
+    event_name: &str,
+) -> Result<Option<chrono::DateTime<chrono::Utc>>> {
+    use cynosure_contract::types::Value;
+
+    let Some(sequence) = run.0.strip_prefix(&format!("{TRIGGERS}:")) else {
+        return Ok(None);
+    };
+    let sequence: u64 = sequence.parse()?;
+    let stream = StreamKey {
+        plugin: PLUGIN.into(),
+        direction: Direction::Inbound,
+    };
+    let mut previous = BTreeMap::new();
+    let mut cursor = 0;
+    loop {
+        let rows = journal.read_after(stream.clone(), cursor, 128).await?;
+        if rows.is_empty() {
+            break;
+        }
+        for row in rows {
+            cursor = row.sequence;
+            if let Payload::Event {
+                event,
+                run: None,
+                value: Value::Record(fields),
+            } = row.payload
+                && event == event_name
+            {
+                let (Some(Value::Text(id)), Some(Value::Time(at))) =
+                    (fields.get("schedule_id"), fields.get("scheduled_at"))
+                else {
+                    return Err("invalid scheduler occurrence".into());
+                };
+                if cursor == sequence {
+                    return Ok(previous.remove(id));
+                }
+                previous.insert(
+                    id.clone(),
+                    chrono::DateTime::parse_from_rfc3339(at)?.to_utc(),
+                );
+            }
+            if cursor >= sequence {
+                return Err("missing matching scheduler occurrence".into());
+            }
+        }
+    }
+    Err("missing scheduler occurrence".into())
+}
