@@ -1,8 +1,8 @@
-use super::{MockUser, SelectedUser, WebError, WebResult};
+use super::{SelectedUser, WebError, WebResult};
 use axum::{Json, Router, routing::get};
 use cynosure_contract::chat::ChatDay;
 
-pub(super) fn routes() -> Router<MockUser> {
+pub(super) fn routes() -> Router {
     Router::new().route("/chat/day", get(latest))
 }
 

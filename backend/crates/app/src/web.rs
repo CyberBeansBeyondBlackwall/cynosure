@@ -1,15 +1,19 @@
+mod access;
 mod assistant_work;
 mod chat;
 mod day;
 pub(crate) mod entity_profile;
 pub(crate) mod inbox;
 mod memory;
+mod mini_app;
 #[cfg(unix)]
 mod preferences;
 mod todo;
 mod workflows;
 
-use std::{path::PathBuf, sync::Arc};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
+
+pub use access::WebConfig;
 
 use axum::{
     Json, Router,
@@ -68,14 +72,14 @@ impl MockUser {
 
 struct SelectedUser(MockUser);
 
-impl FromRequestParts<MockUser> for SelectedUser {
+impl FromRequestParts<()> for SelectedUser {
     type Rejection = WebError;
 
-    async fn from_request_parts(
-        parts: &mut Parts,
-        state: &MockUser,
-    ) -> Result<Self, Self::Rejection> {
-        // Replace this resolver with authenticated account -> provisioned host.
+    async fn from_request_parts(parts: &mut Parts, _state: &()) -> Result<Self, Self::Rejection> {
+        let state = parts
+            .extensions
+            .get::<MockUser>()
+            .ok_or(WebError(StatusCode::UNAUTHORIZED, "account required"))?;
         // An outbox scope is an assertion about the selected account, never
         // a credential or a selector. Check it in the authenticated request.
         if parts
@@ -90,6 +94,16 @@ impl FromRequestParts<MockUser> for SelectedUser {
 }
 
 pub fn router(user: MockUser, assets: PathBuf) -> Router {
+    build_router(user, assets, None, None, HashMap::new())
+}
+
+fn build_router(
+    browser: MockUser,
+    assets: PathBuf,
+    origin: Option<access::PublicOrigin>,
+    telegram: Option<mini_app::MiniApp>,
+    users: HashMap<String, MockUser>,
+) -> Router {
     let api = Router::new()
         .merge(profile_routes())
         .route("/assistant-work", get(assistant_work::report))
@@ -142,12 +156,24 @@ pub fn router(user: MockUser, assets: PathBuf) -> Router {
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-store"),
-        ))
-        .with_state(user);
-    Router::new()
-        .nest("/api", api)
-        .fallback_service(ServeDir::new(assets))
-        .layer(middleware::from_fn(local_request))
+        ));
+    let browser_api = api.clone().layer(axum::Extension(browser));
+    let browser = Router::new()
+        .nest("/api", browser_api)
+        .fallback_service(ServeDir::new(assets.clone()));
+    let browser = match origin {
+        Some(origin) => browser.layer(middleware::from_fn(move |req, next| {
+            access::public_request(origin.clone(), req, next)
+        })),
+        None => browser.layer(middleware::from_fn(local_request)),
+    };
+    match telegram {
+        Some(tg) => browser.nest(
+            "/telegram",
+            tg.router(api, assets.join("telegram"), Arc::new(users)),
+        ),
+        None => browser,
+    }
 }
 
 async fn local_request(request: Request, next: Next) -> Response {
@@ -271,7 +297,7 @@ pub(crate) async fn check_chat_decision(
     Ok(())
 }
 
-fn profile_routes() -> Router<MockUser> {
+fn profile_routes() -> Router {
     let routes = Router::new();
     #[cfg(unix)]
     let routes = routes

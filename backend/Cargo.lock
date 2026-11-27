@@ -293,6 +293,7 @@ dependencies = [
  "cynosure-plugin-channels",
  "futures-util",
  "reqwest",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

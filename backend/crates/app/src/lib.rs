@@ -29,7 +29,7 @@ pub mod workflow_repo;
 pub mod workflow_try;
 
 pub use host::{DemoClock, NoModel, UserHost, UserStorage};
-pub use web::{MockUser, router};
+pub use web::{MockUser, WebConfig, router};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 pub type Result<T> = std::result::Result<T, Error>;

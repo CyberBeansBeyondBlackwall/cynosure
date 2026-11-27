@@ -1,6 +1,6 @@
-use std::{net::Ipv4Addr, path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc};
 
-use cynosure_app::{DemoClock, MockUser, NoModel, Result, UserHost, UserStorage, api, router};
+use cynosure_app::{DemoClock, MockUser, NoModel, Result, UserHost, UserStorage, WebConfig, api};
 use cynosure_app::{manager::ManagerProfile, triage::OfflineThink};
 use cynosure_llm_client::{ConfiguredThink, MemoryThink, chatgpt_login};
 use tokio::net::TcpListener;
@@ -141,7 +141,7 @@ async fn main() -> Result<()> {
         }
         _ => (),
     }
-    let mut port = 0;
+    let mut port = None;
     let mut db = None;
     let mut user = None;
     let mut profile = None;
@@ -168,7 +168,7 @@ async fn main() -> Result<()> {
             return Err(format!("missing value for {flag}\n{USAGE}").into());
         };
         match flag.as_str() {
-            "--port" => port = value.parse()?,
+            "--port" => port = Some(value.parse()?),
             "--db" => db = Some(PathBuf::from(value)),
             "--user" if !value.trim().is_empty() => user = Some(value),
             "--profile" if profile.is_none() => profile = Some(value),
@@ -199,9 +199,7 @@ async fn main() -> Result<()> {
     if chat_replies && model.is_none() {
         return Err("--chat-replies requires an explicitly configured Think provider and cannot use offline triage".into());
     }
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
-        .await
-        .map_err(|err| format!("cannot bind 127.0.0.1:{port}: {err}"))?;
+    let web = WebConfig::from_env(port)?;
     let (storage, user) = if let Some(path) = profile {
         let profile = ManagerProfile::load(path.as_ref())?;
         let user = profile.id().to_owned();
@@ -216,6 +214,11 @@ async fn main() -> Result<()> {
             user.unwrap_or_else(|| "local".into()),
         )
     };
+    web.check_provisioned(&user)?;
+    let addr = web.listen_addr();
+    let listener = TcpListener::bind(addr)
+        .await
+        .map_err(|err| format!("cannot bind {addr}: {err}"))?;
     let storage = if let Some(git) = profile_git {
         #[cfg(unix)]
         {
@@ -260,7 +263,7 @@ async fn main() -> Result<()> {
     if let Ok(zone) = std::env::var("CYNOSURE_USER_TIME_ZONE") {
         user = user.with_time_zone(zone)?;
     }
-    let result = axum::serve(listener, router(user, assets)).await;
+    let result = axum::serve(listener, web.router(user, assets)?).await;
     worker.abort();
     if let Some(worker) = chat_worker {
         worker.abort();

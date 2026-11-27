@@ -14,7 +14,7 @@ use cynosure_contract::{
 use cynosure_memory_store::{MemoryReader, SlotEntity, SlotEntry, SlotFieldFilter};
 use serde::Deserialize;
 
-use super::{MockUser, SelectedUser, WebError, WebResult, blocking};
+use super::{SelectedUser, WebError, WebResult, blocking};
 use crate::api::{
     EntityProfile, ProfileContext, ProfileField, ProfileIdentity, ProfileKind, ProfileLine,
     ProfileRelated, ProfileRelatedKind, ProfileRow,
@@ -86,7 +86,7 @@ pub(crate) fn register_components(catalog: &mut ComponentCatalog) -> crate::Resu
     Ok(())
 }
 
-pub(super) fn routes() -> Router<MockUser> {
+pub(super) fn routes() -> Router {
     Router::new()
         .route("/entity-profile", get(get_profile))
         .route("/entity-profile/meeting", get(resolve_meeting))

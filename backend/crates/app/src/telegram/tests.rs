@@ -213,3 +213,27 @@ fn rejects_non_origins_and_does_not_create_a_missing_database() {
     assert!(Worker::open(&db, ORIGIN.into()).is_err());
     assert!(!db.exists());
 }
+
+#[test]
+fn direct_mini_app_links_use_only_the_verified_chat_target() {
+    use cynosure_contract::chat::{MessageId, PageId};
+    let app = DirectMiniApp::new("example_bot".into(), "cynosure".into()).unwrap();
+    let message = MessageId(uuid::Uuid::from_u128(1));
+    let page = PageId(uuid::Uuid::from_u128(2));
+    assert_eq!(
+        app.link(ChatLink {
+            message,
+            page: None
+        }),
+        "https://t.me/example_bot/cynosure?startapp=m_00000000000000000000000000000001"
+    );
+    assert_eq!(
+        app.link(ChatLink {
+            message,
+            page: Some(page)
+        }),
+        "https://t.me/example_bot/cynosure?startapp=m_00000000000000000000000000000001_p_00000000000000000000000000000002"
+    );
+    assert!(DirectMiniApp::new("example_bot/../".into(), "cynosure".into()).is_err());
+    assert!(DirectMiniApp::new("example_bot".into(), "cynosure?foo".into()).is_err());
+}

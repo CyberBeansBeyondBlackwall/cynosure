@@ -240,7 +240,10 @@ variables in its process (not in command-line arguments or a committed file):
 | `CYNOSURE_TELEGRAM_DB` | Absolute path to the same initialized SQLite database the web host serves for this user |
 | `CYNOSURE_TELEGRAM_WEB_ORIGIN` | Bare HTTPS origin reachable by the recipient, with no path, query, fragment, or credentials |
 | `CYNOSURE_TELEGRAM_CHAT_ID` | Operator-approved numeric Telegram chat destination |
-| `CYNOSURE_TELEGRAM_BOT_TOKEN` | Bot token, injected privately into the environment |
+| `CYNOSURE_TELEGRAM_BOT_TOKEN` or `CYNOSURE_TELEGRAM_TOKEN_FILE` | Bot token, injected privately via the environment or an explicit absolute file path |
+
+For the Mini App session endpoint, private proxy configuration and opt-in
+notification deep links, see [Telegram Mini App server](docs/telegram-mini-app.md).
 
 Run one worker per user database. Keep its configured origin and recipient
 paired with that database across restarts; outstanding notifications use the

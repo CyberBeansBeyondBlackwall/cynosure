@@ -1,10 +1,12 @@
 //! Standalone consumer of opted-in chat creations. Not installed by the web host.
 mod bot;
+pub(crate) mod init_data;
 #[cfg(test)]
 mod tests;
 
 use std::{
     env,
+    io::Read,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -24,6 +26,7 @@ struct Config {
     origin: String,
     recipient: i64,
     token: String,
+    mini_app: Option<DirectMiniApp>,
 }
 
 impl Config {
@@ -42,16 +45,14 @@ impl Config {
             .and_then(|id| id.parse::<i64>().ok())
             .filter(|id| *id != 0)
             .ok_or("CYNOSURE_TELEGRAM_CHAT_ID must be a nonzero numeric chat ID")?;
-        let token = env::var("CYNOSURE_TELEGRAM_BOT_TOKEN")
-            .map_err(|_| "CYNOSURE_TELEGRAM_BOT_TOKEN is required")?;
-        if !valid_token(&token) {
-            return Err("CYNOSURE_TELEGRAM_BOT_TOKEN has invalid format");
-        }
+        let token = configured_token()?.ok_or("Telegram worker requires a bot token source")?;
+        let mini_app = DirectMiniApp::from_env()?;
         Ok(Self {
             database,
             origin: web_origin(&origin)?,
             recipient,
             token,
+            mini_app,
         })
     }
 }
@@ -88,6 +89,7 @@ struct Worker {
     chat: ChatStore,
     position: Connection,
     origin: String,
+    mini_app: Option<DirectMiniApp>,
 }
 
 impl Worker {
@@ -133,6 +135,7 @@ impl Worker {
             chat,
             position,
             origin,
+            mini_app: None,
         })
     }
 
@@ -155,7 +158,7 @@ impl Worker {
                 .sequence
                 .parse::<i64>()
                 .map_err(|_| "invalid chat journal position")?;
-            let notice = outbound(change, &self.origin);
+            let notice = outbound(change, &self.origin, self.mini_app.as_ref());
             // Telegram has no sendMessage idempotency key. Claim durably before
             // I/O so a crash or lost response cannot turn into a second attempt.
             let claimed = self
@@ -179,7 +182,7 @@ impl Worker {
     }
 }
 
-fn outbound(change: ChatChange, origin: &str) -> Option<String> {
+fn outbound(change: ChatChange, origin: &str, mini_app: Option<&DirectMiniApp>) -> Option<String> {
     if !change.created || matches!(change.message.body, ChatBody::User { .. }) {
         return None;
     }
@@ -191,19 +194,113 @@ fn outbound(change: ChatChange, origin: &str) -> Option<String> {
     if chars.next().is_some() {
         summary.push('…');
     }
-    let href = notice.target.href();
-    Some(format!("{summary}\n\n{origin}{href}"))
+    let url = match mini_app {
+        Some(app) => app.link(notice.target),
+        None => format!("{origin}{}", notice.target.href()),
+    };
+    Some(format!("{summary}\n\n{url}"))
 }
 
 /// Exit diagnostics deliberately contain only fixed strings, not provider errors.
 pub async fn run_from_env() -> Outcome<()> {
     let config = Config::from_env()?;
     let bot = Bot::production(&config.token, config.recipient)?;
-    let worker = Worker::open(&config.database, config.origin)?;
+    let mut worker = Worker::open(&config.database, config.origin)?;
+    worker.mini_app = config.mini_app;
     eprintln!("Telegram worker ready");
     loop {
         if !worker.poll(&bot).await? {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
+    }
+}
+
+pub(crate) fn env_text(name: &'static str) -> Outcome<Option<String>> {
+    match env::var(name) {
+        Ok(value) => Ok(Some(value)),
+        Err(env::VarError::NotPresent) => Ok(None),
+        Err(env::VarError::NotUnicode(_)) => Err(name),
+    }
+}
+
+pub(crate) fn configured_token() -> Outcome<Option<String>> {
+    let env_token = env_text("CYNOSURE_TELEGRAM_BOT_TOKEN")?;
+    let token_file = env::var_os("CYNOSURE_TELEGRAM_TOKEN_FILE");
+    let token = match (env_token, token_file) {
+        (Some(token), None) => token,
+        (None, None) => return Ok(None),
+        (Some(_), Some(_)) => return Err("configure only one Telegram token source"),
+        (None, Some(path)) => {
+            let path = PathBuf::from(path);
+            if !path.is_absolute() || !path.is_file() {
+                return Err(
+                    "CYNOSURE_TELEGRAM_TOKEN_FILE must be an absolute path to a private file",
+                );
+            }
+            let invalid = "unable to read Telegram token file";
+            let mut token = String::new();
+            std::fs::File::open(path)
+                .map_err(|_| invalid)?
+                .take(1025)
+                .read_to_string(&mut token)
+                .map_err(|_| invalid)?;
+            if token.len() > 1024 {
+                return Err(invalid);
+            }
+            token.trim().to_owned()
+        }
+    };
+    if token.len() > 1024 || !valid_token(&token) {
+        return Err("invalid Telegram bot token format");
+    }
+    Ok(Some(token))
+}
+
+struct DirectMiniApp {
+    bot: String,
+    short_name: String,
+}
+
+impl DirectMiniApp {
+    fn from_env() -> Outcome<Option<Self>> {
+        let bot = env_text("CYNOSURE_TELEGRAM_BOT_USERNAME")?;
+        let short = env_text("CYNOSURE_TELEGRAM_APP_SHORT_NAME")?;
+        match (bot, short) {
+            (None, None) => Ok(None),
+            (Some(bot), Some(short)) => Self::new(bot, short).map(Some),
+            _ => Err(
+                "set CYNOSURE_TELEGRAM_BOT_USERNAME and CYNOSURE_TELEGRAM_APP_SHORT_NAME together",
+            ),
+        }
+    }
+
+    fn new(bot: String, short_name: String) -> Outcome<Self> {
+        let valid = |s: &str, max| {
+            (3..=max).contains(&s.len())
+                && s.as_bytes()[0].is_ascii_alphabetic()
+                && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        };
+        if !valid(&bot, 32)
+            || bot.len() < 5
+            || !bot[bot.len() - 3..].eq_ignore_ascii_case("bot")
+            || !valid(&short_name, 30)
+        {
+            return Err("invalid Telegram Mini App bot username or short name");
+        }
+        Ok(Self { bot, short_name })
+    }
+
+    fn link(&self, target: cynosure_contract::chat::ChatLink) -> String {
+        let mut url = format!(
+            "https://t.me/{}/{}?startapp=m_{}",
+            self.bot,
+            self.short_name,
+            target.message.0.simple()
+        );
+        if let Some(page) = target.page {
+            use std::fmt::Write;
+            write!(url, "_p_{}", page.0.simple()).expect("write to string");
+        }
+        url
     }
 }
