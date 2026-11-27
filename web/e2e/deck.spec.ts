@@ -145,7 +145,7 @@ test("phone carousel retains its maximum height and selected page; older unread 
       details: [],
       agent_note: null,
       facts: [{ text: "Подтверждённый факт", source: "synthetic" }],
-      related: Array.from({ length: 4 }, (_, i) => ({
+      related: Array.from({ length: 5 }, (_, i) => ({
         id: `synthetic-task-${i}`,
         kind: "task",
         title: { text: `Тестовая задача ${i + 1}`, source: "synthetic" },
@@ -207,7 +207,7 @@ test("phone carousel retains its maximum height and selected page; older unread 
   await expect(
     dialog.getByRole("button", { name: "Тестовая задача 4" }),
   ).toBeHidden();
-  await dialog.getByText("ещё 1", { exact: true }).click();
+  await dialog.getByText("ещё 2", { exact: true }).click();
   expect((await dialog.boundingBox())?.height).toBe(panel?.height);
   const opener = dialog.getByRole("button", { name: "Тестовая задача 4" });
   await opener.focus();

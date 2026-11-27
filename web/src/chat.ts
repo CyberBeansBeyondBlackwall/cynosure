@@ -1043,7 +1043,7 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
         on: {
           cancel: (event: Event) => {
             event.preventDefault();
-            if (parent && fixed) back();
+            if (parent) back();
             else requestDismiss();
           },
           click: (event: MouseEvent) => {
@@ -1072,7 +1072,7 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
                 }),
                 h("div.chat-sheet-head", [
                   h("h2#chat-sheet-title", title),
-                  previous || button("Закрыть", requestDismiss, ruleBusy),
+                  ...(previous ? [previous] : []),
                 ]),
                 ...content,
               ],
