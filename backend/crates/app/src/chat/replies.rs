@@ -1,5 +1,6 @@
-//! Chat can publish an answer or return a comment to an exact web.ask. It
-//! cannot mutate Memory, approve actions, or directly replace a draft.
+//! Chat can answer, comment on an exact web.ask, or (when installed) author
+//! an inert mail rule. It cannot mutate Memory, approve actions or replace an
+//! enabled workflow.
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -30,6 +31,11 @@ pub(crate) async fn step(host: &Arc<UserHost>, think: &dyn Think) -> Result<bool
     if acknowledgement(text) {
         host.chat
             .finish_reply(user.id, at(), Some("👍".into()), None)?;
+        return Ok(true);
+    }
+    #[cfg(unix)]
+    if host.chat.authored_turn_published(user.id)? {
+        host.chat.finish_reply(user.id, at(), None, None)?;
         return Ok(true);
     }
     let position = user.position.parse()?;
@@ -64,13 +70,20 @@ pub(crate) async fn step(host: &Arc<UserHost>, think: &dyn Think) -> Result<bool
             Value::Text(serde_json::to_string(&target)?),
         ),
     ];
+    let task = TASK.to_owned();
+    #[cfg(unix)]
+    let task = if host.chat_authoring_context().is_some() {
+        task + super::authoring::ROUTE
+    } else {
+        task
+    };
     let request = ThinkRequest {
         invocation: InvocationRef {
             run: RunId(format!("chat-reply/{}", user.id.0)),
             invocation: InvocationId("answer".into()),
         },
         spec: ThinkSpec {
-            task: TASK.into(),
+            task,
             inputs: inputs
                 .iter()
                 .map(|(key, _): &(String, Value)| (key.clone(), Type::Text))
@@ -81,6 +94,8 @@ pub(crate) async fn step(host: &Arc<UserHost>, think: &dyn Think) -> Result<bool
         },
         inputs: inputs.into(),
     };
+    #[cfg(unix)]
+    let authoring_inputs = request.inputs.clone();
     let answer = think.think(request).await?;
     let Value::Record(mut fields) = answer else {
         return Err("invalid chat response".into());
@@ -91,6 +106,12 @@ pub(crate) async fn step(host: &Arc<UserHost>, think: &dyn Think) -> Result<bool
         return Err("invalid chat response".into());
     };
     let output = match kind.as_str() {
+        #[cfg(unix)]
+        "workflow" if value.is_empty() && host.chat_authoring_context().is_some() => {
+            super::authoring::author(host, think, &user, authoring_inputs)
+                .await?
+                .map(|text| ChatBody::Assistant { text: plain(text) })
+        }
         "text" if !value.trim().is_empty() => Some(ChatBody::Assistant {
             text: plain(short(&value, 4000)),
         }),

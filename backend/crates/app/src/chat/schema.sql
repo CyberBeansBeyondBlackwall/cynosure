@@ -71,3 +71,10 @@ CREATE TABLE IF NOT EXISTS authored_event_reservation (
     run TEXT PRIMARY KEY REFERENCES authored_run_pin(run),
     activation INTEGER NOT NULL REFERENCES authored_event_route(activation)
 );
+
+-- A successful authoring turn can publish only one card, even across restart.
+CREATE TABLE IF NOT EXISTS chat_authored_turn (
+    source TEXT PRIMARY KEY,
+    page TEXT NOT NULL UNIQUE REFERENCES authored_proposal(page),
+    previous TEXT REFERENCES chat_authored_turn(source)
+);

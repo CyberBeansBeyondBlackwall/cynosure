@@ -15,6 +15,22 @@ pub(crate) fn event_reader(activation: i64) -> String {
     format!("authored/event/{activation}")
 }
 
+#[cfg(unix)]
+pub(crate) struct AuthoredTurn {
+    pub source: MessageId,
+    pub snapshot: WorkflowSnapshot,
+}
+
+pub(crate) struct ProposalLink {
+    pub reply_to: Option<ChatLink>,
+    pub authoring: Option<AuthoringLink>,
+}
+
+pub(crate) struct AuthoringLink {
+    pub source: MessageId,
+    pub previous: Option<MessageId>,
+}
+
 struct Activation {
     sequence: i64,
     enabled: bool,
@@ -29,9 +45,36 @@ impl ChatStore {
         snapshot: WorkflowSnapshot,
         checked: CheckedFlow,
         trial: Option<String>,
-        reply_to: Option<ChatLink>,
+        link: ProposalLink,
     ) -> Result<ChatLink> {
         self.write(|db| {
+            let reply_to = link.reply_to;
+            if let Some(turn) = &link.authoring {
+                if let Some(existing) = authored_turn_link(db, turn.source)? {
+                    return Ok(existing);
+                }
+                if super::next_reply(db)?.is_none_or(|m| m.id != turn.source) {
+                    return Err(WorkflowError::Stale.into());
+                }
+                if let Some(previous) = turn.previous {
+                    let old = authored_turn_link(db, previous)?.ok_or(WorkflowError::Stale)?;
+                    let same_rule: bool = db.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM authored_proposal WHERE page=?1 AND actor=?2 AND name=?3)",
+                        params![old.page.ok_or(WorkflowError::Stale)?.0.to_string(), actor, snapshot.version.name],
+                        |r| r.get(0),
+                    )?;
+                    if !same_rule || turn_replaced(db, previous)? {
+                        return Err(WorkflowError::Stale.into());
+                    }
+                    // A replaced pending proposal should not keep showing as actionable.
+                    let mut previous_message = lookup(db, old)?.ok_or(WorkflowError::Stale)?;
+                    let previous_page = previous_message.body.page_mut(old.page.ok_or(WorkflowError::Stale)?).ok_or(WorkflowError::Stale)?;
+                    if previous_page.state == DecisionState::Pending {
+                        previous_page.state = DecisionState::Closed;
+                        append(db, &previous_message, None)?;
+                    }
+                }
+            }
             if let Some(link) = reply_to
                 && lookup(db, link)?.is_none()
             {
@@ -70,11 +113,75 @@ impl ChatStore {
                     current.map(|a| a.sequence),
                 ],
             )?;
+            if let Some(turn) = link.authoring {
+                db.execute(
+                    "INSERT INTO chat_authored_turn VALUES (?1,?2,?3)",
+                    params![
+                        turn.source.0.to_string(),
+                        page.0.to_string(),
+                        turn.previous.map(|id| id.0.to_string())
+                    ],
+                )?;
+            }
             Ok(ChatLink {
                 message: msg.id,
                 page: Some(page),
             })
         })
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn authored_turn_published(&self, source: MessageId) -> Result<bool> {
+        let db = self.0.lock().expect("chat database lock");
+        Ok(authored_turn_link(&db, source)?.is_some())
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn authored_turn_target(
+        &self,
+        actor: &str,
+        link: ChatLink,
+        before: i64,
+    ) -> Result<Option<AuthoredTurn>> {
+        let db = self.0.lock().expect("chat database lock");
+        let row = db.query_row(
+            "SELECT t.source,p.name,p.commit_id,p.document FROM chat_authored_turn t
+            JOIN authored_proposal p ON p.page=t.page JOIN chat_event e ON e.id=p.message AND e.seq=e.position
+            WHERE p.actor=?1 AND e.seq<?4 AND ((?3 IS NULL AND t.source=?2) OR (p.message=?2 AND (?3 IS NULL OR p.page=?3)))",
+            params![actor,link.message.0.to_string(),link.page.map(|p| p.0.to_string()),before],
+            |r| Ok((r.get::<_, String>(0)?, snapshot(r, 1)?)),
+        ).optional()?;
+        row.map(|(source, snapshot)| {
+            Ok(AuthoredTurn {
+                source: MessageId(Uuid::parse_str(&source)?),
+                snapshot,
+            })
+        })
+        .transpose()
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn authored_turn_replaced(&self, source: MessageId) -> Result<bool> {
+        let db = self.0.lock().expect("chat database lock");
+        turn_replaced(&db, source)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn authored_turn_predecessor(
+        &self,
+        actor: &str,
+        source: MessageId,
+    ) -> Result<Option<WorkflowSnapshot>> {
+        let db = self.0.lock().expect("chat database lock");
+        Ok(db
+            .query_row(
+                "SELECT p.name,p.commit_id,p.document FROM chat_authored_turn current
+            JOIN chat_authored_turn prev ON prev.source=current.previous
+            JOIN authored_proposal p ON p.page=prev.page WHERE current.source=?1 AND p.actor=?2",
+                params![source.0.to_string(), actor],
+                |r| snapshot(r, 0),
+            )
+            .optional()?)
     }
 
     pub(crate) fn is_workflow_page(&self, page: PageId) -> Result<bool> {
@@ -271,6 +378,28 @@ impl ChatStore {
     }
 }
 
+fn turn_replaced(db: &Connection, source: MessageId) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM chat_authored_turn WHERE previous=?1)",
+        [source.0.to_string()],
+        |r| r.get(0),
+    )?)
+}
+
+fn authored_turn_link(db: &Connection, source: MessageId) -> Result<Option<ChatLink>> {
+    let row = db.query_row(
+        "SELECT p.message,p.page FROM chat_authored_turn t JOIN authored_proposal p ON p.page=t.page WHERE t.source=?1",
+        [source.0.to_string()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+    ).optional()?;
+    row.map(|(message, page)| {
+        Ok(ChatLink {
+            message: MessageId(Uuid::parse_str(&message)?),
+            page: Some(PageId(Uuid::parse_str(&page)?)),
+        })
+    })
+    .transpose()
+}
+
 fn snapshot(row: &rusqlite::Row<'_>, start: usize) -> rusqlite::Result<WorkflowSnapshot> {
     Ok(WorkflowSnapshot {
         version: WorkflowVersion {
@@ -332,8 +461,13 @@ fn proposal_card(
         "{trigger} · начальный шаг «{}». Версия: {}. Сравнение: {from}.\n",
         checked.flow.entry, shown.version.commit
     );
+    let mail_filter = crate::mail_rule::Filter::from_flow(&checked.flow);
+    if let Some(filter) = &mail_filter {
+        let _ = writeln!(overview, "{}", filter.description());
+    }
     for (id, node) in &checked.flow.nodes {
         let action = match node {
+            Node::Think { .. } if mail_filter.is_some() => "проверка без модели".into(),
             Node::Think { .. } => "запрос к модели".into(),
             Node::SlotRead { .. } => "чтение данных".into(),
             Node::SlotWrite { .. } => "запись данных".into(),

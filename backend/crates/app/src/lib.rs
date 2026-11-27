@@ -9,6 +9,8 @@ pub mod chat;
 pub mod demo_import;
 mod host;
 pub mod mail;
+mod mail_rule;
+
 pub mod manager;
 pub mod meeting_protocol;
 pub mod morning_digest;

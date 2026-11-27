@@ -1,10 +1,17 @@
+#[cfg(unix)]
+mod authoring;
 mod bridge;
 mod replies;
 mod store;
-pub(crate) use store::workflows::event_reader;
+#[cfg(unix)]
+pub(crate) use store::workflows::AuthoredTurn;
+pub(crate) use store::workflows::{AuthoringLink, ProposalLink, event_reader};
 mod widget;
 
 pub(crate) use bridge::{Authority, publish, reconcile, sync};
 pub(crate) use replies::step as step_replies;
 pub use store::ChatStore;
 pub use widget::{show_inputs, show_registration};
+
+#[cfg(unix)]
+pub use authoring::evaluation::accept_chat_mail_workflow;

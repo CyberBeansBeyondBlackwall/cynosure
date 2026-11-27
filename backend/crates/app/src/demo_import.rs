@@ -167,7 +167,7 @@ pub async fn import_with_storage(archive: &Path, mut storage: UserStorage) -> Re
     plan.commit(&storage).await
 }
 
-#[cfg(all(test, unix))]
+#[cfg(unix)]
 pub(crate) fn trial_mail(path: &Path) -> Result<Vec<Value>> {
     Ok(Plan::load(path)?.inbound)
 }

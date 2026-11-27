@@ -420,7 +420,7 @@ impl UserHost {
                 });
         let (executor, approvals) = Executor::wire(
             journal.clone(),
-            think.clone(),
+            Arc::new(crate::mail_rule::Steps(think.clone())),
             Arc::new(HostSemantics { catalog, reader }),
             channels.registrations().cloned(),
         )?;

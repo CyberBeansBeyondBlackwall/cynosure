@@ -43,6 +43,8 @@ type Review = dyn Fn(Option<&WorkflowSnapshot>) -> Registry + Send + Sync;
 pub struct AuthoredWorkflows {
     actor: String,
     #[cfg(unix)]
+    chat_mail: bool,
+    #[cfg(unix)]
     repo: Option<Arc<crate::workflow_repo::WorkflowRepo>>,
     versions: Arc<dyn WorkflowVersions>,
     review: Arc<Review>,
@@ -58,6 +60,8 @@ impl AuthoredWorkflows {
     ) -> Self {
         Self {
             actor,
+            #[cfg(unix)]
+            chat_mail: false,
             #[cfg(unix)]
             repo: None,
             versions,
@@ -199,6 +203,24 @@ impl UserHost {
             .ok_or_else(|| WorkflowError::Uninstalled.into())
     }
 
+    #[cfg(unix)]
+    pub(crate) fn chat_authoring_context(&self) -> Option<(&str, Vec<PluginRegistration>)> {
+        let installed = self.authored().ok()?;
+        if !installed.config.chat_mail {
+            return None;
+        }
+        installed.repo().ok()?;
+        let registry = installed.registry(None);
+        let notify = crate::host::notification_node();
+        if !registry.capabilities.contains_key(&notify) {
+            return None;
+        }
+        let mail = registry.plugins.get(crate::mail::PLUGIN)?;
+        let mut web = registry.plugins.get("web")?.clone();
+        web.nodes.retain(|n| n.key == notify);
+        Some((&installed.config.actor, vec![mail.clone(), web]))
+    }
+
     /// Host-facing proposal hook, not a decision or start capability. The
     /// host tool adapter selects the exact saved version (no mutable ref).
     pub async fn propose_workflow(
@@ -217,6 +239,23 @@ impl UserHost {
         reply_to: Option<ChatLink>,
         trial: Option<&WorkflowTrial>,
     ) -> Result<ChatLink> {
+        self.publish_workflow_proposal(
+            version,
+            crate::chat::ProposalLink {
+                reply_to,
+                authoring: None,
+            },
+            trial,
+        )
+        .await
+    }
+
+    pub(crate) async fn publish_workflow_proposal(
+        &self,
+        version: WorkflowVersion,
+        link: crate::chat::ProposalLink,
+        trial: Option<&WorkflowTrial>,
+    ) -> Result<ChatLink> {
         let authored = self.authored()?;
         let _guard = authored.transition.lock().await;
         let snapshot = authored.exact(&version)?;
@@ -231,7 +270,7 @@ impl UserHost {
             snapshot,
             checked,
             trial,
-            reply_to,
+            link,
         )
     }
 
@@ -507,6 +546,26 @@ mod repository {
     }
 
     impl UserStorage {
+        /// Opt in to the private repo with the single chat notification capability.
+        pub fn with_chat_mail_workflows(self, actor: String, trusted_git: &Path) -> Result<Self> {
+            use cynosure_flow_executor::checker::Effect;
+            self.install_workflow_repo(
+                actor,
+                trusted_git,
+                [(
+                    crate::host::notification_node(),
+                    Capability {
+                        effect: Effect::Ordinary,
+                        approval_supported: false,
+                        slot_command_supported: false,
+                        wait: None,
+                    },
+                )]
+                .into(),
+                true,
+            )
+        }
+
         /// Install the authoring repo beside this user's resolved database. The
         /// account, executable and capability metadata are trusted host config.
         pub fn with_workflow_repo(
@@ -515,9 +574,20 @@ mod repository {
             trusted_git: &Path,
             capabilities: HashMap<NodeKey, Capability>,
         ) -> Result<Self> {
+            self.install_workflow_repo(actor, trusted_git, capabilities, false)
+        }
+
+        fn install_workflow_repo(
+            self,
+            actor: String,
+            trusted_git: &Path,
+            capabilities: HashMap<NodeKey, Capability>,
+            chat_mail: bool,
+        ) -> Result<Self> {
             let repo = Arc::new(self.open_workflow_repo(trusted_git)?);
             let config = AuthoredWorkflows {
                 actor,
+                chat_mail,
                 versions: repo.clone(),
                 repo: Some(repo),
                 review: Arc::new(move |_| Registry {
@@ -530,7 +600,7 @@ mod repository {
     }
 
     impl Installed {
-        fn repo(&self) -> Result<&WorkflowRepo> {
+        pub(crate) fn repo(&self) -> Result<&WorkflowRepo> {
             self.config
                 .repo
                 .as_deref()
@@ -539,6 +609,17 @@ mod repository {
     }
 
     impl UserHost {
+        /// Resolve the checked private commit and compare to the chat attribution.
+        pub(crate) fn attributed_mail_filter(
+            &self,
+            shown: &WorkflowSnapshot,
+        ) -> Result<crate::mail_rule::Filter> {
+            let authored = self.authored()?;
+            let checked = authored.recheck(shown)?;
+            crate::mail_rule::Filter::from_flow(&checked.flow)
+                .ok_or_else(|| WorkflowError::ChangedSnapshot.into())
+        }
+
         /// Check and save an inert draft using only installed host metadata.
         pub fn write_workflow(
             &self,
