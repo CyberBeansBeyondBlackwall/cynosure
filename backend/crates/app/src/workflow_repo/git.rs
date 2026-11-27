@@ -5,10 +5,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-use super::{
-    CappedOutput, CommitId, Error, MAX_DOCUMENT, MAX_OUTPUT, Result, WorkflowName, ZERO, hex,
-    layout,
-};
+use super::{CappedOutput, CommitId, Error, MAX_DOCUMENT, MAX_OUTPUT, Result, ZERO, hex, layout};
 
 pub(super) struct History<'a> {
     pub root: &'a Path,
@@ -18,7 +15,7 @@ pub(super) struct History<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Blob(pub(super) String);
 
-type Tree = BTreeMap<WorkflowName, Blob>;
+type Tree = BTreeMap<String, Blob>;
 const MAX_TREE: usize = 1024 * 1024;
 const PATCH: &[&str] = &[
     "-p",
@@ -64,10 +61,9 @@ impl History<'_> {
         for entry in text.split_terminator('\0') {
             let (header, name) = entry.split_once('\t').ok_or(Error::Layout)?;
             let oid = header.strip_prefix("100644 blob ").ok_or(Error::Layout)?;
-            if !hex(oid, 40)
-                || tree
-                    .insert(WorkflowName::from_file(name)?, Blob(oid.into()))
-                    .is_some()
+            if !super::valid_tree_file(name)
+                || !hex(oid, 40)
+                || tree.insert(name.into(), Blob(oid.into())).is_some()
             {
                 return Err(Error::Layout);
             }
@@ -89,10 +85,10 @@ impl History<'_> {
     pub fn require_change(
         &self,
         id: &CommitId,
-        name: &WorkflowName,
+        file: &str,
     ) -> Result<(Option<Blob>, Option<Blob>)> {
-        let before = self.tree(self.parent(id)?.as_ref())?.remove(name);
-        let after = self.tree(Some(id))?.remove(name);
+        let before = self.tree(self.parent(id)?.as_ref())?.remove(file);
+        let after = self.tree(Some(id))?.remove(file);
         if before == after {
             return Err(Error::MissingWorkflow);
         }
@@ -133,7 +129,7 @@ impl History<'_> {
     ) -> Result<CommitId> {
         let mut entries = Vec::new();
         for (name, blob) in tree {
-            write!(entries, "100644 blob {}\t{}\0", blob.0, name.file())?;
+            write!(entries, "100644 blob {}\t{}\0", blob.0, name)?;
         }
         if entries.len() > MAX_TREE {
             return Err(Error::Layout);
@@ -173,6 +169,18 @@ impl History<'_> {
             41,
         )?
         .parse()
+    }
+
+    pub fn revisions(&self, head: &CommitId, file: &str) -> Result<Vec<CommitId>> {
+        self.text(
+            "log",
+            &["-n", "100", "--format=%H", head.as_str(), "--", file],
+            None,
+            4100,
+        )?
+        .lines()
+        .map(str::parse)
+        .collect()
     }
 
     pub fn log(&self, head: &CommitId, file: &str) -> Result<CappedOutput> {

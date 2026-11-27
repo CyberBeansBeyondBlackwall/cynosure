@@ -1,4 +1,6 @@
 mod automation;
+#[cfg(unix)]
+mod preferences;
 pub(crate) mod workflows;
 
 use std::{path::Path, sync::Mutex, time::Duration};

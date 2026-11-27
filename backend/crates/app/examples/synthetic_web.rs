@@ -3,7 +3,7 @@ use std::{net::Ipv4Addr, path::PathBuf, sync::Arc, time::Duration};
 
 use std::sync::atomic::{AtomicI64, Ordering};
 
-use cynosure_app::{DemoClock, MockUser, NoModel, Result, UserHost, UserStorage, router};
+use cynosure_app::{DemoClock, MockUser, Result, UserHost, UserStorage, router};
 use cynosure_contract::{
     approval::CapabilityApproval,
     channel::{NodeOutcome, RunId},
@@ -41,7 +41,9 @@ async fn main() -> Result<()> {
         .map(|port| port.parse())
         .transpose()?
         .unwrap_or(0);
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../..")
+        .canonicalize()?;
     let scratch = root.join("tmp");
     std::fs::create_dir_all(&scratch)?;
     let temp = tempfile::Builder::new()
@@ -51,6 +53,8 @@ async fn main() -> Result<()> {
     let clock = Arc::new(FixtureClock(AtomicI64::new(start)));
     let storage = UserStorage::new(temp.path().join("demo.sqlite"), clock.clone())?
         .with_timed_notice_fixture();
+    #[cfg(unix)]
+    let storage = storage.with_assistant_profile(&fixture_git()?)?;
     let store = storage.open_memory()?;
     store.put_source(
         DIRECTORY,
@@ -97,7 +101,7 @@ async fn main() -> Result<()> {
     outputs.insert("message".into(), Type::Text);
     outputs.insert("respond_by".into(), Type::Time);
     let mut endpoint = None;
-    let host = UserHost::open(&storage, Arc::new(NoModel), |channels| {
+    let host = UserHost::open(&storage, Arc::new(FixtureThink), |channels| {
         endpoint = Some(channels.register(
             PluginRegistration {
                 plugin: prepare.plugin.clone(),
@@ -222,6 +226,8 @@ async fn main() -> Result<()> {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     };
+    let replies = host.clone();
+    tokio::spawn(async move { replies.drive_chat_replies().await });
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
     println!("http://{}", listener.local_addr()?);
     tokio::spawn(async move {
@@ -253,4 +259,39 @@ async fn main() -> Result<()> {
     )
     .await?;
     Ok(())
+}
+
+// Offline model substitute. Scripted intents stop at the same typed Think boundary
+// used by chat and exercise the real repo and receipt paths.
+struct FixtureThink;
+impl cynosure_contract::think::Think for FixtureThink {
+    fn think(
+        &self,
+        request: cynosure_contract::think::ThinkRequest,
+    ) -> cynosure_contract::ContractFuture<'_, cynosure_contract::types::Value> {
+        use cynosure_contract::types::Value;
+        Box::pin(async move {
+            let (kind, value) = match request.inputs.get("message") {
+                Some(Value::Text(text)) if text.trim().eq_ignore_ascii_case("отвечай списками") => {
+                    ("learn", "Отвечать списками")
+                }
+                _ => ("text", "Это ответ синтетического ассистента."),
+            };
+            Ok(Value::Record(
+                [
+                    ("kind".into(), Value::Text(kind.into())),
+                    ("value".into(), Value::Text(value.into())),
+                ]
+                .into(),
+            ))
+        })
+    }
+}
+
+#[cfg(unix)]
+fn fixture_git() -> Result<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|dir| dir.join("git"))
+        .find(|path| path.is_absolute() && path.is_file())
+        .ok_or_else(|| "offline fixture requires Git on PATH".into())
 }

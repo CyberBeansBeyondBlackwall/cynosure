@@ -91,6 +91,12 @@ pub(super) async fn step_with_authoring_phase(
     } else {
         task
     };
+    #[cfg(unix)]
+    let task = if host.preference_repo().is_some() && user.reply_to.is_none() {
+        task + crate::preferences::LEARN
+    } else {
+        task
+    };
     let request = ThinkRequest {
         invocation: InvocationRef {
             run: RunId(format!("chat-reply/{}", user.id.0)),
@@ -120,6 +126,22 @@ pub(super) async fn step_with_authoring_phase(
         return Err("invalid chat response".into());
     };
     let output = match kind.as_str() {
+        #[cfg(unix)]
+        "learn" if host.preference_repo().is_some() && user.reply_to.is_none() => {
+            let host = host.clone();
+            let id = user.id;
+            let feedback =
+                tokio::task::spawn_blocking(move || crate::preferences::learn(&host, &value, id))
+                    .await??;
+            (!feedback.is_empty()).then(|| ChatBody::Assistant {
+                text: plain(feedback),
+            })
+        }
+        "learn" => Some(ChatBody::Assistant {
+            text: plain(
+                "Общие правила не менялись. Для правки сценария уточните, что изменить, ответом на его карточку.",
+            ),
+        }),
         #[cfg(unix)]
         "workflow" if value.is_empty() && host.chat_authoring_context().is_some() => {
             super::authoring::author(host, think, &user, authoring_inputs, phase)

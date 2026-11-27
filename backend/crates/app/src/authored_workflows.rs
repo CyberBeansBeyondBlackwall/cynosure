@@ -589,13 +589,15 @@ mod repository {
                 actor,
                 chat_mail,
                 versions: repo.clone(),
-                repo: Some(repo),
+                repo: Some(repo.clone()),
                 review: Arc::new(move |_| Registry {
                     capabilities: capabilities.clone(),
                     ..Registry::default()
                 }),
             };
-            Ok(self.with_authored_workflows(config))
+            let mut storage = self.with_authored_workflows(config);
+            storage.preference_repo = Some(repo);
+            Ok(storage)
         }
     }
 

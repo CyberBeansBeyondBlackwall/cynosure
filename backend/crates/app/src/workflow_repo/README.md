@@ -44,3 +44,23 @@ lookup; a resumed run does not need this store. If provenance must be queried
 later, the proposal/start layer must durably bind the selected name and commit
 to the run ID in its own metadata and coordinate retries with `Executor::start`.
 That metadata and activation authority do not belong to the authoring store.
+
+## Assistant profile
+
+On Unix, `--profile-git /absolute/path/to/git` opts the loopback host into
+assistant preferences. Hosts already provisioned with a private workflow repo
+reuse that repo. `user-instructions.txt` and `learned-rules.txt` sit beside the
+scenario JSON files, but cannot be named or executed as workflow documents.
+The profile has separate revision checks and path-scoped history for both files;
+restoring old content publishes a new commit. The limits are 1,500 and 1,000
+Unicode scalar values respectively, including separators. Identical saves do
+not create extra revisions. The Git commit is authoritative; the corresponding
+chat notice is stored in the chat journal and keyed by commit, but the two stores
+do not have a shared transaction.
+
+Ordinary prose preferences are appended at the host's Think boundary, below
+task and widget policy. The learning classifier is for unlinked, explicit,
+standing chat-style feedback. Repeated rules are normalized for case,
+punctuation and whitespace. At capacity it can fold textually covered clauses
+but will not evict unrelated preferences. Linked corrections stay in the
+existing checked scenario proposal and approval path where supported.

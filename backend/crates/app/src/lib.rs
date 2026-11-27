@@ -11,6 +11,8 @@ pub mod demo_import;
 mod host;
 pub mod mail;
 mod mail_rule;
+#[cfg(unix)]
+mod preferences;
 
 pub mod manager;
 pub mod meeting_protocol;

@@ -78,6 +78,8 @@ pub struct UserStorage {
     calendar_reschedule: bool,
     timed_notice_fixture: bool,
     authored_workflows: Option<crate::authored_workflows::AuthoredWorkflows>,
+    #[cfg(unix)]
+    pub(crate) preference_repo: Option<Arc<crate::workflow_repo::WorkflowRepo>>,
 }
 
 struct ProfileBinding {
@@ -99,6 +101,8 @@ impl UserStorage {
             calendar_reschedule: false,
             timed_notice_fixture: false,
             authored_workflows: None,
+            #[cfg(unix)]
+            preference_repo: None,
         })
     }
 
@@ -300,6 +304,8 @@ pub(crate) fn is_local_notice(key: &NodeKey) -> bool {
 }
 
 pub struct UserHost {
+    #[cfg(unix)]
+    preference_repo: Option<Arc<crate::workflow_repo::WorkflowRepo>>,
     pub(crate) authored_workflows: Option<crate::authored_workflows::Installed>,
     pub chat: crate::chat::ChatStore,
     pub(crate) todo: crate::todo::Store,
@@ -322,6 +328,11 @@ pub struct UserHost {
 }
 
 impl UserHost {
+    #[cfg(unix)]
+    pub(crate) fn preference_repo(&self) -> Option<&crate::workflow_repo::WorkflowRepo> {
+        self.preference_repo.as_deref()
+    }
+
     /// Register only trusted plugins and retain their scoped endpoints in the
     /// host composition. Browser requests never supply registrations or flows.
     pub fn open(
@@ -371,6 +382,13 @@ impl UserHost {
         let (memory, catalog) = storage.open_memory_with_catalog()?;
         let reader = memory.reader();
         let think = build_think(reader.clone())?;
+        #[cfg(unix)]
+        let think = match &storage.preference_repo {
+            Some(repo) => {
+                Arc::new(crate::preferences::Context(repo.clone(), think)) as Arc<dyn Think>
+            }
+            None => think,
+        };
         let mut channels = storage.open_channels()?;
         let digest_zone = storage
             .scheduler
@@ -474,6 +492,8 @@ impl UserHost {
             chat.install_authored_event_guard()?;
         }
         Ok(Arc::new(Self {
+            #[cfg(unix)]
+            preference_repo: storage.preference_repo.clone(),
             authored_workflows,
             chat,
             todo: crate::todo::Store::open(&storage.path, storage.todo_cap)?,

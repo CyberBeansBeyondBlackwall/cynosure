@@ -17,6 +17,19 @@ import type {
   WorkflowRuleUpdate,
 } from "../generated/api";
 import type { Result } from "./api";
+import {
+  type AssistantProfile,
+  learnedRules,
+  type ProfileAction,
+  type ProfileSection,
+  profileApi,
+  profileEditor,
+  profileHistory,
+  profileSummary,
+  profileTitle,
+  profileUnavailable,
+  ruleLines,
+} from "./assistant-profile";
 import { type WorkSheet, workApi, workSheet, workView } from "./assistant-work";
 import {
   type Contact,
@@ -48,7 +61,16 @@ import {
 } from "./chat-todo";
 import { alert, button } from "./ui";
 
+type PreferenceSheet = {
+  kind: "assistant-preference";
+  section: ProfileSection;
+  rule?: number;
+  draft?: string;
+  error?: string;
+  stale?: boolean;
+};
 type Sheet =
+  | PreferenceSheet
   | {
       kind: "decision-edit";
       message: ChatMessage;
@@ -102,6 +124,68 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
   let openedFrom: HTMLElement | null = null;
   let sheet: Sheet | null = null;
   const sheetParents: Sheet[] = [];
+  let preferences: Result<AssistantProfile> | undefined;
+  let preferencesBusy = false;
+  let preferencesRead = 0;
+  const preferenceNotices = new Map<string, ProfileSection | null>();
+
+  async function refreshPreferences() {
+    const read = ++preferencesRead;
+    preferences = undefined;
+    render();
+    const result = await profileApi.get();
+    if (!active || read !== preferencesRead) return;
+    preferences = result;
+    render();
+  }
+  function openPreference(section: ProfileSection, rule?: number) {
+    pushSheet({ kind: "assistant-preference", section, rule });
+  }
+  function openPreferenceNotice(section: ProfileSection) {
+    openRule("assistant");
+    openPreference(section);
+  }
+  async function loadPreferenceNotice(id: string) {
+    if (preferenceNotices.has(id)) return;
+    preferenceNotices.set(id, null);
+    const notice = await profileApi.notice(id);
+    if (!active || !notice.ok || !notice.value) return;
+    const follow = atEnd();
+    preferenceNotices.set(id, notice.value);
+    render();
+    if (follow) end();
+  }
+  async function updatePreferences(
+    open: PreferenceSheet,
+    action: ProfileAction,
+  ) {
+    if (preferencesBusy || open.stale || sheet !== open || !preferences?.ok)
+      return;
+    preferencesBusy = true;
+    open.error = undefined;
+    const expected = preferences.value[open.section].revision;
+    render();
+    const result = await profileApi.update(open.section, expected, action);
+    if (!active) return;
+    preferencesBusy = false;
+    if (result.ok) {
+      preferences = result;
+      backSheet();
+    } else {
+      open.stale = result.status === 409;
+      open.error = open.stale
+        ? "Настройки уже изменились. Скопируйте черновик, если хотите его сохранить, затем загрузите текущую версию."
+        : result.message;
+      render();
+    }
+  }
+  function reloadPreferences() {
+    // A rule's line number may now refer to a different rule.
+    while (sheetParents.at(-1)?.kind === "assistant-preference")
+      sheetParents.pop();
+    sheet = sheetParents.pop() ?? null;
+    void refreshPreferences();
+  }
   let todos: TodoView | undefined;
   let todoError: string | null = null;
   let todoBusy = false;
@@ -404,7 +488,7 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
   }
   function requestDismiss() {
     if (sheet?.kind === "offer") void saveRule("ask");
-    else if (!ruleBusy) dismiss();
+    else if (!ruleBusy && !preferencesBusy) dismiss();
   }
   async function refreshRule() {
     const fresh = await chatApi.automation();
@@ -435,7 +519,10 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
     ruleError = null;
     show({ kind });
     void refreshRule();
-    if (kind === "assistant") void refreshWorkflows();
+    if (kind === "assistant") {
+      void refreshWorkflows();
+      void refreshPreferences();
+    }
   }
   async function saveRule(mode: AutomationMode) {
     if (ruleBusy) return;
@@ -499,6 +586,15 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
       sheet = { ...opening, data };
       render();
     }
+  }
+  function backSheet() {
+    sheet = sheetParents.pop() ?? null;
+    render();
+    const modal = document.querySelector<HTMLDialogElement>(".chat-sheet");
+    if (modal) modal.scrollTop = 0;
+    modal
+      ?.querySelector<HTMLElement>(".chat-sheet-head button")
+      ?.focus({ preventScroll: true });
   }
   function sheetView(open: Sheet) {
     let title: string;
@@ -629,9 +725,62 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
             : [h("p.muted", "Загрузка правила…")]),
         ];
         break;
+      case "assistant-preference": {
+        title =
+          open.rule === undefined
+            ? profileTitle[open.section]
+            : "Поправить правило";
+        if (!preferences?.ok) {
+          content = profileUnavailable(
+            preferences,
+            () => void refreshPreferences(),
+          );
+          break;
+        }
+        const base = preferences.value[open.section];
+        const locked = preferencesBusy || Boolean(open.stale);
+        const save = (action: ProfileAction) =>
+          void updatePreferences(open, action);
+        if (open.section === "rules" && open.rule === undefined) {
+          content = [
+            learnedRules(base.text, (index) => openPreference("rules", index)),
+          ];
+        } else {
+          content = profileEditor(
+            open.section,
+            base,
+            open.rule,
+            open.draft ??
+              (open.rule === undefined
+                ? base.text
+                : (ruleLines(base.text)[open.rule] ?? "")),
+            locked,
+            (value) => {
+              open.draft = value;
+              render();
+            },
+            save,
+          );
+        }
+        if (open.rule === undefined)
+          content.push(...profileHistory(base, locked, save));
+        if (open.error) content.push(alert(open.error));
+        if (open.stale)
+          content.push(button("Загрузить текущую версию", reloadPreferences));
+        break;
+      }
       case "assistant":
         title = "Cynosure";
-        content = [sectionTitle("Правила")];
+        content = [
+          ...profileSummary(
+            preferences,
+            () => void refreshPreferences(),
+            () => openPreference("instructions"),
+            (index) => openPreference("rules", index),
+            () => openPreference("rules"),
+          ),
+          sectionTitle("Сценарии"),
+        ];
         if (rule) {
           const at = new Date(Number(rule.changed_at_ms));
           const changed =
@@ -728,10 +877,8 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
             sheetParents.length
               ? button(
                   `‹ ${sheetParents.at(-1)?.kind === "todo-lists" ? "Списки" : "Назад"}`,
-                  () => {
-                    sheet = sheetParents.pop() ?? null;
-                    render();
-                  },
+                  backSheet,
+                  preferencesBusy,
                 )
               : button("Закрыть", requestDismiss, ruleBusy),
           ]),
@@ -760,6 +907,7 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
       | Contact;
     const isUser = body.kind === "user";
     const isService = body.kind === "service";
+    const preferenceNotice = isService ? preferenceNotices.get(id) : null;
     const parent = message.reply_to && log.get(message.reply_to.message)?.body;
     const command =
       body.kind === "service" &&
@@ -850,7 +998,15 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
       case "service":
         content = h("div.chat-text", [
           ...rich(body.text, profile),
-          ...(body.kind === "service" && ruleLinks.get(message.id)?.includes(-1)
+          ...(preferenceNotice
+            ? [
+                " · ",
+                button("Изменить", () =>
+                  openPreferenceNotice(preferenceNotice),
+                ),
+              ]
+            : []),
+          ...(!preferenceNotice && isService && ruleLinks.get(id)?.includes(-1)
             ? [button("Изменить", () => openRule("edit-rule"))]
             : []),
         ]);
@@ -902,7 +1058,10 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
         class: { "chat-user": isUser, "chat-service": isService && !widget },
         hook: {
           insert: () => {
-            if (body.kind === "service" && !workCommand) void loadRuleLinks(id);
+            if (isService && !workCommand) {
+              void loadRuleLinks(id);
+              if (!todoCommand && !listCommand) void loadPreferenceNotice(id);
+            }
             if (body.kind === "morning" || workCommand)
               void loadWork(id, workCommand);
           },

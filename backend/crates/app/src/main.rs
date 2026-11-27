@@ -5,7 +5,7 @@ use cynosure_app::{manager::ManagerProfile, triage::OfflineThink};
 use cynosure_llm_client::{ConfiguredThink, MemoryThink, chatgpt_login};
 use tokio::net::TcpListener;
 
-const USAGE: &str = "Usage: cynosure-app [--port PORT] [--profile FILE | [--db PATH] [--user ID]] [--today RFC3339] [--assets DIR] [--triage | --offline-triage] [--chat-replies]\n       cynosure-app api-types [--check PATH | --write PATH]\n       cynosure-app chatgpt-login [--help]\n       cynosure-app import-demo ARCHIVE (--db PATH | --profile FILE)\n       cynosure-app eval-email-triage --live-chatgpt ARCHIVE";
+const USAGE: &str = "Usage: cynosure-app [--port PORT] [--profile FILE | [--db PATH] [--user ID]] [--today RFC3339] [--assets DIR] [--triage | --offline-triage] [--chat-replies] [--profile-git ABSOLUTE_PATH]\n       cynosure-app api-types [--check PATH | --write PATH]\n       cynosure-app chatgpt-login [--help]\n       cynosure-app import-demo ARCHIVE (--db PATH | --profile FILE)\n       cynosure-app eval-email-triage --live-chatgpt ARCHIVE";
 const LOGIN_USAGE: &str = "Usage: cynosure-app chatgpt-login [--help]";
 const MEMORY_THINK_MAX_STEPS: u32 = 4;
 
@@ -141,6 +141,7 @@ async fn main() -> Result<()> {
     let mut triage = false;
     let mut offline = false;
     let mut chat_replies = false;
+    let mut profile_git = None;
     while let Some(flag) = args.next() {
         if flag == "--chat-replies" {
             chat_replies = true;
@@ -163,6 +164,7 @@ async fn main() -> Result<()> {
             "--user" if !value.trim().is_empty() => user = Some(value),
             "--profile" if profile.is_none() => profile = Some(value),
             "--today" => clock = DemoClock::fixed_rfc3339(&value)?,
+            "--profile-git" => profile_git = Some(PathBuf::from(value)),
             "--assets" => assets = value.into(),
             _ => return Err(format!("invalid argument: {flag}\n{USAGE}").into()),
         }
@@ -204,6 +206,19 @@ async fn main() -> Result<()> {
             UserStorage::new(db, Arc::new(clock))?,
             user.unwrap_or_else(|| "local".into()),
         )
+    };
+    let storage = if let Some(git) = profile_git {
+        #[cfg(unix)]
+        {
+            storage.with_assistant_profile(&git)?
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = git;
+            return Err("--profile-git requires Unix".into());
+        }
+    } else {
+        storage
     };
     let build_think = |reader| -> Result<Arc<dyn cynosure_contract::think::Think>> {
         match model {

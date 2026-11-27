@@ -294,7 +294,7 @@ fn immutable_load_and_revert_recheck_admission() {
     // Simulate an old admitted revision that the current checker rejects.
     let invalid_blob = history.write_blob(b"{}").unwrap();
     let old = history
-        .commit(None, &[(name.clone(), invalid_blob)].into(), "Old policy\n")
+        .commit(None, &[(name.file(), invalid_blob)].into(), "Old policy\n")
         .unwrap();
     history.publish(None, &old).unwrap();
     let current = write(&repo, "timer", FLOW);
@@ -482,4 +482,79 @@ async fn resume_uses_pinned_graph_and_rollback_cannot_start_a_run() {
     };
     assert!(!repo.draft(&name).exists());
     assert_eq!(host.executor.runs().await.unwrap(), vec![run]);
+}
+
+#[test]
+fn profile_history_is_bounded_isolated_and_never_a_workflow() {
+    use super::preferences::{Edit, EditError, Section};
+    let (tmp, repo) = fixture();
+    let save = |section, expected, text: String| {
+        repo.change_preference(section, expected, Edit::Save { text }, "Profile edit")
+    };
+    let instructions = "я".repeat(1500);
+    assert!(matches!(
+        save(Section::Instructions, None, format!("{instructions}я")),
+        Err(EditError::Invalid)
+    ));
+    let first = save(Section::Instructions, None, instructions.clone())
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        save(Section::Instructions, None, "stale".into()),
+        Err(EditError::Stale)
+    ));
+    assert!(matches!(
+        save(Section::Rules, None, "Списками\nсписками!".into()),
+        Err(EditError::Invalid)
+    ));
+    assert!(matches!(
+        save(Section::Rules, None, "я".repeat(1001)),
+        Err(EditError::Invalid)
+    ));
+    let rule = save(Section::Rules, None, "Отвечать списками".into())
+        .unwrap()
+        .unwrap();
+    let second = save(Section::Instructions, Some(&first), "Пиши подробно".into())
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        repo.change_preference(
+            Section::Instructions,
+            Some(&second),
+            Edit::Restore { commit: rule },
+            "Wrong file"
+        ),
+        Err(EditError::Invalid)
+    ));
+    let restored = repo
+        .change_preference(
+            Section::Instructions,
+            Some(&second),
+            Edit::Restore {
+                commit: first.clone(),
+            },
+            "Restore instructions",
+        )
+        .unwrap()
+        .unwrap();
+    let prefs = repo.preferences(true).unwrap();
+    assert_eq!(prefs.instructions.text, instructions);
+    assert_eq!(
+        prefs.instructions.history,
+        vec![restored.clone(), second, first]
+    );
+    assert_eq!(prefs.rules.text, "Отвечать списками");
+    assert!(
+        repo.load_document(&"user-instructions".parse().unwrap(), &restored)
+            .is_err()
+    );
+    let another = WorkflowRepo::open(&tmp.path().join("another"), &repo.executable).unwrap();
+    assert!(
+        another
+            .preferences(true)
+            .unwrap()
+            .instructions
+            .text
+            .is_empty()
+    );
 }

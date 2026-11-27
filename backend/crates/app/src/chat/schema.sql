@@ -88,3 +88,9 @@ CREATE TABLE IF NOT EXISTS chat_authored_turn (
     page TEXT NOT NULL UNIQUE REFERENCES authored_proposal(page),
     previous TEXT REFERENCES chat_authored_turn(source)
 );
+
+CREATE TABLE IF NOT EXISTS chat_profile_notice (
+    message TEXT PRIMARY KEY,
+    revision TEXT NOT NULL UNIQUE,
+    section TEXT NOT NULL
+);

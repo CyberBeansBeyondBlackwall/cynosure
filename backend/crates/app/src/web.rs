@@ -3,6 +3,8 @@ mod chat;
 pub(crate) mod entity_profile;
 pub(crate) mod inbox;
 mod memory;
+#[cfg(unix)]
+mod preferences;
 mod todo;
 mod workflows;
 
@@ -72,6 +74,7 @@ impl FromRequestParts<MockUser> for SelectedUser {
 
 pub fn router(user: MockUser, assets: PathBuf) -> Router {
     let api = Router::new()
+        .merge(profile_routes())
         .route("/assistant-work", get(assistant_work::report))
         .route(
             "/assistant-work/messages/{message}",
@@ -243,4 +246,19 @@ pub(crate) async fn check_chat_decision(
 ) -> crate::Result<()> {
     chat::decide(SelectedUser(user), Ok(Json(decision))).await?;
     Ok(())
+}
+
+fn profile_routes() -> Router<MockUser> {
+    let routes = Router::new();
+    #[cfg(unix)]
+    let routes = routes
+        .route(
+            "/assistant-profile",
+            get(preferences::read).post(preferences::change),
+        )
+        .route(
+            "/assistant-profile/notices/{message}",
+            get(preferences::notice),
+        );
+    routes
 }

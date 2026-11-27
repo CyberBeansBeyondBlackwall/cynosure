@@ -1,6 +1,7 @@
 //! Private workflow authoring history, with no execution or activation authority.
 mod git;
 mod layout;
+pub(crate) mod preferences;
 #[cfg(test)]
 mod tests;
 
@@ -248,6 +249,12 @@ pub struct WorkflowRepo {
     executable: PathBuf,
 }
 impl crate::UserStorage {
+    /// Enable the assistant profile in the same trusted per-user repository.
+    pub fn with_assistant_profile(mut self, trusted_git: &Path) -> Result<Self> {
+        self.preference_repo = Some(std::sync::Arc::new(self.open_workflow_repo(trusted_git)?));
+        Ok(self)
+    }
+
     /// Use the already-resolved user's database path, never an agent-supplied path.
     pub fn open_workflow_repo(&self, trusted_git: &Path) -> Result<WorkflowRepo> {
         let file = self.path.file_name().ok_or(Error::Layout)?;
@@ -307,7 +314,7 @@ impl WorkflowRepo {
         let head = history.head()?;
         let mut tree = history.tree(head.as_ref())?;
         let blob = history.write_blob(candidate.as_bytes())?;
-        if tree.get(&request.name) == Some(&blob) {
+        if tree.get(&file) == Some(&blob) {
             let commit = history.last_change(head.as_ref().ok_or(Error::Layout)?, &file)?;
             return Ok(WriteOutcome::Checked {
                 commit,
@@ -316,7 +323,7 @@ impl WorkflowRepo {
                 diff: CappedOutput::default(),
             });
         }
-        tree.insert(request.name, blob);
+        tree.insert(file.clone(), blob);
         let commit = history.commit(head.as_ref(), &tree, &change.message())?;
         let diff = history.diff_change(&commit, &file)?;
         history.publish(head.as_ref(), &commit)?;
@@ -352,7 +359,7 @@ impl WorkflowRepo {
         // The publication ref proves membership only; it never selects the blob.
         history.resolve(commit, history.head()?.as_ref())?;
         let tree = history.tree(Some(commit))?;
-        git::utf8(history.blob(tree.get(name).ok_or(Error::MissingWorkflow)?)?)
+        git::utf8(history.blob(tree.get(&name.file()).ok_or(Error::MissingWorkflow)?)?)
     }
 
     pub fn git(
@@ -374,7 +381,7 @@ impl WorkflowRepo {
             }
             GitCommand::Show { name, commit } => {
                 history.resolve(&commit, head.as_ref())?;
-                history.require_change(&commit, &name)?;
+                history.require_change(&commit, &name.file())?;
                 Ok(GitOutcome::Output {
                     output: history.show(&commit, &name.file())?,
                 })
@@ -382,8 +389,8 @@ impl WorkflowRepo {
             GitCommand::Diff { name, from, to } => {
                 history.resolve(&from, head.as_ref())?;
                 history.resolve(&to, head.as_ref())?;
-                if !history.tree(Some(&from))?.contains_key(&name)
-                    && !history.tree(Some(&to))?.contains_key(&name)
+                if !history.tree(Some(&from))?.contains_key(&name.file())
+                    && !history.tree(Some(&to))?.contains_key(&name.file())
                 {
                     return Err(Error::MissingWorkflow);
                 }
@@ -394,16 +401,16 @@ impl WorkflowRepo {
             GitCommand::RestoreFile { name } => {
                 let head = head.ok_or(Error::MissingWorkflow)?;
                 let tree = history.tree(Some(&head))?;
-                let blob = tree.get(&name).ok_or(Error::MissingWorkflow)?;
+                let blob = tree.get(&name.file()).ok_or(Error::MissingWorkflow)?;
                 layout::atomic_write(&self.draft(&name), &history.blob(blob)?)?;
                 Ok(GitOutcome::Restored { commit: head })
             }
             GitCommand::Revert { name, commit } => {
                 let change = change.ok_or(Error::Provenance)?;
                 history.resolve(&commit, head.as_ref())?;
-                let (before, after) = history.require_change(&commit, &name)?;
+                let (before, after) = history.require_change(&commit, &name.file())?;
                 let mut tree = history.tree(head.as_ref())?;
-                if tree.get(&name) != after.as_ref() {
+                if tree.get(&name.file()) != after.as_ref() {
                     return Err(Error::RevertConflict);
                 }
                 let path = self.draft(&name);
@@ -422,10 +429,10 @@ impl WorkflowRepo {
                 let file = name.file();
                 match before {
                     Some(blob) => {
-                        tree.insert(name, blob);
+                        tree.insert(file.clone(), blob);
                     }
                     None => {
-                        tree.remove(&name);
+                        tree.remove(&file);
                     }
                 }
                 let reverted = history.commit(
@@ -478,4 +485,11 @@ fn replace_once(document: &str, old: &str, new: &str) -> Result<String> {
     let mut result = document.to_owned();
     result.replace_range(start..start + old.len(), new);
     Ok(result)
+}
+
+fn valid_tree_file(file: &str) -> bool {
+    preferences::Section::ALL
+        .into_iter()
+        .any(|section| section.file() == file)
+        || WorkflowName::from_file(file).is_ok()
 }

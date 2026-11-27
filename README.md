@@ -279,7 +279,19 @@ an imported customer database for this check.
    Confirm none of those actions re-sends the notice. Stop the worker and
    remove the opt-in and token from the environment after the check.
 
+## Assistant profile
+
+On Unix, pass `--profile-git` with an absolute path to a trusted Git executable
+(for example, `/usr/bin/git`) to enable the assistant profile in `правила`.
+The two preference files share the private Git history beside that user's
+SQLite database. Under `Ваши инструкции` and `Что я запомнил`, edits and
+restores create new revisions and appear in chat as service messages with an
+edit link. With model-backed `--chat-replies`, explicit feedback about general
+chat style can also add a learned rule. The offline `synthetic_web` fixture
+exercises this path with `отвечай списками`, without model calls.
+
 ## Entity profile API
+
 
 Chat uses its existing `TextPart` for inline entity links. See the
 [chat API contract](docs/chat-api.md) for how to pass the part's entity ID
