@@ -89,6 +89,7 @@ pub(super) async fn update_existing(host: &UserHost) -> Result<Vec<(Authority, D
         }
         let mut reversal = None;
         let mut change_until = None;
+        let mut receipt = None;
         let next = match &authority {
             Authority::Ask { invocation, .. } => {
                 if answers.is_none() {
@@ -137,7 +138,12 @@ pub(super) async fn update_existing(host: &UserHost) -> Result<Vec<(Authority, D
                         .find(|d| d.invocation == *invocation)
                         .map(|d| d.verdict)
                     {
-                        Some(ApprovalVerdict::Approved) => DecisionState::Approved,
+                        Some(ApprovalVerdict::Approved) => {
+                            if let Some(result) = host.executor.approval_result(invocation).await? {
+                                receipt = exact_receipt(host, result).await?;
+                            }
+                            DecisionState::Approved
+                        }
                         Some(ApprovalVerdict::Denied) => DecisionState::Rejected,
                         None => match host.executor.status(&invocation.run).await {
                             Ok(Status::ApprovalGrace {
@@ -157,7 +163,7 @@ pub(super) async fn update_existing(host: &UserHost) -> Result<Vec<(Authority, D
                             {
                                 if let Some(i) = pages.iter().position(|(a,_)| matches!(a, Authority::Approval(next) if *next == request.invocation)) {
                                     let (next, page) = pages.remove(i);
-                                    host.chat.transition_timed(link, &authority, DecisionState::Pending, Some((next, page.card)), None, None)?;
+                                    host.chat.transition_timed(link, &authority, DecisionState::Pending, Some((next, page.card)), None, (None, None))?;
                                     continue;
                                 }
                                 DecisionState::Closed
@@ -192,10 +198,90 @@ pub(super) async fn update_existing(host: &UserHost) -> Result<Vec<(Authority, D
                 }
             }
         };
-        host.chat
-            .transition_timed(link, &authority, next, None, reversal, change_until)?;
+        host.chat.transition_timed(
+            link,
+            &authority,
+            next,
+            None,
+            reversal,
+            (change_until, receipt),
+        )?;
     }
     Ok(pages)
+}
+
+async fn exact_receipt(
+    host: &UserHost,
+    result: cynosure_flow_executor::ApprovalResult,
+) -> Result<Option<DecisionReceipt>> {
+    let request = result.request;
+    let local_notice = crate::host::is_local_notice(&request.node);
+    let review = request.node.plugin == crate::triage::STUB && request.node.name == "review";
+    let approval =
+        inbox::present_approval(request.clone()).map_err(|_| "missing receipt presentation")?;
+    let object = approval
+        .recipient
+        .into_iter()
+        .chain(approval.subject)
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let target = if object.is_empty() {
+        approval.text
+    } else {
+        object
+    };
+    if !result.succeeded {
+        return Ok(Some(DecisionReceipt::Failed {
+            action: format!("{}: {target}", approval.title),
+        }));
+    }
+    let (action, at_ms) = if local_notice {
+        // A successful web result follows an idempotent durable publication.
+        // Use the publication's own clock time, not the grace or poll time.
+        let Some(at) = notice_time(host, &request.invocation).await? else {
+            return Ok(None);
+        };
+        (
+            if request.node.name == crate::host::TIMED_NOTICE {
+                format!("Опубликовано в чате: {target} · без внешней отправки")
+            } else {
+                format!("Опубликовано в чате: {target}")
+            },
+            at,
+        )
+    } else {
+        // The other supported exact adapters are simulations or local review.
+        let label = if review {
+            "Отмечено для проверки"
+        } else {
+            "Симуляция выполнена"
+        };
+        (
+            format!("{label}: {target} · без внешней отправки"),
+            result.observed_at_ms,
+        )
+    };
+    Ok(Some(DecisionReceipt::Completed { action, at_ms }))
+}
+
+async fn notice_time(host: &UserHost, invocation: &InvocationRef) -> Result<Option<i64>> {
+    let stream = StreamKey {
+        plugin: "web".into(),
+        direction: Direction::Outbound,
+    };
+    let mut after = 0;
+    loop {
+        let rows = host.journal.read_after(stream.clone(), after, 128).await?;
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        for row in rows {
+            after = row.sequence;
+            if matches!(row.payload, Payload::Command {invocation: id, ..} if id == *invocation) {
+                return host.chat.publication_time(&format!("web/{after}"));
+            }
+        }
+    }
 }
 
 fn inactive(error: &crate::Error) -> bool {
@@ -394,6 +480,7 @@ fn page(kind: DecisionKind, card: DecisionCard) -> DecisionPage {
         state: DecisionState::Pending,
         undoable: false,
         change_until: None,
+        receipt: None,
         editable: None,
     }
 }
@@ -401,7 +488,7 @@ fn page(kind: DecisionKind, card: DecisionCard) -> DecisionPage {
 // Never treat a calendar/date preview, recipient, slot, or model instructions
 // as editable body text. Known effect adapters declare a plain message port.
 pub(crate) fn approval_text_port(request: &ApprovalRequest) -> Option<&'static str> {
-    (request.node == crate::host::notification_node()
+    (crate::host::is_local_notice(&request.node)
         || request.node == crate::meeting_protocol::mail_node()
         || (request.node.plugin == crate::triage::STUB && request.node.name == "reply"))
         .then_some("message")

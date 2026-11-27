@@ -9,7 +9,7 @@ use cynosure_contract::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Result, Status, plan::Plan};
+use crate::{ApprovalResult, Error, Result, Status, plan::Plan};
 
 #[derive(Deserialize, Serialize)]
 pub(crate) struct State {
@@ -20,6 +20,8 @@ pub(crate) struct State {
     // successful output of that node on this run's single execution path.
     outputs: BTreeMap<NodeId, Bindings>,
     pub decisions: Vec<ApprovalDecision>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub approval_results: Vec<ApprovalResult>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -88,6 +90,7 @@ impl State {
             activation: 1,
             outputs: BTreeMap::new(),
             decisions: vec![],
+            approval_results: vec![],
         }
     }
 

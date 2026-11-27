@@ -76,6 +76,7 @@ pub struct UserStorage {
     todo_cap: u32,
     pub(crate) todo_waiting: Option<crate::assignment_followup::Scope>,
     calendar_reschedule: bool,
+    timed_notice_fixture: bool,
     authored_workflows: Option<crate::authored_workflows::AuthoredWorkflows>,
 }
 
@@ -96,6 +97,7 @@ impl UserStorage {
             todo_cap: crate::todo::DEFAULT_CAP,
             todo_waiting: None,
             calendar_reschedule: false,
+            timed_notice_fixture: false,
             authored_workflows: None,
         })
     }
@@ -148,6 +150,12 @@ impl UserStorage {
     }
 
     /// Install the local archive-only calendar flow and calendar ask renderer.
+    #[doc(hidden)]
+    pub fn with_timed_notice_fixture(mut self) -> Self {
+        self.timed_notice_fixture = true;
+        self
+    }
+
     pub fn with_calendar_reschedule(mut self) -> Self {
         self.calendar_reschedule = true;
         self
@@ -269,7 +277,7 @@ impl Semantics for HostSemantics {
     ) -> std::result::Result<Bindings, String> {
         // This registered capability consumes a literal message and nothing else.
         // Future effects need an explicit host freeze policy, not pass-through.
-        if node.key == notification_node() {
+        if is_local_notice(&node.key) {
             return Ok(inputs.clone());
         }
         crate::meeting_protocol::freeze(&node.key, inputs)
@@ -283,6 +291,12 @@ pub(crate) fn notification_node() -> NodeKey {
         plugin: "web".into(),
         name: "notify".into(),
     }
+}
+
+pub(crate) const TIMED_NOTICE: &str = "fixture_timed_notice";
+
+pub(crate) fn is_local_notice(key: &NodeKey) -> bool {
+    key.plugin == "web" && matches!(key.name.as_str(), "notify" | TIMED_NOTICE)
 }
 
 pub struct UserHost {
@@ -383,6 +397,22 @@ impl UserHost {
                         .calendar_reschedule
                         .then(calendar_reschedule::ask_registration),
                 )
+                .chain(storage.timed_notice_fixture.then(|| {
+                    NodeRegistration {
+                        key: NodeKey {
+                            plugin: "web".into(),
+                            name: TIMED_NOTICE.into(),
+                        },
+                        inputs: [
+                            ("message".into(), Type::Text),
+                            ("respond_by".into(), Type::Time),
+                        ]
+                        .into(),
+                        outputs: BTreeMap::new(),
+                        slot_requirements: vec![],
+                        approval: CapabilityApproval::Required,
+                    }
+                }))
                 .chain(digest_zone.map(|_| morning_digest::widget_registration()))
                 .collect(),
                 events: BTreeMap::new(),
@@ -662,7 +692,10 @@ impl UserHost {
         for command in self.web.read_after(cursor, 128).await? {
             // Interactive commands have an independent consumer: a decision
             // replies to the exact command even after this reader advances.
-            if matches!(command.node(), "notify" | "show" | morning_digest::WIDGET) {
+            if matches!(
+                command.node(),
+                "notify" | TIMED_NOTICE | "show" | morning_digest::WIDGET
+            ) {
                 crate::chat::publish(self, &command).await?;
                 self.web
                     .reply(

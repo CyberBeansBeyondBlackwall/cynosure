@@ -49,7 +49,8 @@ async fn main() -> Result<()> {
         .tempdir_in(scratch)?;
     let start = DemoClock::fixed_rfc3339("2026-12-08T12:00:00+03:00")?.now_ms();
     let clock = Arc::new(FixtureClock(AtomicI64::new(start)));
-    let storage = UserStorage::new(temp.path().join("demo.sqlite"), clock.clone())?;
+    let storage = UserStorage::new(temp.path().join("demo.sqlite"), clock.clone())?
+        .with_timed_notice_fixture();
     let store = storage.open_memory()?;
     store.put_source(
         DIRECTORY,
@@ -94,6 +95,7 @@ async fn main() -> Result<()> {
     };
     let mut outputs = cynosure_base_types::ComponentCatalog::starter().slot_write_inputs(&spec)?;
     outputs.insert("message".into(), Type::Text);
+    outputs.insert("respond_by".into(), Type::Time);
     let mut endpoint = None;
     let host = UserHost::open(&storage, Arc::new(NoModel), |channels| {
         endpoint = Some(channels.register(
@@ -118,6 +120,10 @@ async fn main() -> Result<()> {
             Value::Text(format!(
                 "Согласовать обновление контакта обсерватории «Астра»: {NEW}"
             )),
+        ),
+        (
+            "respond_by".into(),
+            Value::Time("2026-12-08T12:01:00+03:00".into()),
         ),
         ("entity".into(), Value::EntityRef(entity)),
         ("source".into(), Value::Text(HANDOFF.into())),
@@ -146,9 +152,9 @@ async fn main() -> Result<()> {
                     Node::Plugin {
                         node: NodeKey {
                             plugin: "web".into(),
-                            name: "notify".into(),
+                            name: "fixture_timed_notice".into(),
                         },
-                        add_approval: true,
+                        add_approval: false,
                         overrides: vec![],
                     },
                 ),
@@ -176,6 +182,7 @@ async fn main() -> Result<()> {
             .into(),
             data_edges: [
                 ("notice", "message"),
+                ("notice", "respond_by"),
                 ("write", "entity"),
                 ("write", "source"),
                 ("write", "value"),
@@ -227,9 +234,19 @@ async fn main() -> Result<()> {
             root.join("web/dist"),
         )
         .route(
+            "/_fixture/before-grace-deadline",
+            axum::routing::post({
+                let clock = clock.clone();
+                move || async move {
+                    clock.0.fetch_max(start + 59_999, Ordering::SeqCst);
+                    axum::http::StatusCode::NO_CONTENT
+                }
+            }),
+        )
+        .route(
             "/_fixture/advance-grace",
             axum::routing::post(move || async move {
-                clock.0.store(start + 300_000, Ordering::SeqCst);
+                clock.0.fetch_max(start + 120_000, Ordering::SeqCst);
                 axum::http::StatusCode::NO_CONTENT
             }),
         ),

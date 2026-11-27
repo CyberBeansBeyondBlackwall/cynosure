@@ -77,6 +77,19 @@ pub struct DecisionCard {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DecisionReceipt {
+    Failed {
+        action: String,
+    },
+    Completed {
+        action: String,
+        #[ts(type = "number")]
+        at_ms: i64,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct DecisionPage {
     pub id: PageId,
     pub revision: u32,
@@ -89,6 +102,10 @@ pub struct DecisionPage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(type = "number", optional)]
     pub change_until: Option<i64>,
+    /// Presentation only; never authorizes a release or supplies delivery evidence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub receipt: Option<DecisionReceipt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub editable: Option<bool>,

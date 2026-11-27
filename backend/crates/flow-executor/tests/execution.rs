@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use cynosure_contract::{
     approval::{ApprovalVerdict, CapabilityApproval},
-    channel::{Direction, Payload, RunId, StreamKey},
+    channel::{Direction, NodeOutcome, Payload, RunId, StreamKey},
     flow::{ControlEdge, ControlRoute, Flow, Node, Trigger},
     journal::{CursorKey, Journal},
     plugin::PluginRegistration,
@@ -585,6 +585,70 @@ fn approved_grace_releases_exact_frozen_request_once_at_deadline_after_restart()
     assert_eq!(commit.outbox[0].inputs, action.inputs);
     assert_eq!(commit.outbox[0].invocation, action.invocation);
     assert!(!run(exec.poll(&id, 21)).unwrap().progressed);
+    assert_eq!(h.journal.outbound("mail").len(), 1);
+    assert!(
+        run(exec.approval_result(&action.invocation))
+            .unwrap()
+            .is_none()
+    );
+    let mut other = action.clone();
+    other.invocation.invocation.0.push_str("-superseded");
+    h.journal.reply("mail", &other, Bindings::new());
+    assert!(run(exec.poll(&id, 22)).unwrap().progressed);
+    assert!(
+        run(exec.approval_result(&action.invocation))
+            .unwrap()
+            .is_none()
+    );
+    h.journal.reply("mail", &action, Bindings::new());
+    assert!(matches!(
+        run(exec.poll(&id, 26)).unwrap().status,
+        Status::Completed { .. }
+    ));
+    let result = run(exec.approval_result(&action.invocation))
+        .unwrap()
+        .unwrap();
+    assert!(result.succeeded);
+    assert_eq!(result.request, action);
+    assert_eq!(result.observed_at_ms, 26);
+}
+
+#[test]
+fn exact_failure_does_not_become_success_or_restore_change() {
+    let h = Harness::default();
+    let (flow, plugins) = required_send();
+    let (exec, approvals) = h.wire(plugins);
+    let id = RunId("failed-exact-effect".into());
+    let inputs = Bindings::from([("recipient".into(), recipient("committee"))]);
+    run(exec.start(id.clone(), flow, Start::Manual(inputs))).unwrap();
+    let action = pending(poll(&exec, &id));
+    assert_eq!(
+        run(approvals.grace(&action, 10, 20, true)).unwrap(),
+        ApprovalOutcome::Applied
+    );
+    run(exec.poll(&id, 20)).unwrap();
+    h.journal.inbound(
+        "mail",
+        Payload::Result {
+            invocation: action.invocation.clone(),
+            outcome: NodeOutcome::Failed {
+                message: "synthetic failure".into(),
+            },
+        },
+    );
+    assert!(matches!(
+        run(exec.poll(&id, 24)).unwrap().status,
+        Status::Failed { .. }
+    ));
+    let result = run(exec.approval_result(&action.invocation))
+        .unwrap()
+        .unwrap();
+    assert!(!result.succeeded);
+    assert_eq!(result.observed_at_ms, 24);
+    assert_eq!(
+        run(approvals.revise(&action, 25, None)).unwrap(),
+        ApprovalOutcome::Ignored
+    );
     assert_eq!(h.journal.outbound("mail").len(), 1);
 }
 

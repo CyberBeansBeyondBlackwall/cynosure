@@ -52,29 +52,36 @@ function draft(d: ChatDraft, open: OpenProfile, edit?: VNode, edited = false) {
     h("div.chat-draft-text", d.text),
   ]);
 }
+function decisionOutcome(page: DecisionPage, when: CardActions["when"]) {
+  const { card, state, receipt, change_until: due } = page;
+  if (state === "pending") return "";
+  if (page.kind === "draft_review" && state === "approved")
+    return "Черновик одобрен · это не отправка";
+  if (
+    page.kind !== "exact_approval" ||
+    state === "revising" ||
+    state === "closed"
+  )
+    return outcomes[state];
+  const action = plain(card.question).replace(/[?]$/, "");
+  if (receipt?.kind === "failed") return `Не удалось: ${receipt.action}`;
+  if (receipt?.kind === "completed")
+    return `${receipt.action} · ${when(receipt.at_ms)}`;
+  if (state === "rejected") return `Не выполняю: ${action}`;
+  return due !== undefined
+    ? `Выполню в ${when(due)} · ${action}`
+    : `Подтверждено, результата пока нет: ${action}`;
+}
 function decision(page: DecisionPage, active: boolean, a: CardActions) {
   const { card, state, change_until: due } = page;
   const editing = page.editable && (state === "pending" || due !== undefined);
-  const action = plain(card.question).replace(/\?$/, "");
-  const outcome =
-    page.kind !== "exact_approval" ||
-    state === "pending" ||
-    state === "revising" ||
-    state === "closed"
-      ? state === "pending"
-        ? ""
-        : outcomes[state]
-      : state === "rejected"
-        ? `Не выполняю: ${action}`
-        : due !== undefined
-          ? `Выполню в ${a.when(due)} · ${action}`
-          : `Подтверждено: ${action}`;
   return h(
     "div.chat-card",
     {
       key: page.id,
       attrs: {
         "data-state": state,
+        "data-receipt": page.receipt?.kind ?? "none",
         "data-page": page.id,
         inert: !active,
         "aria-hidden": active ? false : "true",
@@ -152,7 +159,7 @@ function decision(page: DecisionPage, active: boolean, a: CardActions) {
               ),
             ]
           : [
-              h("span", outcome),
+              h("span", decisionOutcome(page, a.when)),
               ...(due !== undefined
                 ? [
                     button(
@@ -211,10 +218,11 @@ export function decisionDeck(
                   key: p.id,
                   attrs: {
                     "data-state": p.state,
+                    "data-receipt": p.receipt?.kind ?? "none",
                     "data-held": p.change_until !== undefined,
                     "aria-current": i === index ? "true" : false,
                     role: "img",
-                    "aria-label": `${plain(p.card.question)} · ${p.state === "pending" ? "Ждёт ответа" : outcomes[p.state]}`,
+                    "aria-label": `${plain(p.card.question)} · ${p.state === "pending" ? "Ждёт ответа" : decisionOutcome(p, a.when)}`,
                     title: plain(p.card.question),
                   },
                 }),

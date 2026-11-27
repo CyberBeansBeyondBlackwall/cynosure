@@ -348,6 +348,19 @@ impl ChatStore {
         })
     }
 
+    pub(crate) fn publication_time(&self, key: &str) -> Result<Option<i64>> {
+        let db = self.0.lock().expect("chat database lock");
+        let at: Option<String> = db
+            .query_row(
+                "SELECT json_extract(e.message, '$.at_ms') FROM chat_publication p
+             JOIN chat_event e ON e.id=p.message AND e.position=e.seq WHERE p.source=?1",
+                [key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(at.map(|at| at.parse()).transpose()?)
+    }
+
     pub(crate) fn published(&self, key: &str) -> Result<bool> {
         let db = self.0.lock().expect("chat database lock");
         Ok(db.query_row(
@@ -391,7 +404,7 @@ impl ChatStore {
         replacement: Option<(Authority, DecisionCard)>,
         reversal: Option<i64>,
     ) -> Result<()> {
-        self.transition_timed(link, old, state, replacement, reversal, None)
+        self.transition_timed(link, old, state, replacement, reversal, (None, None))
     }
 
     pub(crate) fn transition_timed(
@@ -401,7 +414,7 @@ impl ChatStore {
         state: DecisionState,
         replacement: Option<(Authority, DecisionCard)>,
         reversal: Option<i64>,
-        change_until: Option<i64>,
+        (change_until, receipt): (Option<i64>, Option<DecisionReceipt>),
     ) -> Result<()> {
         self.write(|db| {
             let id = link.page.ok_or("expected page")?;
@@ -419,6 +432,7 @@ impl ChatStore {
             let p = m.body.page_mut(id).ok_or("missing page")?;
             if p.state == state
                 && p.change_until == change_until
+                && p.receipt == receipt
                 && replacement.is_none()
                 && p.undoable == reversal.is_some()
                 && reversal == reversal_at(db, id)?
@@ -428,6 +442,7 @@ impl ChatStore {
             p.revision = p.revision.checked_add(1).ok_or("chat revision overflow")?;
             p.state = state;
             p.change_until = change_until;
+            p.receipt = receipt;
             p.undoable = reversal.is_some();
             db.execute(
                 "UPDATE chat_binding SET reversal=?1 WHERE page=?2",
@@ -698,6 +713,7 @@ mod tests {
             state: DecisionState::Pending,
             undoable: false,
             change_until: None,
+            receipt: None,
             editable: None,
         };
         let decided = DecisionPage {

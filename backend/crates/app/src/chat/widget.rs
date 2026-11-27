@@ -134,13 +134,13 @@ pub(crate) async fn publish_command(host: &UserHost, command: &ReceivedCommand) 
             let (body, notification) = show(command.inputs())?;
             (body, notification, vec![])
         }
-        "notify" => {
+        "notify" | crate::host::TIMED_NOTICE => {
             let Some(Value::Text(text)) = command.inputs().get("message") else {
                 return Err("missing notification".into());
             };
             (
                 ChatBody::Assistant { text: plain(text) },
-                Some(text.clone()),
+                (command.node() == "notify").then(|| text.clone()),
                 vec![],
             )
         }

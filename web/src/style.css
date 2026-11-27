@@ -533,10 +533,11 @@ dd {
   background: var(--ink);
   transform: skewX(-20deg) scaleX(1.35);
 }
-.chat-dots [data-state="approved"] {
+.chat-dots [data-state="approved"]:not([data-receipt="failed"]) {
   background: var(--approved);
 }
-.chat-dots [data-state="rejected"] {
+.chat-dots [data-state="rejected"],
+.chat-dots [data-receipt="failed"] {
   background: var(--reject);
 }
 .chat-dots [data-state="revising"] {
@@ -570,12 +571,13 @@ dd {
   padding: 8px 6px;
   border: 1px solid transparent;
 }
-.chat-card[data-state="approved"] {
+.chat-card[data-state="approved"]:not([data-receipt="failed"]) {
   background: var(--approved-soft);
   border-color: color-mix(in srgb, var(--approved) 45%, transparent);
   --outcome: var(--approved);
 }
-.chat-card[data-state="rejected"] {
+.chat-card[data-state="rejected"],
+.chat-card[data-receipt="failed"] {
   background: var(--reject-soft);
   border-color: color-mix(in srgb, var(--reject) 45%, transparent);
   --outcome: var(--reject);

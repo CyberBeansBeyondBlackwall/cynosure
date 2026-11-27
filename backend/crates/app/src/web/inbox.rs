@@ -114,41 +114,44 @@ pub(crate) fn present_approval(request: ApprovalRequest) -> WebResult<api::Appro
         Some(Value::Text(value)) => Some(value.clone()),
         _ => None,
     };
-    let (title, reason, recipient, subject, text) =
-        if request.node == crate::host::notification_node() {
-            (
-                "Отправить уведомление",
-                "Этот поток требует подтверждения перед отправкой уведомления.",
-                None,
-                None,
-                text("message"),
-            )
-        } else if request.node == crate::meeting_protocol::mail_node() {
-            (
-                "Симулировать рассылку протокола",
-                "Это отдельное подтверждение. Реальное письмо не отправляется.",
-                Some(crate::meeting_protocol::DESTINATION.into()),
-                Some("Протокол встречи".into()),
-                text("message"),
-            )
-        } else if request.node.plugin == triage::STUB {
-            let title = match request.node.name.as_str() {
-                "reply" => "Ответить на письмо",
-                "forward" => "Переслать письмо",
-                "delegate" => "Делегировать письмо",
-                "review" => "Отметить письмо для ручной проверки",
-                _ => return Err(WebError::internal("missing approval presentation")),
-            };
-            (
-                title,
-                "Политика почты требует вашего подтверждения этого действия.",
-                text("to").filter(|to| !to.is_empty()),
-                text("subject"),
-                text("message"),
-            )
-        } else {
-            return Err(WebError::internal("missing approval presentation"));
+    let (title, reason, recipient, subject, text) = if crate::host::is_local_notice(&request.node) {
+        (
+            "Опубликовать уведомление в чате",
+            if request.node.name == crate::host::TIMED_NOTICE {
+                "Только локальная публикация в чате, без внешней отправки."
+            } else {
+                "Этот поток требует подтверждения перед публикацией уведомления в чате."
+            },
+            None,
+            None,
+            text("message"),
+        )
+    } else if request.node == crate::meeting_protocol::mail_node() {
+        (
+            "Симулировать рассылку протокола",
+            "Это отдельное подтверждение. Реальное письмо не отправляется.",
+            Some(crate::meeting_protocol::DESTINATION.into()),
+            Some("Протокол встречи".into()),
+            text("message"),
+        )
+    } else if request.node.plugin == triage::STUB {
+        let title = match request.node.name.as_str() {
+            "reply" => "Ответить на письмо",
+            "forward" => "Переслать письмо",
+            "delegate" => "Делегировать письмо",
+            "review" => "Отметить письмо для ручной проверки",
+            _ => return Err(WebError::internal("missing approval presentation")),
         };
+        (
+            title,
+            "Политика почты требует вашего подтверждения этого действия.",
+            text("to").filter(|to| !to.is_empty()),
+            text("subject"),
+            text("message"),
+        )
+    } else {
+        return Err(WebError::internal("missing approval presentation"));
+    };
     Ok(api::Approval {
         run: request.invocation.run.0,
         invocation: request.invocation.invocation.0,

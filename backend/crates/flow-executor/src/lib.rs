@@ -16,7 +16,7 @@ use std::{
 
 use cynosure_contract::{
     approval::{ApprovalDecision, ApprovalRequest, ApprovalVerdict},
-    channel::{Direction, Envelope, NodeOutcome, Payload, RunId, StreamKey},
+    channel::{Direction, Envelope, InvocationRef, NodeOutcome, Payload, RunId, StreamKey},
     flow::{ControlRoute, Flow, Node, NodeId, Trigger},
     journal::{CommitOutcome, CursorAdvance, CursorKey, Journal, OutboundCommand, Transition},
     plugin::{NodeRegistration, PluginRegistration},
@@ -25,7 +25,17 @@ use cynosure_contract::{
     types::{Bindings, DurationValue, EntityId, Ports, Type, Value},
 };
 use plan::{Catalog, Plan};
+use serde::{Deserialize, Serialize};
 use state::{Phase, State, Wait};
+
+/// An exact approval's result, recorded only when the executor consumes the
+/// correlated plugin reply. Its observation time is not a delivery timestamp.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ApprovalResult {
+    pub request: ApprovalRequest,
+    pub observed_at_ms: i64,
+    pub succeeded: bool,
+}
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -342,6 +352,21 @@ impl Executor {
             .decisions)
     }
 
+    pub async fn approval_result(
+        &self,
+        invocation: &InvocationRef,
+    ) -> Result<Option<ApprovalResult>> {
+        Ok(self
+            .host
+            .load(&invocation.run)
+            .await?
+            .ok_or(Error::MissingRun)?
+            .1
+            .approval_results
+            .into_iter()
+            .find(|result| result.request.invocation == *invocation))
+    }
+
     pub async fn status(&self, run: &RunId) -> Result<Status> {
         let (_, state) = self.host.load(run).await?.ok_or(Error::MissingRun)?;
         Ok(state.status())
@@ -402,15 +427,36 @@ impl Executor {
                     } = envelope.payload
                         && invocation == request.invocation
                     {
-                        match outcome {
+                        let request = request.clone();
+                        let exact = state.decisions.iter().any(|decision| {
+                            decision.invocation == invocation
+                                && decision.verdict == ApprovalVerdict::Approved
+                        });
+                        let succeeded = match outcome {
                             NodeOutcome::Succeeded { outputs } => {
                                 let ports = &state.plan.registration(&request.node)?.outputs;
                                 match self.host.validate_bindings(ports, &outputs) {
-                                    Ok(()) => state.complete(ControlRoute::Next, outputs)?,
-                                    Err(err) => state.fail(err.to_string()),
+                                    Ok(()) => {
+                                        state.complete(ControlRoute::Next, outputs)?;
+                                        true
+                                    }
+                                    Err(err) => {
+                                        state.fail(err.to_string());
+                                        false
+                                    }
                                 }
                             }
-                            NodeOutcome::Failed { message } => state.fail(message),
+                            NodeOutcome::Failed { message } => {
+                                state.fail(message);
+                                false
+                            }
+                        };
+                        if exact {
+                            state.approval_results.push(ApprovalResult {
+                                request,
+                                observed_at_ms: now_ms,
+                                succeeded,
+                            });
                         }
                     }
                     cursors.push(cursor);

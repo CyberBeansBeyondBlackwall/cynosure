@@ -234,6 +234,7 @@ pub fn typescript() -> String {
         DecisionKind,
         DecisionState,
         DecisionCard,
+        DecisionReceipt,
         DecisionPage,
         DoneWithoutYou,
         DayEntry,

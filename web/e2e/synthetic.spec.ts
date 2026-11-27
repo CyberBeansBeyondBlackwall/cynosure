@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import type { ChatHistory } from "../generated/api";
 import { href, pages } from "../src/chat-data";
 
@@ -6,7 +6,21 @@ test.use({
   viewport: { width: 390, height: 844 },
   isMobile: true,
   hasTouch: true,
+  timezoneId: "Europe/Moscow",
 });
+
+async function capture(page: Page, card: Locator, phase: string) {
+  const directory = process.env.CYNOSURE_RECEIPT_EVIDENCE;
+  if (!directory) return;
+  const root = page.locator("html");
+  for (const theme of ["dark", "light"]) {
+    if ((await root.getAttribute("data-theme")) !== theme)
+      await page.locator("button.theme-toggle").click();
+    await expect(root).toHaveAttribute("data-theme", theme);
+    await card.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: `${directory}/app-${phase}-${theme}.png` });
+  }
+}
 
 test("chat decisions use the real owners, preserve replies, refresh a stale tab, and keep Memory separate", async ({
   page,
@@ -69,9 +83,32 @@ test("chat decisions use the real owners, preserve replies, refresh a stale tab,
     "data-state",
     "pending",
   );
-  await block(approval.message)
-    .getByRole("button", { name: "Да", exact: true })
+  const card = live.locator(`[data-page="${approval.page}"]`);
+  const edited =
+    "Уточнение для обсерватории «Астра»: проверить ночной контакт.";
+  await card
+    .getByRole("button", { name: "редактировать", exact: true })
     .click();
+  await live.getByRole("textbox", { name: "Текст сообщения" }).fill(edited);
+  await live.getByRole("button", { name: "Сохранить правку" }).click();
+  await expect(card.locator(".chat-draft-text").first()).toHaveText(edited);
+  const state = async () => {
+    const history: ChatHistory = await (
+      await page.request.get("/api/chat")
+    ).json();
+    const decision = history.messages
+      .flatMap((m) => pages(m.body))
+      .find((p) => p.id === approval.page);
+    const publications = history.messages.filter(
+      (m) =>
+        m.body.kind === "assistant" &&
+        m.body.text.some(
+          (part) => part.kind === "text" && part.text === edited,
+        ),
+    );
+    return { decision, publications };
+  };
+  await card.getByRole("button", { name: "Да", exact: true }).click();
   await expect(live.locator(`[data-page="${approval.page}"]`)).toHaveAttribute(
     "data-state",
     "approved",
@@ -80,11 +117,45 @@ test("chat decisions use the real owners, preserve replies, refresh a stale tab,
   await expect(
     live.getByRole("button", { name: "изменить", exact: true }),
   ).toBeVisible();
+  await expect(card.locator(".chat-outcome")).toContainText("Выполню в 12:01");
+  const held = (await state()).decision;
+  expect(held?.change_until).toBe(Date.parse("2026-12-08T12:01:00+03:00"));
+  expect(
+    (await page.request.post("/_fixture/before-grace-deadline")).status(),
+  ).toBe(204);
+  expect((await state()).publications).toHaveLength(0);
+  expect((await state()).decision?.receipt).toBeUndefined();
+  await capture(live, card, "waiting");
   const advanced = await page.request.post("/_fixture/advance-grace");
   expect(advanced.status()).toBe(204);
   await expect(
     live.getByRole("button", { name: "изменить", exact: true }),
   ).toHaveCount(0);
+  await expect(card.locator(".chat-outcome")).toHaveText(
+    `Опубликовано в чате: ${edited} · без внешней отправки · 12:02`,
+  );
+  const completed = await state();
+  expect(completed.publications).toHaveLength(1);
+  expect(completed.decision?.receipt).toEqual({
+    kind: "completed",
+    action: `Опубликовано в чате: ${edited} · без внешней отправки`,
+    at_ms: Date.parse("2026-12-08T12:02:00+03:00"),
+  });
+  expect(Number(completed.publications[0]?.at_ms)).toBe(
+    Date.parse("2026-12-08T12:02:00+03:00"),
+  );
+  const staleReopen = await page.request.post("/api/chat/decisions/revise", {
+    data: {
+      action: "reopen",
+      target: {
+        message: approval.message,
+        page: approval.page,
+        revision: held?.revision,
+      },
+    },
+  });
+  expect(staleReopen.status()).toBe(409);
+  await capture(live, card, "completed");
   const result = await page.request.get(
     "/api/memory/entities?q=night-shift%40example.invalid",
   );
