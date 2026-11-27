@@ -14,9 +14,9 @@ pub use model::{
     ModelContext, ModelStep, Step, StepFuture, ToolCall, ToolMode, ToolResult, ToolTurn,
 };
 pub use observed::{
-    Evidence, FindOpenMailDecisions, MailDecisionFuture, MailDecisionPage, MailDecisionQuery,
-    ObservedOptions, ObservedResult, OpenMailDecision, PriorMailEvidence, ToolEvidence,
-    TurnMetrics,
+    Evidence, FinalRejection, FindOpenMailDecisions, MailDecisionFuture, MailDecisionPage,
+    MailDecisionQuery, ObservedIssue, ObservedOptions, ObservedResult, OpenMailDecision,
+    PriorMailEvidence, ResearchStage, ToolEvidence, TurnMetrics,
 };
 pub use provider::ConfiguredThink;
 
@@ -82,6 +82,8 @@ pub enum ThinkError {
     InvalidResponse,
     #[error("model output did not match the response schema")]
     SchemaMismatch,
+    #[error("typed answer rejected by host validation")]
+    FinalRejected,
     #[error("invalid memory tool call")]
     InvalidToolCall,
     #[error("invalid model step budget")]
@@ -96,6 +98,43 @@ pub enum ThinkError {
     Audit,
     #[error("memory tool worker stopped")]
     ToolWorker,
+}
+
+impl ThinkError {
+    /// Content-free diagnostic code. Never include upstream text in this mapping.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Configuration(_) => "configuration",
+            Self::ClientBuild => "client_build",
+            Self::AuthRequired => "auth_required",
+            Self::AuthStore => "auth_store",
+            Self::AuthBusy => "auth_busy",
+            Self::AuthData => "auth_data",
+            Self::AuthStatus(_) => "auth_status",
+            Self::AuthLogin => "auth_login",
+            Self::AuthCallbackBind => "auth_callback_bind",
+            Self::AuthCallbackTimeout => "auth_callback_timeout",
+            Self::Timeout => "timeout",
+            Self::Transport => "transport",
+            Self::HttpStatus(_) => "http_status",
+            Self::UnsupportedSchema => "unsupported_schema",
+            Self::InvalidInputs => "invalid_inputs",
+            Self::ProviderError => "provider_error",
+            Self::Refused => "refused",
+            Self::Incomplete => "incomplete",
+            Self::ResponseTooLarge => "response_too_large",
+            Self::InvalidResponse => "invalid_response",
+            Self::SchemaMismatch => "schema_mismatch",
+            Self::FinalRejected => "final_rejected",
+            Self::InvalidToolCall => "invalid_tool_call",
+            Self::InvalidStepBudget => "invalid_step_budget",
+            Self::StepLimit => "step_limit",
+            Self::MemoryRead => "memory_read",
+            Self::MemoryResultTooLarge => "memory_result_too_large",
+            Self::Audit => "audit",
+            Self::ToolWorker => "tool_worker",
+        }
+    }
 }
 
 /// Reusable provider adapter. Construct only from trusted host configuration,

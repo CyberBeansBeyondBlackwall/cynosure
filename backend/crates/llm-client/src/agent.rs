@@ -9,15 +9,50 @@ use cynosure_memory_store::MemoryReader;
 use serde_json::json;
 
 use crate::{
-    Evidence, MailDecisionQuery, MemoryTool, ModelStep, ObservedOptions, ObservedResult, Step,
-    ThinkError, ToolCall, ToolEvidence, ToolMode, ToolResult, TurnMetrics, audit::Audit, model,
-    schema, tools,
+    Evidence, FinalRejection, MailDecisionQuery, MemoryTool, ModelStep, ObservedIssue,
+    ObservedOptions, ObservedResult, ResearchStage, Step, ThinkError, ToolCall, ToolEvidence,
+    ToolMode, ToolResult, TurnMetrics, audit::Audit, model, schema, tools,
 };
 
 #[derive(Default)]
 struct Observations {
     evidence: Vec<ToolEvidence>,
     turns: Vec<TurnMetrics>,
+    issues: Vec<ObservedIssue>,
+    stage: ResearchStage,
+    tool_calls: u32,
+}
+
+type FinalCheck<'a> = dyn FnMut(&Value, &[ToolEvidence]) -> Result<(), FinalRejection> + Send + 'a;
+
+impl Observations {
+    fn issue(&mut self, error: &ThinkError, code: &'static str, retried: bool) {
+        self.issues.push(ObservedIssue {
+            step: self.turns.last().map_or(0, |turn| turn.step),
+            stage: self.stage,
+            code,
+            http_status: match error {
+                ThinkError::HttpStatus(status) | ThinkError::AuthStatus(status) => Some(*status),
+                _ => None,
+            },
+            retried,
+        });
+    }
+
+    fn finish(mut self, result: Result<Value, ThinkError>) -> ObservedResult {
+        if let Err(error) = &result
+            && self.issues.last().is_none_or(|issue| issue.retried)
+        {
+            self.issue(error, error.code(), false);
+        }
+        ObservedResult {
+            result,
+            evidence: self.evidence,
+            turns: self.turns,
+            issues: self.issues,
+            tool_calls: self.tool_calls,
+        }
+    }
 }
 
 /// Bounded, read-only memory retrieval followed by a validated answer.
@@ -58,19 +93,35 @@ impl MemoryThink {
         options: ObservedOptions,
     ) -> ObservedResult {
         let mut observations = Observations::default();
-        let result = self.run(request, options, Some(&mut observations)).await;
-        ObservedResult {
-            result,
-            evidence: observations.evidence,
-            turns: observations.turns,
-        }
+        let result = self
+            .run(request, options, Some(&mut observations), None)
+            .await;
+        observations.finish(result)
+    }
+
+    /// Opt-in recovery for uncommitted, read-only research. Retries reuse the
+    /// same invocation and completed tool history; they do not rerun reads.
+    /// At most three extra turns: one transient retry, one schema correction,
+    /// and one host-evidence correction. Corrections are output-only.
+    pub async fn run_observed_recovering(
+        &self,
+        request: ThinkRequest,
+        options: ObservedOptions,
+        mut check: impl FnMut(&Value, &[ToolEvidence]) -> Result<(), FinalRejection> + Send,
+    ) -> ObservedResult {
+        let mut observations = Observations::default();
+        let result = self
+            .run(request, options, Some(&mut observations), Some(&mut check))
+            .await;
+        observations.finish(result)
     }
 
     async fn run(
         &self,
-        request: ThinkRequest,
+        mut request: ThinkRequest,
         options: ObservedOptions,
         mut observations: Option<&mut Observations>,
+        mut check: Option<&mut FinalCheck<'_>>,
     ) -> Result<Value, ThinkError> {
         if !schema::bindings_match(&request.spec.inputs, &request.inputs) {
             return Err(ThinkError::InvalidInputs);
@@ -83,33 +134,114 @@ impl MemoryThink {
             ..Default::default()
         };
         let mut attempt = None;
-        for step in 1..=self.max_steps {
-            let mode = if step == self.max_steps {
+        let mut step = 0;
+        let mut transport_retry = check.is_some();
+        let mut schema_correction = check.is_some();
+        let mut host_correction = check.is_some();
+        let mut final_repair = false;
+        // Completed tool rounds consume the ordinary step budget. Retry turns
+        // have distinct ordinals and never buy additional tool rounds.
+        while history.len() < self.max_steps as usize {
+            step += 1;
+            let mode = if final_repair || history.len() + 1 == self.max_steps as usize {
                 ToolMode::FinalOnly
             } else {
                 ToolMode::Allow
             };
+            let response_count = context.responses.len();
             context.usage = None;
+            context.stage = ResearchStage::ModelTurn;
             let started = context.observe.then(Instant::now);
             let reply = self
                 .model
                 .step_with_context(&request, &history, mode, &mut context)
                 .await;
-            if let (Some(observations), Some(started)) = (&mut observations, started) {
-                observations.turns.push(TurnMetrics {
+            if let (Some(o), Some(started)) = (&mut observations, started) {
+                o.stage = context.stage;
+                o.turns.push(TurnMetrics {
                     step,
                     usage: context.usage,
                     wall_time: started.elapsed(),
                 });
             }
-            match reply? {
-                Step::Final(value) => {
-                    return schema::matches_type(&request.spec.response, &value, 0)
-                        .then_some(value)
-                        .ok_or(ThinkError::SchemaMismatch);
+            let reply = reply.and_then(|step| match step {
+                Step::Final(value) if !schema::matches_type(&request.spec.response, &value, 0) => {
+                    if let Some(o) = &mut observations {
+                        o.stage = ResearchStage::FinalSchema;
+                    }
+                    Err(ThinkError::SchemaMismatch)
                 }
-                Step::Calls(_) if mode == ToolMode::FinalOnly => return Err(ThinkError::StepLimit),
-                Step::Calls(calls) => {
+                step => Ok(step),
+            });
+            let mut reject = None;
+            if let (Ok(Step::Final(value)), Some(o), Some(check)) =
+                (&reply, &mut observations, &mut check)
+            {
+                o.stage = ResearchStage::HostValidation;
+                reject = check(value, &o.evidence).err();
+            }
+            if let Some(reject) = reject {
+                let retried = host_correction && reject.feedback.is_some();
+                if let Some(o) = &mut observations {
+                    o.issue(&ThinkError::FinalRejected, reject.code, retried);
+                }
+                if retried {
+                    host_correction = false;
+                    final_repair = true;
+                    request
+                        .spec
+                        .task
+                        .push_str(reject.feedback.expect("feedback for a repair"));
+                    context.responses.truncate(response_count);
+                    continue;
+                }
+                return Err(ThinkError::FinalRejected);
+            }
+            match reply {
+                Err(error) => {
+                    if matches!(error, ThinkError::SchemaMismatch)
+                        && let Some(o) = &mut observations
+                    {
+                        o.stage = ResearchStage::FinalSchema;
+                    }
+                    let transient = matches!(
+                        error,
+                        ThinkError::Timeout
+                            | ThinkError::Transport
+                            | ThinkError::Incomplete
+                            | ThinkError::HttpStatus(408 | 429 | 500 | 502 | 503 | 504)
+                    );
+                    let retried = if transient && transport_retry {
+                        transport_retry = false;
+                        true
+                    } else if matches!(error, ThinkError::SchemaMismatch) && schema_correction {
+                        schema_correction = false;
+                        final_repair = true;
+                        request.spec.task.push_str("\nThe previous answer did not match the required result schema. Return one corrected structured result using only the evidence already available.");
+                        true
+                    } else {
+                        false
+                    };
+                    if let Some(o) = &mut observations {
+                        o.issue(&error, error.code(), retried);
+                    }
+                    if retried {
+                        context.responses.truncate(response_count);
+                        if transient {
+                            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                        }
+                        continue;
+                    }
+                    return Err(error);
+                }
+                Ok(Step::Final(value)) => return Ok(value),
+                Ok(Step::Calls(_)) if mode == ToolMode::FinalOnly => {
+                    return Err(ThinkError::StepLimit);
+                }
+                Ok(Step::Calls(calls)) => {
+                    if let Some(o) = &mut observations {
+                        o.stage = ResearchStage::ToolBatch;
+                    }
                     model::validate_calls(&calls)?;
                     if !context.mail
                         && calls.iter().any(|call| {
@@ -117,6 +249,9 @@ impl MemoryThink {
                         })
                     {
                         return Err(ThinkError::InvalidToolCall);
+                    }
+                    if let Some(o) = &mut observations {
+                        o.stage = ResearchStage::ToolExecution;
                     }
                     let attempt_id = match &attempt {
                         Some(id) => Arc::clone(id),
@@ -136,6 +271,9 @@ impl MemoryThink {
                         let name = call.tool.name();
                         let start =
                             move || audit.start(&invocation, &attempt_id, step, position, name);
+                        if let Some(o) = &mut observations {
+                            o.tool_calls += 1;
+                        }
                         let (result, data) =
                             self.execute(call, start, &options, context.observe).await?;
                         if let (Some(data), Some(observations)) = (data, &mut observations) {
@@ -242,6 +380,10 @@ async fn blocking<T: Send + 'static>(
 
 impl Think for MemoryThink {
     fn think(&self, request: ThinkRequest) -> ContractFuture<'_, Value> {
-        Box::pin(async move { Ok(self.run(request, ObservedOptions::default(), None).await?) })
+        Box::pin(async move {
+            Ok(self
+                .run(request, ObservedOptions::default(), None, None)
+                .await?)
+        })
     }
 }

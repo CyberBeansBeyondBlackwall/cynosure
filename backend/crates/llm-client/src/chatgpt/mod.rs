@@ -116,6 +116,7 @@ impl ChatGptThink {
         mode: ToolMode,
         context: &mut ModelContext,
     ) -> Result<(Step, Option<ThinkUsage>), ThinkError> {
+        context.stage = crate::ResearchStage::ModelRequest;
         let body = responses::request(
             &self.model,
             self.reasoning_effort,
@@ -124,8 +125,12 @@ impl ChatGptThink {
             mode,
             context,
         )?;
-        let (items, usage) = responses::completed_with_usage(&self.send(&body).await?)?;
+        context.stage = crate::ResearchStage::ModelTransport;
+        let body = self.send(&body).await?;
+        context.stage = crate::ResearchStage::ModelEnvelope;
+        let (items, usage) = responses::completed_with_usage(&body)?;
         context.usage = usage;
+        context.stage = crate::ResearchStage::ModelDecode;
         let step = responses::decode(&request.spec.response, &items, mode)?;
         if matches!(&step, Step::Calls(_)) {
             context.responses.push(items);

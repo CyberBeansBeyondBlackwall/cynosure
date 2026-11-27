@@ -51,12 +51,46 @@ pub struct PriorMailEvidence {
     pub excerpt: String,
 }
 
+/// The host may provide static corrective feedback for a repairable typed answer.
+/// Identity/authority violations must not supply feedback.
+pub struct FinalRejection {
+    pub code: &'static str,
+    pub feedback: Option<&'static str>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResearchStage {
+    #[default]
+    Preflight,
+    ModelTurn,
+    ModelRequest,
+    ModelTransport,
+    ModelEnvelope,
+    ModelDecode,
+    ToolBatch,
+    ToolExecution,
+    FinalSchema,
+    HostValidation,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct ObservedIssue {
+    pub step: u32,
+    pub stage: ResearchStage,
+    pub code: &'static str,
+    pub http_status: Option<u16>,
+    pub retried: bool,
+}
+
 pub struct ObservedResult {
     pub result: Result<Value, ThinkError>,
     /// Successful reads, ordered by model turn and call position. Private data;
     /// do not log this as telemetry. These are observations, not write permission.
     pub evidence: Vec<ToolEvidence>,
     pub turns: Vec<TurnMetrics>,
+    pub issues: Vec<ObservedIssue>,
+    pub tool_calls: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -408,8 +408,11 @@ fn completed_reports_usage_when_present_and_tolerates_its_absence() {
 }
 
 #[tokio::test]
-async fn observed_responses_replays_mail_call_and_meters_the_typed_answer() {
-    use crate::{Evidence, MailDecisionPage, ObservedOptions, OpenMailDecision};
+async fn observed_responses_recovers_with_same_mail_evidence_and_meters_each_turn() {
+    use crate::{
+        Evidence, FinalRejection, MailDecisionPage, ObservedOptions, OpenMailDecision,
+        ResearchStage,
+    };
 
     let (_temp, credentials) = seeded_store();
     let (client, server) = harness(credentials);
@@ -479,6 +482,32 @@ async fn observed_responses_replays_mail_call_and_meters_the_typed_answer() {
         );
         complete(
             req,
+            json!([{"type": "message", "role": "assistant", "content": [{"type":"output_text","text":"{\"result\":\"fixture-private-invalid-value\"}"}]}]),
+            json!({"input_tokens": 21, "output_tokens": 4}),
+        );
+        let assert_same_history = |body: &Json, feedback: &str| {
+            let next = body["input"].as_array().unwrap();
+            assert_eq!(&next[1..], &items[1..]);
+            assert_eq!(body["tools"], json!([]));
+            assert!(
+                next[0]["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains(feedback)
+            );
+            assert!(!body.to_string().contains("fixture-private-invalid-value"));
+        };
+        let (req, body) = receive();
+        assert_same_history(&body, "did not match the required result schema");
+        complete(
+            req,
+            json!([{"type": "message", "role": "assistant", "content": [{"type":"output_text","text":"{\"result\":false}"}]}]),
+            json!({"input_tokens": 22, "output_tokens": 4}),
+        );
+        let (req, body) = receive();
+        assert_same_history(&body, "The evidence supports a positive answer.");
+        complete(
+            req,
             json!([{"type": "message", "role": "assistant", "content": [{"type":"output_text","text":"{\"result\":true}"}]}]),
             json!({"input_tokens": 23, "output_tokens": 8, "output_tokens_details": {"reasoning_tokens": 5}}),
         );
@@ -500,7 +529,40 @@ async fn observed_responses_replays_mail_call_and_meters_the_typed_answer() {
             })
         })),
     };
-    let report = agent.run_observed(request(), options).await;
+    let report = agent
+        .run_observed_recovering(request(), options, |value, evidence| {
+            assert_eq!(evidence.len(), 1);
+            if *value == Value::Bool(false) {
+                return Err(FinalRejection {
+                    code: "unsupported_fixture_answer",
+                    feedback: Some("\nThe evidence supports a positive answer."),
+                });
+            }
+            Ok(())
+        })
+        .await;
+    assert_eq!(report.tool_calls, 1);
+    assert_eq!(
+        report
+            .issues
+            .iter()
+            .map(|i| (i.step, i.stage, i.code, i.retried))
+            .collect::<Vec<_>>(),
+        [
+            (2, ResearchStage::FinalSchema, "schema_mismatch", true),
+            (
+                3,
+                ResearchStage::HostValidation,
+                "unsupported_fixture_answer",
+                true
+            ),
+        ]
+    );
+    assert!(
+        !serde_json::to_string(&report.issues)
+            .unwrap()
+            .contains("fixture-private-invalid-value")
+    );
     assert_eq!(report.result, Ok(Value::Bool(true)));
     assert!(
         matches!(&report.evidence[0].data, Evidence::OpenMailDecisions(page) if page.decisions[0].authority_ref == "authority-from-store")
@@ -513,7 +575,12 @@ async fn observed_responses_replays_mail_call_and_meters_the_typed_answer() {
                 .usage
                 .map(|u| (u.input_tokens, u.output_tokens, u.reasoning_tokens)))
             .collect::<Vec<_>>(),
-        [Some((11, 3, None)), Some((23, 8, Some(5)))]
+        [
+            Some((11, 3, None)),
+            Some((21, 4, None)),
+            Some((22, 4, None)),
+            Some((23, 8, Some(5)))
+        ]
     );
     worker.join().unwrap();
 }

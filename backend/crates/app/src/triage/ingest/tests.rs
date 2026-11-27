@@ -11,7 +11,9 @@ use cynosure_contract::{
     types::{Bindings, Value},
 };
 use cynosure_flow_executor::{ApprovalOutcome, Status};
-use cynosure_llm_client::{MemoryTool, ModelStep, Step, StepFuture, ToolCall, ToolMode, ToolTurn};
+use cynosure_llm_client::{
+    MemoryTool, ModelStep, Step, StepFuture, ThinkError, ToolCall, ToolMode, ToolTurn,
+};
 
 use super::{as_record, as_text, text};
 use crate::{DemoClock, Result, UserHost, UserStorage, mail};
@@ -381,7 +383,7 @@ async fn a_real_authority_ref_is_rejected_if_this_letter_did_not_observe_it() ->
         panic!("unobserved join must fail explicitly")
     };
     assert!(
-        message.contains("unobserved mail intent reference"),
+        message.contains("invalid_or_unobserved_intent_reference"),
         "{message}"
     );
     model.assert_researched(&[original_run, rejected]);
@@ -465,5 +467,198 @@ async fn interrupted_research_restarts_without_misreporting_usage_or_multiplying
         rows,
         vec![("interrupted".into(), true), ("accepted".into(), false)]
     );
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum Fault {
+    Schema,
+    InvalidSummary,
+    Unavailable,
+    InvalidToolCall,
+}
+
+struct Faulted {
+    script: Arc<Script>,
+    faults: Mutex<VecDeque<Fault>>,
+    final_turns: Mutex<Vec<(RunId, String)>>,
+}
+
+impl ModelStep for Faulted {
+    fn step<'a>(
+        &'a self,
+        request: &'a ThinkRequest,
+        history: &'a [ToolTurn],
+        mode: ToolMode,
+    ) -> StepFuture<'a> {
+        Box::pin(async move {
+            if history.is_empty() {
+                return self.script.step(request, history, mode).await;
+            }
+            let [turn] = history else {
+                panic!("recovery must keep the original history")
+            };
+            assert_eq!(turn[0].output["ok"], true);
+            assert_eq!(mode, ToolMode::FinalOnly);
+            self.final_turns
+                .lock()
+                .unwrap()
+                .push((request.invocation.run.clone(), request.spec.task.clone()));
+            let fault = self.faults.lock().unwrap().pop_front();
+            match fault {
+                Some(Fault::Schema) => Err(ThinkError::SchemaMismatch),
+                Some(Fault::Unavailable) => Err(ThinkError::HttpStatus(503)),
+                Some(Fault::InvalidToolCall) => Err(ThinkError::InvalidToolCall),
+                Some(Fault::InvalidSummary) => Ok(Step::Final(Value::Record(
+                    [
+                        ("summary".into(), text("")),
+                        ("links".into(), Value::List(vec![])),
+                        (
+                            "intent".into(),
+                            Value::Record(
+                                [
+                                    ("kind".into(), text("decision")),
+                                    (
+                                        "message".into(),
+                                        text("invalid candidate should not become a card"),
+                                    ),
+                                    ("reference".into(), Value::Optional(None)),
+                                ]
+                                .into(),
+                            ),
+                        ),
+                    ]
+                    .into(),
+                ))),
+                None => self.script.step(request, history, mode).await,
+            }
+        })
+    }
+}
+
+fn diagnostics(
+    storage: &UserStorage,
+    source: &str,
+) -> Result<(String, u32, u32, serde_json::Value, serde_json::Value)> {
+    let db = rusqlite::Connection::open(&storage.path)?;
+    let (status, calls, reads, turns, issues): (String, u32, u32, String, String) = db.query_row(
+        "SELECT a.status,d.tool_calls,d.successful_reads,a.turns,d.issues
+         FROM mail_ingestion_attempt_v1 a JOIN mail_ingestion_diagnostics_v1 d ON a.id=d.attempt_id
+         WHERE a.source=?1",
+        [source],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+    )?;
+    Ok((
+        status,
+        calls,
+        reads,
+        serde_json::from_str(&turns)?,
+        serde_json::from_str(&issues)?,
+    ))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recovery_keeps_letter_history_and_applies_once_before_the_next_letter() -> Result<()> {
+    for (fault, stage, code, hint) in [
+        (
+            Fault::Schema,
+            "final_schema",
+            "schema_mismatch",
+            "did not match",
+        ),
+        (
+            Fault::InvalidSummary,
+            "host_validation",
+            "invalid_summary_or_intent_text",
+            "nonempty summary",
+        ),
+    ] {
+        let (_dir, storage) = storage()?;
+        let script = Script::new([
+            (ORIGINAL, Reply::Decision(ORIGINAL_QUESTION)),
+            (REPEAT, Reply::JoinObserved),
+        ]);
+        let model = Arc::new(Faulted {
+            script: script.clone(),
+            faults: Mutex::new([Fault::Unavailable, fault].into()),
+            final_turns: Mutex::default(),
+        });
+        let host = UserHost::open_ingestion(&storage, model.clone(), 2)?;
+        let first = deliver(&host, &storage, ORIGINAL).await?;
+        drop(host);
+        let host = UserHost::open_ingestion(&storage, model.clone(), 2)?;
+        host.drain_mail().await?;
+        let next = deliver(&host, &storage, REPEAT).await?;
+        script.assert_researched(&[first.clone(), next.clone()]);
+        let (status, calls, reads, turns, issues) = diagnostics(&storage, &ORIGINAL.source())?;
+        assert_eq!((status.as_str(), calls, reads), ("accepted", 2, 2));
+        assert_eq!(
+            issues,
+            serde_json::json!([
+                {"step":2,"stage":"model_turn","code":"http_status","http_status":503,"retried":true},
+                {"step":3,"stage":stage,"code":code,"http_status":null,"retried":true},
+            ])
+        );
+        assert_eq!(turns.as_array().unwrap().len(), 4);
+        for (index, turn) in turns.as_array().unwrap().iter().enumerate() {
+            assert_eq!(turn["step"], index + 1);
+            assert!(turn["usage"].is_null());
+        }
+        let final_turns = model.final_turns.lock().unwrap().clone();
+        assert_eq!(
+            final_turns.iter().map(|t| &t.0).collect::<Vec<_>>(),
+            [&first, &first, &first, &next]
+        );
+        assert_eq!(final_turns[0].1, final_turns[1].1);
+        assert!(final_turns[2].1.contains(hint));
+        assert!(!final_turns[3].1.contains(hint));
+        assert_eq!(host.chat.pending_pages()?.len(), 1);
+        let decisions = host.list_mail_decisions(2).await?;
+        assert_eq!(decisions.len(), 1);
+        assert_eq!(decisions[0].repeats.as_ref().unwrap().count, 1);
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exhausted_or_nonretryable_research_stays_failed_after_reopen() -> Result<()> {
+    for (faults, code, turns_expected) in [
+        (
+            vec![Fault::Unavailable, Fault::Unavailable],
+            "http_status",
+            3,
+        ),
+        (vec![Fault::Schema, Fault::Schema], "schema_mismatch", 3),
+        (vec![Fault::InvalidToolCall], "invalid_tool_call", 2),
+    ] {
+        let (_dir, storage) = storage()?;
+        let script = Script::new([(ORIGINAL, Reply::Decision(ORIGINAL_QUESTION))]);
+        let model = Arc::new(Faulted {
+            script,
+            faults: Mutex::new(faults.into()),
+            final_turns: Mutex::default(),
+        });
+        let host = UserHost::open_ingestion(&storage, model.clone(), 2)?;
+        let run = ORIGINAL.publish(&host, &storage).await?;
+        assert!(host.drain_mail().await.is_err());
+        drop(host);
+        let host = UserHost::open_ingestion(&storage, model.clone(), 2)?;
+        assert!(host.drain_mail().await.is_err());
+        let Status::Failed { message } = host.status(&run).await? else {
+            panic!("expected terminal failure")
+        };
+        assert_eq!(message, format!("mail research failed [{code}]"));
+        let (status, calls, reads, turns, issues) = diagnostics(&storage, &ORIGINAL.source())?;
+        assert_eq!((status.as_str(), calls, reads), ("failed", 2, 2));
+        assert_eq!(turns.as_array().unwrap().len(), turns_expected);
+        assert_eq!(issues[turns_expected - 2]["retried"], false);
+        assert_eq!(model.final_turns.lock().unwrap().len(), turns_expected - 1);
+        assert!(host.list_mail_decisions(2).await?.is_empty());
+        assert!(host.chat.pending_pages()?.is_empty());
+        assert!(
+            super::effects::mail_entity_for_source(&host.memory.reader(), &ORIGINAL.source())?
+                .is_none()
+        );
+    }
     Ok(())
 }

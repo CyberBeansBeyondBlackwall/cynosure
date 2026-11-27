@@ -6,7 +6,7 @@ use cynosure_contract::{
 };
 use serde_json::Value as Json;
 
-use crate::{MemoryTool, ThinkError};
+use crate::{MemoryTool, ResearchStage, ThinkError};
 
 pub(crate) const MAX_CALLS: usize = 8;
 
@@ -69,6 +69,7 @@ pub trait ModelStep: Send + Sync {
 pub struct ModelContext {
     pub(crate) mail: bool,
     pub(crate) observe: bool,
+    pub(crate) stage: ResearchStage,
     pub(crate) usage: Option<ThinkUsage>,
     pub(crate) responses: Vec<Vec<Json>>,
 }

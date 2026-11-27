@@ -52,6 +52,9 @@ pub async fn run(
     let db = std::path::absolute(db)?;
     prepare_db(&db)
         .map_err(|_| "cannot open replay state; use a new or existing replay-only DB")?;
+    if has_failed_research(&db).map_err(|_| "cannot check prior mail research state")? {
+        return Err("replay already has a terminal ingestion failure; preserve it and use a fresh replay-only DB (no verified rewind)".into());
+    }
     let clock = Arc::new(ReplayClock(AtomicI64::new(millis(
         datetime!(2026-12-07 0:00 +03:00),
     ))));
@@ -91,7 +94,7 @@ pub async fn run(
             .ok_or("replay cursor reached an unexpected end")?;
         host.drain_mail()
             .await
-            .map_err(|_| "replay delivery did not drain; stopped before the next release")?;
+            .map_err(|_| "replay delivery did not drain; stopped before the next release (local research reason codes in mail_ingestion_diagnostics_v1 when available)")?;
         letters_released += 1;
     }
 
@@ -109,6 +112,22 @@ pub async fn run(
             .map(|repeat| u64::from(repeat.count))
             .sum(),
     })
+}
+
+// Check before static import. A terminal executor result cannot be retried by
+// resetting an ingestion row: that would leave the journal/cursors unchanged.
+fn has_failed_research(path: &Path) -> Result<bool> {
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let exists: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='mail_ingestion_v1')",
+        [], |row| row.get(0),
+    )?;
+    Ok(exists
+        && db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM mail_ingestion_v1 WHERE status='failed')",
+            [],
+            |row| row.get(0),
+        )?)
 }
 
 /// Never initialize or write through an existing path unless it is already a
@@ -174,6 +193,22 @@ mod tests {
         let replay = dir.path().join("replay.sqlite");
         prepare_db(&replay)?;
         prepare_db(&replay)?;
+        Ok(())
+    }
+
+    #[test]
+    fn terminal_legacy_research_is_detected_without_rewriting_the_db() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let replay = dir.path().join("replay.sqlite");
+        prepare_db(&replay)?;
+        assert!(!has_failed_research(&replay)?);
+        Connection::open(&replay)?.execute_batch(
+            "CREATE TABLE mail_ingestion_v1 (status TEXT);
+             INSERT INTO mail_ingestion_v1 VALUES ('applied'),('failed');",
+        )?;
+        let before = fs::read(&replay)?;
+        assert!(has_failed_research(&replay)?);
+        assert_eq!(fs::read(&replay)?, before);
         Ok(())
     }
 }
