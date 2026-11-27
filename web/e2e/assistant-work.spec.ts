@@ -38,6 +38,14 @@ for (const theme of ["dark", "light"] as const) {
           state: "due",
           scenario,
         },
+        {
+          id: "later",
+          at: "2099-12-10T15:00:00Z",
+          label: "Соберу утреннюю сводку",
+          done_label: "Собрал утреннюю сводку",
+          state: "planned",
+          scenario,
+        },
       ],
     };
     const history: ChatHistory = {
@@ -88,9 +96,17 @@ for (const theme of ["dark", "light"] as const) {
     if (theme === "light")
       await page.getByRole("button", { name: "Светлая тема" }).click();
     const section = page.locator(".assistant-work");
-    await expect(section.getByText("14:50")).toBeVisible();
-    await expect(section.getByText("Время наступило ·")).toBeVisible();
-    await expect(section.locator(".work-plan .work-mark")).toHaveText("14:50");
+    // The run's time has passed: the plan item reads in the past tense.
+    const plan = section.locator(".work-plan").first();
+    const later = section.locator(".work-plan").nth(1);
+    await expect(later).not.toHaveAttribute("data-past");
+    await expect(later.getByText("Соберу утреннюю сводку")).toBeVisible();
+    await expect(later.locator(".work-mark")).toHaveText("18:00");
+    await expect(plan).toHaveAttribute("data-past", "");
+    await expect(plan.getByText("Проверил поручения и сроки")).toBeVisible();
+    await expect(plan.getByText("Проверю поручения и сроки")).toHaveCount(0);
+    await expect(plan.locator(".work-mark svg.chat-icon")).toBeVisible();
+    await expect(plan.locator(".work-mark")).toHaveAttribute("title", "14:50");
     await expect(section.getByRole("button", { name: person.name })).toHaveCSS(
       "text-decoration-style",
       "dashed",

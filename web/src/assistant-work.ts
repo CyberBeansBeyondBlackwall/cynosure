@@ -141,28 +141,31 @@ export function workView(
       h("div.work-group", [
         subtitle("Сделаю сегодня"),
         ...(report.plan.length
-          ? report.plan.map((run) =>
-              h("div.work-row.work-plan", { key: run.id }, [
-                h(
-                  "time.work-mark",
-                  { attrs: { datetime: run.at } },
-                  time.format(new Date(run.at)),
-                ),
-                h("div", [
-                  h("div", run.label),
-                  h("div.work-note", [
-                    ...(run.state === "triggered"
-                      ? ["Запуск по расписанию · "]
-                      : run.state === "due"
-                        ? ["Время наступило · "]
-                        : []),
-                    link(run.scenario.title, () =>
-                      show({ kind: "work-scenario", scenario: run.scenario }),
-                    ),
+          ? report.plan.map((run) => {
+              // The plan turns into a past-tense ✓ by the clock.
+              const past =
+                run.state !== "planned" || Date.parse(run.at) <= Date.now();
+              const at = time.format(new Date(run.at));
+              return h(
+                "div.work-row.work-plan",
+                { key: run.id, attrs: { "data-past": past } },
+                [
+                  h(
+                    "time.work-mark",
+                    { attrs: { datetime: run.at, title: at } },
+                    past ? [chatIcon("check")] : at,
+                  ),
+                  h("div", [
+                    h("div", past ? run.done_label : run.label),
+                    h("div.work-note", [
+                      link(run.scenario.title, () =>
+                        show({ kind: "work-scenario", scenario: run.scenario }),
+                      ),
+                    ]),
                   ]),
-                ]),
-              ]),
-            )
+                ],
+              );
+            })
           : [h("p.chat-section-empty.muted", "Нет запланированных запусков.")]),
       ]),
     );
