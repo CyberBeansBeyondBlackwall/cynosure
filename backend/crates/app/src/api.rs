@@ -6,6 +6,9 @@ use serde_json::Value as Json;
 use std::collections::BTreeMap;
 use ts_rs::TS;
 
+mod entity_profile;
+pub use entity_profile::*;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 pub struct Inbox {
     pub digest_questions: Vec<Question>,
@@ -252,6 +255,11 @@ pub fn typescript() -> String {
         Verdict,
         SynonymPreview,
         Notification,
+        EntityLink,
+        ProfileLine,
+        ProfileRelatedKind,
+        ProfileRelated,
+        EntityProfile,
         EntityPage,
         EntityDetail,
         SlotEntry,

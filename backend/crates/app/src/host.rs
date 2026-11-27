@@ -146,6 +146,7 @@ impl UserStorage {
         triage::register_component(&mut catalog)?;
         crate::meeting_protocol::register_component(&mut catalog)?;
         let allowed = catalog.descriptions().map(|d| d.name.clone()).collect();
+        crate::web::entity_profile::register_components(&mut catalog)?;
         register_structure_components(&mut catalog)?;
         let store =
             MemoryStore::open_with_clock(&self.path, catalog.clone(), allowed, self.clock.clone())?;

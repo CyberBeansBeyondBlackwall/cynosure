@@ -1044,3 +1044,198 @@ async fn chat_undo_runs_the_curator_for_the_exact_synonym_merge() {
     );
     assert_eq!(host.chat.history(None, 50).unwrap().pending_count, 1);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn entity_profile_projects_only_evidenced_fields_and_links_for_selected_user() {
+    let dir = scratch();
+    let alice = storage(&dir, "alice.sqlite");
+    let bob = storage(&dir, "bob.sqlite");
+    let store = alice.open_memory().unwrap();
+    let reserve = |key| store.reserve_entity("profile-test", key).unwrap();
+    let person = reserve("person");
+    let task = reserve("task");
+    let request = reserve("request");
+    let mail = reserve("mail");
+    let unlinked = reserve("unlinked");
+    let seed = |id: &cynosure_contract::types::EntityId,
+                name: &str,
+                type_id: &str,
+                value,
+                source: &str| {
+        store
+            .put_source(source, "Synthetic source body (not a display field)")
+            .unwrap();
+        store
+            .apply_trusted_slot(
+                source,
+                SlotChange::Set {
+                    entity: id.clone(),
+                    name: name.try_into().unwrap(),
+                    slot: Slot {
+                        type_id: type_id.into(),
+                        value,
+                    },
+                },
+            )
+            .unwrap();
+    };
+    let t = |s: &str| Value::Text(s.into());
+    seed(
+        &person,
+        "person",
+        "Person",
+        Value::Record(
+            [
+                ("name".into(), t("Taylor Example")),
+                ("position".into(), t("Coordinator")),
+                ("role_for_leader".into(), t("")),
+                ("reports_to".into(), t("")),
+            ]
+            .into(),
+        ),
+        "directory",
+    );
+    seed(
+        &person,
+        "corporate",
+        "Contact",
+        Value::Record([("email".into(), t("not-for-display@example.test"))].into()),
+        "directory",
+    );
+    seed(
+        &person,
+        "fact",
+        "ProfileFact",
+        Value::Record([("text".into(), t("Runs onboarding sessions"))].into()),
+        "note",
+    );
+    for id in [&task, &unlinked] {
+        seed(
+            id,
+            "task",
+            "Task",
+            Value::Record(
+                [
+                    ("title".into(), t("Stage a laptop")),
+                    ("status".into(), t("open")),
+                ]
+                .into(),
+            ),
+            "tasks",
+        );
+    }
+    seed(
+        &task,
+        "assignment",
+        "Assignment",
+        Value::Record(
+            [
+                ("owner".into(), Value::EntityRef(person.clone())),
+                (
+                    "due".into(),
+                    Value::Time("2026-12-07T00:00:00+03:00".into()),
+                ),
+            ]
+            .into(),
+        ),
+        "tasks",
+    );
+    seed(
+        &request,
+        "request",
+        "ProfileRequest",
+        Value::Record(
+            [
+                ("title".into(), t("Arrange access")),
+                ("status".into(), t("")),
+                ("waiting".into(), t("Waiting for owner")),
+            ]
+            .into(),
+        ),
+        "request",
+    );
+    seed(
+        &mail,
+        "mail",
+        "ProfileMail",
+        Value::Record(
+            [
+                ("title".into(), t("Welcome message")),
+                ("status".into(), t("")),
+                ("waiting".into(), t("")),
+            ]
+            .into(),
+        ),
+        "mail",
+    );
+    for (from, slot, target, source) in [
+        (&person, "links_task", &task, "note"),
+        (&person, "links_request", &request, "note"),
+        (&mail, "about", &person, "mail"),
+    ] {
+        seed(
+            from,
+            slot,
+            "ProfileLink",
+            Value::Record([("target".into(), Value::EntityRef(target.clone()))].into()),
+            source,
+        );
+    }
+    let server = Server::start(open(&alice), dir.path().join("unused")).await;
+    let path = format!("/api/entity-profile?id={}", person.0);
+    let res = server.get(&path).await;
+    assert_eq!(res.headers()["cache-control"], "no-store");
+    let body = res.error_for_status().unwrap().text().await.unwrap();
+    assert!(!body.contains("not-for-display") && !body.contains("Synthetic source body"));
+    let profile: api::EntityProfile = serde_json::from_str(&body).unwrap();
+    assert_eq!(profile.id, person.0);
+    assert_eq!(
+        profile.name,
+        api::ProfileLine {
+            text: "Taylor Example".into(),
+            source: "directory".into()
+        }
+    );
+    assert_eq!(profile.role.unwrap().text, "Coordinator");
+    assert_eq!(
+        profile.facts,
+        [api::ProfileLine {
+            text: "Runs onboarding sessions".into(),
+            source: "note".into()
+        }]
+    );
+    assert!(!profile.related_truncated);
+    assert_eq!(profile.related.len(), 3);
+    let find = |id: &cynosure_contract::types::EntityId| {
+        profile.related.iter().find(|r| r.id == id.0).unwrap()
+    };
+    let linked_task = find(&task);
+    assert_eq!(linked_task.kind, api::ProfileRelatedKind::Task);
+    assert_eq!(linked_task.relation_sources, ["note", "tasks"]);
+    assert_eq!(
+        linked_task.due.as_ref().unwrap().text,
+        "2026-12-07T00:00:00+03:00"
+    );
+    assert_eq!(linked_task.status.as_ref().unwrap().text, "open");
+    assert_eq!(
+        find(&request).waiting.as_ref().unwrap().text,
+        "Waiting for owner"
+    );
+    assert!(find(&request).status.is_none());
+    assert_eq!(find(&mail).kind, api::ProfileRelatedKind::Mail);
+    assert!(find(&mail).due.is_none() && find(&mail).waiting.is_none());
+    assert_eq!(server.get(&path).await.text().await.unwrap(), body);
+    assert_eq!(
+        server.get("/api/entity-profile?id=").await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        server
+            .get(&format!("/api/entity-profile?id={}", task.0))
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    let other = Server::start(open(&bob), dir.path().join("unused")).await;
+    assert_eq!(other.get(&path).await.status(), StatusCode::NOT_FOUND);
+}

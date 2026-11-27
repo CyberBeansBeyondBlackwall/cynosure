@@ -213,3 +213,28 @@ completes automatically; a calendar request still waits for a browser decision.
 The local browser server exposes a durable typed chat API alongside the
 existing Inbox. See [the chat API contract](docs/chat-api.md) for pagination,
 streaming, decisions, producer inputs, and downstream integration points.
+
+## Entity profile API
+
+Chat uses its existing `TextPart` for inline entity links. See the
+[chat API contract](docs/chat-api.md) for how to pass the part's entity ID
+to the profile lookup. The profile response is separate from the chat payload.
+
+The route is read-only and uses the server-selected user's database. It returns
+`EntityProfile` (see `web/generated/api.ts`) with a canonical `id` and display
+lines `{ text, source }`; `source` is an opaque provenance reference, not a
+source body. An absent role, due date, status or waiting note is `null`; absent
+facts and related items are empty arrays. An ID without a displayable person
+name returns 404; a missing or blank query ID returns 400.
+
+The projection reads one unambiguous `Person` slot. It prefers `position` for
+role and uses `role_for_leader` when no position is recorded. Facts come from
+allowlisted person fields and short `ProfileFact.text` slots. Related tasks,
+mail and requests are selected from one-hop `Assignment.owner` backlinks or
+explicit `ProfileLink.target` references in either direction. Related mail and
+requests use `ProfileMail` and `ProfileRequest` display slots; importer source
+records alone are not links. The read never searches names in message text or
+changes memory. A trusted offline writer may record a reviewed mapping using
+the original sources; it must not infer identity from a partial name, shared
+initial or adjacent topic. The response contains at most twelve short facts;
+`related_truncated` indicates the scan exceeded 200 links in either direction.

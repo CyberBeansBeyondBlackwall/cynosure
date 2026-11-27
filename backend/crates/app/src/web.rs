@@ -1,4 +1,5 @@
 mod chat;
+pub(crate) mod entity_profile;
 pub(crate) mod inbox;
 mod memory;
 
@@ -74,6 +75,7 @@ pub fn router(user: MockUser, assets: PathBuf) -> Router {
         .route("/chat/messages/{message}/read", post(chat::read))
         .route("/chat/decisions", post(chat::decide))
         .route("/chat/decisions/undo", post(chat::undo))
+        .merge(entity_profile::routes())
         .route("/inbox", get(inbox::get_inbox))
         .route("/events", get(inbox::events))
         .route("/decisions", post(inbox::decide))

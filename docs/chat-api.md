@@ -3,9 +3,13 @@
 The chat API uses the same local selected user and SQLite database as Inbox
 and Memory. It does not introduce a new authentication mechanism. Shared
 Rust types are in `cynosure_contract::chat`; the browser imports the generated
-`web/generated/api.ts`. Text parts are literal text or an opaque UUID with a
-visible entity label. Render text as text; entity links go to the existing
-memory entity view, not to a URL supplied by a producer.
+`web/generated/api.ts`. Render text parts and entity labels as literal text.
+For an inline `TextPart` of shape `{ kind: "entity", id, label }`, use `label`
+for display and fetch `GET /api/entity-profile?id=` plus `encodeURIComponent(id)`.
+The producer supplies the opaque, user-local Memory entity UUID in `id`, not a
+URL, name, source ID, or chat message ID. The read-only lookup returns a separate
+`EntityProfile` with its canonical `id`, or `404` if no displayable person profile
+exists for that ID. Do not fall back to raw Memory or match by label.
 
 ## Browser API
 
