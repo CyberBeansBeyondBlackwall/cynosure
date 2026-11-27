@@ -45,8 +45,10 @@ The opt-in scheduled morning digest produces a single `Morning` message with a
 typed calendar; free slots are gaps between known meetings, not assumed work
 hours. Unpublished pending pages can be attached to it. Pages already shown
 elsewhere are not copied or moved: the original message/page link remains their
-only location. The producer does not infer any actions done under a rule, so
-`done` is empty until there is an authoritative producer for those rows.
+only location. The `done` rows report only completed automatic effects
+recorded by their owners; the digest does not infer or execute those effects.
+See the [morning digest notes](../backend/crates/app/src/morning_digest/README.md)
+for the reporting window and receipt requirements.
 
 The server processes user messages only with `just serve --chat-replies`
 and an explicitly configured `CYNOSURE_LLM_PROVIDER`. The same user's
@@ -62,8 +64,8 @@ projection populates fields. Missing or conflicting values remain absent.
 Telegram can use `changes(after, limit)` and store its own delivery
 cursor; only `notification` on creation is a request to notify. The relative
 link format is `/?chat=<message>&page=<page>` (page optional), produced by
-`ChatLink::href`. Resolving this link in the browser is UI work, and actual
-delivery/retry policy belongs to the Telegram transport.
+`ChatLink::href`. The web chat resolves this link to the original message and page. Delivery
+and retry policy belong to the standalone Telegram worker.
 
 ## Decisions, draft replacement, and undo
 

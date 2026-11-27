@@ -1,8 +1,8 @@
 # Cynosure
 
 Cynosure is a manager's assistant designed to run explicit workflows with typed
-plugin inputs and outputs. The local web app exposes Inbox decisions and a
-searchable, source-backed Memory view.
+plugin inputs and outputs. The local web app opens on a typed chat thread for messages and decisions,
+with a separate searchable, source-backed Memory view.
 
 The Rust workspace lives in `backend/` and the Bun frontend lives in `web/`.
 Run the `just` recipes from the repository root; relative paths for local
@@ -177,8 +177,8 @@ Run `just serve-web-synthetic` and open its printed loopback URL. This fixture
 uses the real router, executor and memory store with a fresh synthetic SQLite
 database; it needs no login, model provider or imported archive.
 
-1. In **Входящие**, use **Утвердить тег** and **Одобрить**. The latter resumes
-   the synthetic contact-update workflow.
+1. In **Чат**, use **Да** on the tag proposal and the contact-update
+   approval. The latter resumes the synthetic contact-update workflow.
 2. In **Память**, search for `передачи смены`, select **Ночная смена**, and
    click **Найти**. Open `demo/aster-observatory`.
 3. Check the current address `night-shift@example.invalid` and the history
@@ -205,14 +205,15 @@ create schedules, and the offline examples do not send mail.
   with an explicit cadence and replay times. See the [digest notes](backend/crates/app/src/morning_digest/README.md).
 
 When calendar reschedule and the digest are enabled in the same host, the
-Inbox shows the digest alongside pending requests. A digest notification
-completes automatically; a calendar request still waits for a browser decision.
+chat shows the digest and actionable decision cards. Publishing a digest
+does not require approval; a calendar request still waits for a browser decision.
 
-## Chat backend
+## Chat API
 
-The local browser server exposes a durable typed chat API alongside the
-existing Inbox. See [the chat API contract](docs/chat-api.md) for pagination,
-streaming, decisions, producer inputs, and downstream integration points.
+The browser uses the durable typed chat API. The legacy Inbox API remains
+available and submits decisions to the same owners. See
+[the chat API contract](docs/chat-api.md) for pagination, streaming, decisions,
+producer inputs, and opt-in assistant replies.
 
 ## Telegram notifications (opt-in)
 
