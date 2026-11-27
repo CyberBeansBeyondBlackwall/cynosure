@@ -1,8 +1,10 @@
 use std::collections::HashSet;
 
 use cynosure_contract::{
-    chat::{DecisionCard, DecisionKind, DecisionState, DoneWithoutYou, PageId, plain},
-    widget::{DayGroup, DayGroupId, ProfileContext, ProfileField},
+    chat::{
+        ChatEntityId, DecisionCard, DecisionKind, DecisionState, DoneWithoutYou, PageId, plain,
+    },
+    widget::{ProfileContext, ProfileField},
 };
 
 use super::*;
@@ -169,6 +171,7 @@ fn done_without_you_row_without_an_object_is_reported() {
             },
         ],
         day: vec![],
+        day_groups: vec![],
     };
     expect(
         &message(&known(), &body).unwrap(),
@@ -389,95 +392,100 @@ fn references_to_missing_entities_are_reported_everywhere() {
     assert!(out[0].hint.as_deref().unwrap().contains("email"));
 }
 
-fn group(id: &str, label: &str) -> DayGroup {
+fn group(label: &str) -> DayGroup {
     DayGroup {
-        id: DayGroupId(id.into()),
         label: label.into(),
     }
 }
 
-fn grouping() -> DayGrouping {
-    DayGrouping {
-        groups: vec![
-            group("you", "нужны вы"),
-            group("delegate", "можно поручить"),
-        ],
-        assignments: [
-            (ChatEntityId(MEETING_A), DayGroupId("you".into())),
-            (ChatEntityId(MEETING_B), DayGroupId("delegate".into())),
-        ]
-        .into(),
+fn meeting(title: &str, group: Option<u8>) -> DayEntry {
+    DayEntry::Meeting {
+        title: title.into(),
+        start: "2026-12-10T10:00:00+03:00".into(),
+        end: "2026-12-10T10:30:00+03:00".into(),
+        group,
     }
 }
 
-const DAY: [ChatEntityId; 2] = [ChatEntityId(MEETING_A), ChatEntityId(MEETING_B)];
+fn grouped_day() -> (Vec<DayEntry>, Vec<DayGroup>) {
+    (
+        vec![
+            meeting("Планёрка", Some(0)),
+            DayEntry::Free {
+                start: "2026-12-10T10:30:00+03:00".into(),
+                end: "2026-12-10T11:00:00+03:00".into(),
+            },
+            meeting("Бюджет", Some(1)),
+            meeting("Обед", None),
+        ],
+        vec![group("нужны вы"), group("можно поручить")],
+    )
+}
 
 #[test]
 fn day_grouping_with_more_than_four_groups_is_reported() {
-    expect(&day_grouping(&known(), &grouping(), &DAY).unwrap(), &[]);
-    expect(
-        &day_grouping(&known(), &DayGrouping::default(), &DAY).unwrap(),
-        &[],
-    );
-    let mut bad = grouping();
-    bad.groups.extend([
-        group("optional", "по желанию"),
-        group("team", "команда"),
-        group("external", "внешние"),
-    ]);
-    for (i, id) in ["optional", "team", "external"].into_iter().enumerate() {
-        bad.assignments.insert(
-            ChatEntityId(Uuid::from_u128(10 + i as u128)),
-            DayGroupId(id.into()),
-        );
+    let (day, groups) = grouped_day();
+    expect(&day_grouping(&day, &groups), &[]);
+    expect(&day_grouping(&[meeting("Обед", None)], &[]), &[]);
+    let mut day = day;
+    let mut groups = groups;
+    for (i, label) in ["по желанию", "команда", "внешние"].into_iter().enumerate()
+    {
+        groups.push(group(label));
+        day.push(meeting(label, Some(2 + i as u8)));
     }
-    let mut day = DAY.to_vec();
-    day.extend((10..13).map(|i| ChatEntityId(Uuid::from_u128(i))));
-    let entities = Known(
-        (10..13)
-            .map(Uuid::from_u128)
-            .chain([MEETING_A, MEETING_B])
-            .collect(),
-    );
     expect(
-        &day_grouping(&entities, &bad, &day).unwrap(),
-        &[(WidgetCode::TooManyGroups, "/groups")],
+        &day_grouping(&day, &groups),
+        &[(WidgetCode::TooManyGroups, "/day_groups")],
     );
 }
 
 #[test]
 fn day_grouping_without_legend_labels_is_reported() {
-    let mut bad = grouping();
-    bad.groups[1].label = "  ".into();
-    bad.groups.push(group("again", "Нужны  вы"));
-    bad.assignments
-        .insert(ChatEntityId(MEETING_B), DayGroupId("again".into()));
+    let (mut day, mut groups) = grouped_day();
+    groups[1].label = "  ".into();
+    groups.push(group("Нужны  вы"));
+    day[2] = meeting("Бюджет", Some(2));
     expect(
-        &day_grouping(&known(), &bad, &DAY).unwrap(),
+        &day_grouping(&day, &groups),
         &[
-            (WidgetCode::GroupLabel, "/groups/1/label"),
-            (WidgetCode::GroupLabel, "/groups/2/label"),
-            (WidgetCode::GroupAssignment, "/groups/1"),
+            (WidgetCode::GroupLabel, "/day_groups/1/label"),
+            (WidgetCode::GroupLabel, "/day_groups/2/label"),
+            (WidgetCode::GroupAssignment, "/day_groups/1"),
         ],
     );
 }
 
 #[test]
-fn day_grouping_assignments_must_match_the_day_and_the_legend() {
-    let mut bad = grouping();
-    bad.assignments
-        .insert(ChatEntityId(MEETING_B), DayGroupId("missing".into()));
-    bad.assignments
-        .insert(ChatEntityId(MISSING), DayGroupId("you".into()));
-    let missing = format!("/assignments/{MISSING}");
-    let moved = format!("/assignments/{MEETING_B}");
+fn day_grouping_meetings_must_name_declared_groups() {
+    let (mut day, groups) = grouped_day();
+    day[2] = meeting("Бюджет", Some(5));
     expect(
-        &day_grouping(&known(), &bad, &DAY).unwrap(),
+        &day_grouping(&day, &groups),
         &[
-            (WidgetCode::GroupAssignment, moved.as_str()),
-            (WidgetCode::UnknownEntity, missing.as_str()),
-            (WidgetCode::GroupAssignment, missing.as_str()),
-            (WidgetCode::GroupAssignment, "/groups/1"),
+            (WidgetCode::GroupAssignment, "/day/2/group"),
+            (WidgetCode::GroupAssignment, "/day_groups/1"),
+        ],
+    );
+}
+
+#[test]
+fn morning_message_checks_its_published_day_grouping() {
+    let (mut day, groups) = grouped_day();
+    day[0] = meeting("Планёрка", Some(3));
+    let body = ChatBody::Morning {
+        date: "2026-12-10".into(),
+        time_zone: "Europe/Moscow".into(),
+        pages: vec![],
+        done: vec![],
+        day,
+        day_groups: groups,
+    };
+    expect(
+        &message(&known(), &body).unwrap(),
+        &[
+            (WidgetCode::GroupAssignment, "/day/0/group"),
+            (WidgetCode::GroupAssignment, "/day_groups/0"),
         ],
     );
 }

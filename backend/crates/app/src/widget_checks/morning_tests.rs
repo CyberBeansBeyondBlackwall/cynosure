@@ -16,7 +16,7 @@ use cynosure_contract::{
     plugin::NodeKey,
     slot::{Slot, SlotChange},
     types::{EntityId, Value},
-    widget::{DayGroup, DayGroupId, DayGrouping, ProfileContext, ProfileFocus, WidgetCode},
+    widget::{ProfileContext, ProfileFocus, WidgetCode},
 };
 use cynosure_flow_executor::{Start, Status};
 use uuid::Uuid;
@@ -115,7 +115,6 @@ async fn synthetic_morning_summary_has_no_widget_check_errors() {
         "Contact",
         &[("email", Value::Text("morozov@example.invalid".into()))],
     );
-    let mut meetings = vec![];
     for (key, title, start, end) in [
         (
             "standup",
@@ -142,7 +141,6 @@ async fn synthetic_morning_summary_has_no_widget_check_errors() {
                 ("end", Value::Time(end.into())),
             ],
         );
-        meetings.push(ChatEntityId(uuid(&meeting)));
     }
     let inbox = "demo:inbox.csv:1";
     host.memory
@@ -340,23 +338,6 @@ async fn synthetic_morning_summary_has_no_widget_check_errors() {
         focus: focus_order(ProfileContext::Tasks).to_vec(),
         note: None,
     };
-    let grouping = DayGrouping {
-        groups: vec![
-            DayGroup {
-                id: DayGroupId("you".into()),
-                label: "нужны вы".into(),
-            },
-            DayGroup {
-                id: DayGroupId("delegate".into()),
-                label: "можно поручить".into(),
-            },
-        ],
-        assignments: [
-            (meetings[1], DayGroupId("you".into())),
-            (meetings[0], DayGroupId("delegate".into())),
-        ]
-        .into(),
-    };
     let mut out = vec![];
     for morning in &mornings {
         out.extend(super::message(&reader, &morning.body).unwrap());
@@ -364,6 +345,5 @@ async fn synthetic_morning_summary_has_no_widget_check_errors() {
     out.extend(super::todos(&reader, &todos).unwrap());
     out.extend(super::assistant_work(&reader, &work).unwrap());
     out.extend(super::profile(&reader, &focus).unwrap());
-    out.extend(super::day_grouping(&reader, &grouping, &meetings).unwrap());
     assert!(out.is_empty(), "{out:#?}");
 }

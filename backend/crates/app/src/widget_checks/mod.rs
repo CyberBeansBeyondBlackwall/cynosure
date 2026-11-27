@@ -7,9 +7,12 @@ pub mod prompt;
 use std::collections::{BTreeSet, HashSet};
 
 use cynosure_contract::{
-    chat::{ChatBody, ChatDraft, ChatEntityId, ChatText, DecisionPage, DecisionReceipt, TextPart},
+    chat::{
+        ChatBody, ChatDraft, ChatText, DAY_GROUPS_MAX, DayEntry, DayGroup, DecisionPage,
+        DecisionReceipt, TextPart,
+    },
     types::EntityId,
-    widget::{DayGrouping, ProfileFocus, WidgetCode, WidgetDiagnostic},
+    widget::{ProfileFocus, WidgetCode, WidgetDiagnostic},
 };
 use cynosure_memory_store::MemoryReader;
 use uuid::Uuid;
@@ -20,8 +23,6 @@ use crate::{
     todo::{Candidate, Selection, TodoContent, TodoRow, TodoView},
 };
 
-/// Day groups beyond this are noise in the legend.
-pub const MAX_DAY_GROUPS: usize = 4;
 /// Profile focus bounds; the rest stays under «Подробнее».
 pub const FOCUS: std::ops::RangeInclusive<usize> = 1..=3;
 
@@ -260,7 +261,14 @@ pub fn message(entities: &dyn Entities, body: &ChatBody) -> Result<Vec<WidgetDia
     for (i, page) in body.pages().iter().enumerate() {
         checker.decision(&join("/pages", i), page)?;
     }
-    if let ChatBody::Morning { done, .. } = body {
+    if let ChatBody::Morning {
+        done,
+        day,
+        day_groups,
+        ..
+    } = body
+    {
+        checker.out.extend(day_grouping(day, day_groups));
         for (i, row) in done.iter().enumerate() {
             let at = join("/done", i);
             let action = join(&at, "action");
@@ -387,79 +395,75 @@ pub fn profile(entities: &dyn Entities, focus: &ProfileFocus) -> Result<Vec<Widg
     Ok(checker.out)
 }
 
-/// A Day grouping against the meetings that the Day view shows.
-pub fn day_grouping(
-    entities: &dyn Entities,
-    grouping: &DayGrouping,
-    meetings: &[ChatEntityId],
-) -> Result<Vec<WidgetDiagnostic>> {
-    let mut checker = Checker::new(entities);
-    if grouping.groups.len() > MAX_DAY_GROUPS {
-        checker.push(
+/// The Day legend and the meetings' groups as the chat publishes them:
+/// `day_groups` and each `DayEntry::Meeting::group`, an index into it.
+pub fn day_grouping(day: &[DayEntry], groups: &[DayGroup]) -> Vec<WidgetDiagnostic> {
+    let mut out = vec![];
+    let mut push = |code, pointer: String, message: &str, hint: &str| {
+        out.push(WidgetDiagnostic {
+            code,
+            pointer,
+            message: message.into(),
+            hint: Some(hint.into()),
+        })
+    };
+    if groups.len() > DAY_GROUPS_MAX {
+        push(
             WidgetCode::TooManyGroups,
-            "/groups".into(),
+            "/day_groups".into(),
             "The Day has more than four groups.",
-            Some("Use three or four groups that serve this widget's purpose, e.g. «нужны вы / можно поручить / по желанию», or leave the Day ungrouped."),
+            "Use three or four groups that serve this widget's purpose, e.g. «нужны вы / можно поручить / по желанию», or leave the Day ungrouped.",
         );
     }
-    let mut ids = BTreeSet::new();
     let mut labels = HashSet::new();
-    for (i, group) in grouping.groups.iter().enumerate() {
-        let at = join("/groups", i);
-        if group.id.0.trim().is_empty() || !ids.insert(&group.id) {
-            checker.push(
-                WidgetCode::GroupId,
-                join(&at, "id"),
-                "The group ID is blank or repeated.",
-                Some("Give each group a distinct ID."),
-            );
-        }
+    for (i, group) in groups.iter().enumerate() {
+        let at = join(&join("/day_groups", i), "label");
         let label = group.label.split_whitespace().collect::<Vec<_>>().join(" ");
         if label.is_empty() || !labels.insert(label.to_lowercase()) {
-            checker.push(
+            push(
                 WidgetCode::GroupLabel,
-                join(&at, "label"),
-                "The group has no legend label, or repeats another group's label.",
-                Some("Give each group a short, distinct legend label."),
-            );
-        }
-        checker.plain(join(&at, "label"), &group.label);
-    }
-    let shown: HashSet<_> = meetings.iter().collect();
-    let mut used = HashSet::new();
-    for (meeting, group) in &grouping.assignments {
-        let at = join("/assignments", meeting.0);
-        checker.entity(at.clone(), Some(meeting.0))?;
-        if !shown.contains(meeting) {
-            checker.push(
-                WidgetCode::GroupAssignment,
                 at.clone(),
-                "The meeting is not in this Day.",
-                Some("Assign only meetings that the Day shows; free time is not a meeting."),
+                "The group has no legend label, or repeats another group's label.",
+                "Give each group a short, distinct legend label.",
             );
         }
-        if ids.contains(group) {
-            used.insert(group);
-        } else {
-            checker.push(
-                WidgetCode::GroupAssignment,
+        if markup(&group.label) {
+            push(
+                WidgetCode::Markup,
                 at,
-                "The meeting is assigned to an undeclared group.",
-                Some("Declare the group with a legend label, or assign the meeting to an existing group."),
+                "The legend label contains markup.",
+                "Write plain text; the widget owns layout and links.",
             );
         }
     }
-    for (i, group) in grouping.groups.iter().enumerate() {
-        if !used.contains(&group.id) {
-            checker.push(
+    let mut used = BTreeSet::new();
+    for (i, entry) in day.iter().enumerate() {
+        let DayEntry::Meeting {
+            group: Some(group), ..
+        } = entry
+        else {
+            continue;
+        };
+        if usize::from(*group) < groups.len() {
+            used.insert(usize::from(*group));
+        } else {
+            push(
                 WidgetCode::GroupAssignment,
-                join("/groups", i),
-                "No meeting is in this group.",
-                Some("Remove the group from the legend, or assign a meeting to it."),
+                join(&join("/day", i), "group"),
+                "The meeting names a group that the legend does not declare.",
+                "Declare the group with a legend label, or put the meeting in an existing group.",
             );
         }
     }
-    Ok(checker.out)
+    for i in (0..groups.len()).filter(|i| !used.contains(i)) {
+        push(
+            WidgetCode::GroupAssignment,
+            join("/day_groups", i),
+            "No meeting is in this group.",
+            "Remove the group from the legend, or put a meeting in it.",
+        );
+    }
+    out
 }
 
 fn flat(text: &ChatText) -> String {

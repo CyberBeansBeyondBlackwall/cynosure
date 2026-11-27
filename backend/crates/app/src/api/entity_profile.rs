@@ -60,24 +60,9 @@ pub enum ProfileKind {
     Task,
 }
 
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum ProfileContext {
-    #[default]
-    General,
-    Calendar,
-    Tasks,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum ProfileField {
-    About,
-    Status,
-    Due,
-    Agenda,
-    Context,
-}
+/// The opening context and the fields the agent may select are the widget
+/// contract's; profiles use them as they are.
+pub use cynosure_contract::widget::{ProfileContext, ProfileField};
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct ProfileRow {

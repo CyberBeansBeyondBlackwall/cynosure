@@ -128,21 +128,10 @@ pub(super) fn show(inputs: &Bindings) -> Result<(ChatBody, Option<String>)> {
 pub(crate) fn day_entries(
     digest: &morning_digest::DigestDay,
 ) -> Result<(Vec<DayEntry>, Vec<DayGroup>)> {
-    if digest.groups.len() > DAY_GROUPS_MAX {
-        return Err(format!("day has more than {DAY_GROUPS_MAX} groups").into());
-    }
-    if digest.groups.iter().any(|g| g.label.trim().is_empty()) {
-        return Err("day group without a legend label".into());
-    }
     let mut meetings = digest
         .meetings
         .iter()
         .map(|m| {
-            if m.group
-                .is_some_and(|g| usize::from(g) >= digest.groups.len())
-            {
-                return Err(format!("meeting «{}» names a missing day group", m.title).into());
-            }
             Ok((
                 m.start.parse::<chrono::DateTime<chrono::FixedOffset>>()?,
                 m.end.parse::<chrono::DateTime<chrono::FixedOffset>>()?,
@@ -176,7 +165,8 @@ pub(crate) fn day_entries(
         .map(|g| DayGroup {
             label: g.label.clone(),
         })
-        .collect();
+        .collect::<Vec<_>>();
+    crate::widget_checks::into_result(crate::widget_checks::day_grouping(&day, &groups))?;
     Ok((day, groups))
 }
 

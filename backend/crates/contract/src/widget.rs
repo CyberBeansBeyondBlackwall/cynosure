@@ -2,8 +2,6 @@
 //! The widget owns layout, order, colors, collapse and limits; these types
 //! carry only the agent's selection. Diagnostics go back to the agent, never
 //! to the user.
-use std::collections::BTreeMap;
-
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -44,28 +42,6 @@ pub struct ProfileFocus {
     pub note: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
-#[serde(transparent)]
-pub struct DayGroupId(pub String);
-
-/// One legend entry. The widget picks the color.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(deny_unknown_fields)]
-pub struct DayGroup {
-    pub id: DayGroupId,
-    pub label: String,
-}
-
-/// The agent's grouping of one Day view. Empty means ungrouped. Meetings
-/// left out of `assignments` stay neutral.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(deny_unknown_fields)]
-pub struct DayGrouping {
-    pub groups: Vec<DayGroup>,
-    #[ts(type = "{ [meeting in string]?: string }")]
-    pub assignments: BTreeMap<ChatEntityId, DayGroupId>,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum WidgetCode {
@@ -91,10 +67,8 @@ pub enum WidgetCode {
     TooManyGroups,
     /// A Day group has no legend label, or two groups share one.
     GroupLabel,
-    /// A Day group ID is blank or repeated.
-    GroupId,
-    /// A meeting is assigned to a group that is not declared, or to a meeting
-    /// that is not in this Day.
+    /// A meeting names a group that the legend does not declare, or a legend
+    /// group has no meeting.
     GroupAssignment,
 }
 
