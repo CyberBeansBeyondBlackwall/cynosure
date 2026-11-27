@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use crate::{Result, UserHost, UserStorage, api::MessageDraft, scheduler, web_ask};
 use snapshot::Candidate;
 
-const EVENT: &str = "assignment_followup";
+pub(crate) const EVENT: &str = "assignment_followup";
 pub(crate) const REMINDER_ASK: &str = "assignment_reminder_ask";
 
 pub(crate) fn reminder_ask_registration() -> cynosure_contract::plugin::NodeRegistration {

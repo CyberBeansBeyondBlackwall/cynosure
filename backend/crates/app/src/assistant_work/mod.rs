@@ -1,0 +1,299 @@
+//! Read-only work report: receipts confirm effects; scheduler times describe runs.
+pub(crate) mod receipts;
+
+use std::collections::BTreeMap;
+
+use chrono::{DateTime, NaiveDate, Utc};
+use chrono_tz::Tz;
+use cynosure_contract::chat::ChatText;
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::{Result, UserHost, assignment_followup, automation::AutomationCase, morning_digest};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct WorkPerson {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum WorkEvidence {
+    Mail { person: WorkPerson, source: String },
+    Status { person: WorkPerson },
+    Archive { category: String },
+}
+
+#[derive(Debug, Serialize, TS)]
+pub struct WorkScenario {
+    pub title: String,
+    pub rule_revision: Option<String>,
+    pub local_reminder: bool,
+}
+
+#[derive(Debug, Serialize, TS)]
+pub struct WorkMail {
+    pub person: WorkPerson,
+    pub subject: String,
+    pub source: String,
+}
+
+#[derive(Debug, Serialize, TS)]
+pub struct WorkReceipt {
+    pub id: String,
+    pub action: ChatText,
+    pub note: ChatText,
+    pub mail: Option<WorkMail>,
+    pub scenario: WorkScenario,
+}
+
+#[derive(Debug, Serialize, TS)]
+pub struct WorkStatus {
+    pub person: WorkPerson,
+    pub action: ChatText,
+}
+
+#[derive(Debug, Serialize, TS)]
+pub struct WorkRun {
+    pub id: String,
+    pub at: String,
+    pub label: String,
+    pub state: WorkRunState,
+    pub scenario: WorkScenario,
+}
+
+#[derive(Debug, PartialEq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkRunState {
+    Planned,
+    Due,
+    Triggered,
+}
+
+#[derive(Debug, Serialize, TS)]
+pub struct AssistantWork {
+    pub time_zone: String,
+    pub mail: Vec<WorkReceipt>,
+    pub other: Vec<WorkReceipt>,
+    pub statuses: Vec<WorkStatus>,
+    pub archived: BTreeMap<String, u32>,
+    pub plan: Vec<WorkRun>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct SourceMail {
+    pub subject: String,
+    pub from_name: String,
+    pub received: String,
+    pub body: String,
+}
+
+pub(crate) fn source_mail(host: &UserHost, source: &str) -> Result<Option<SourceMail>> {
+    if !source.starts_with("demo:inbox.csv:") {
+        return Ok(None);
+    }
+    host.memory
+        .reader()
+        .source(source)?
+        .map(|raw| serde_json::from_str(&raw).map_err(Into::into))
+        .transpose()
+}
+
+pub(crate) async fn report(
+    host: &UserHost,
+    zone: Tz,
+    date: NaiveDate,
+    after: Option<DateTime<Utc>>,
+    through: DateTime<Utc>,
+) -> Result<AssistantWork> {
+    let mut work = AssistantWork {
+        time_zone: zone.name().into(),
+        mail: vec![],
+        other: vec![],
+        statuses: vec![],
+        archived: BTreeMap::new(),
+        plan: vec![],
+    };
+    let receipts = receipts::between(host.journal.as_ref(), after, through).await?;
+    let mut statuses = BTreeMap::new();
+    for effect in receipts.into_iter().rev() {
+        let mail = match effect.evidence {
+            Some(WorkEvidence::Mail { person, source }) => {
+                source_mail(host, &source)?.map(|mail| WorkMail {
+                    person,
+                    subject: mail.subject,
+                    source,
+                })
+            }
+            Some(WorkEvidence::Status { person }) => {
+                statuses.entry(person.id.clone()).or_insert(WorkStatus {
+                    person,
+                    action: effect.action,
+                });
+                continue;
+            }
+            Some(WorkEvidence::Archive { category }) => {
+                *work.archived.entry(category).or_default() += 1;
+                continue;
+            }
+            None => None,
+        };
+        let is_mail = mail.is_some();
+        let row = WorkReceipt {
+            id: effect.id,
+            action: effect.action,
+            note: effect.reason,
+            mail,
+            scenario: WorkScenario {
+                title: if effect.rule.id == AutomationCase::ID {
+                    "Контроль поручений".into()
+                } else {
+                    effect.rule.label
+                },
+                rule_revision: Some(effect.rule.revision),
+                local_reminder: effect.rule.id == AutomationCase::ID,
+            },
+        };
+        if is_mail {
+            work.mail.push(row);
+        } else {
+            work.other.push(row);
+        }
+    }
+    work.statuses = statuses.into_values().collect();
+    let now = host.clock.now_ms();
+    for run in host.work_schedule(zone, date).await? {
+        let (title, label, local_reminder) = match run.event.as_str() {
+            assignment_followup::EVENT => {
+                ("Контроль поручений", "Проверить поручения и сроки", true)
+            }
+            morning_digest::EVENT => ("Утренняя сводка", "Собрать утреннюю сводку", false),
+            _ => continue,
+        };
+        work.plan.push(WorkRun {
+            id: format!("{}:{}", run.id, run.at.timestamp_millis()),
+            at: run.at.to_rfc3339(),
+            label: label.into(),
+            state: if run.triggered {
+                WorkRunState::Triggered
+            } else if run.at.timestamp_millis() <= now {
+                WorkRunState::Due
+            } else {
+                WorkRunState::Planned
+            },
+            scenario: WorkScenario {
+                title: title.into(),
+                rule_revision: None,
+                local_reminder,
+            },
+        });
+    }
+    Ok(work)
+}
+
+#[derive(Debug, Serialize, TS)]
+pub struct WorkConversation {
+    pub sender: String,
+    pub received: String,
+    pub body: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicI64, Ordering},
+    };
+
+    use cynosure_contract::{chat::plain, clock::Clock};
+    use cynosure_flow_executor::Status;
+
+    use super::*;
+    use crate::{NoModel, UserStorage};
+    use receipts::{CompletedEffect, RuleProvenance, record_completed_effect};
+
+    struct TestClock(AtomicI64);
+    impl Clock for TestClock {
+        fn now_ms(&self) -> i64 {
+            self.0.load(Ordering::Relaxed)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn run_due_and_dispatched_are_not_completed_work() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let zone = chrono_tz::Europe::Moscow;
+        let start: DateTime<Utc> = "2026-12-10T05:00:00Z".parse()?;
+        let clock = Arc::new(TestClock(AtomicI64::new(start.timestamp_millis())));
+        let host = assignment_followup::open_with_digest(
+            UserStorage::new(dir.path().join("state.db"), clock.clone())?,
+            zone.name(),
+            Default::default(),
+            Arc::new(NoModel),
+            true,
+        )?;
+        let schedule = assignment_followup::create_schedule(&host, "50 14 * * *".into()).await?;
+        for _ in 0..20 {
+            host.drive_once().await;
+            if matches!(host.status(&schedule).await?, Status::Completed { .. }) {
+                break;
+            }
+        }
+        let date = start.with_timezone(&zone).date_naive();
+        let planned = report(&host, zone, date, Some(start), start).await?;
+        assert_eq!(planned.plan.len(), 1);
+        assert_eq!(planned.plan[0].state, WorkRunState::Planned);
+        assert_eq!(planned.plan[0].at, "2026-12-10T11:50:00+00:00");
+        let noon: DateTime<Utc> = "2026-12-10T12:00:00Z".parse()?;
+        clock.0.store(noon.timestamp_millis(), Ordering::Relaxed);
+        let due = report(&host, zone, date, Some(start), noon).await?;
+        assert_eq!(due.plan[0].state, WorkRunState::Due);
+        assert!(due.other.is_empty());
+        host.tick_scheduler().await?;
+        let triggered = report(&host, zone, date, Some(start), noon).await?;
+        assert_eq!(triggered.plan[0].state, WorkRunState::Triggered);
+        assert!(triggered.other.is_empty());
+        let receipt = |id: &str, evidence| CompletedEffect {
+            id: id.into(),
+            completed_at_ms: noon.timestamp_millis(),
+            action: plain("Recorded locally"),
+            reason: plain("Synthetic source"),
+            rule: RuleProvenance {
+                id: "test".into(),
+                revision: "1".into(),
+                label: "Test".into(),
+            },
+            evidence,
+        };
+        let person = WorkPerson {
+            id: "1".into(),
+            name: "Test Person".into(),
+        };
+        for entry in [
+            receipt("local", None),
+            receipt(
+                "archive",
+                Some(WorkEvidence::Archive {
+                    category: "Newsletters".into(),
+                }),
+            ),
+            receipt(
+                "status-1",
+                Some(WorkEvidence::Status {
+                    person: person.clone(),
+                }),
+            ),
+            receipt("status-2", Some(WorkEvidence::Status { person })),
+        ] {
+            record_completed_effect(&host, &entry).await?;
+            record_completed_effect(&host, &entry).await?;
+        }
+        let completed = report(&host, zone, date, Some(start), noon).await?;
+        assert_eq!(completed.other.len(), 1);
+        assert_eq!(completed.statuses.len(), 1);
+        assert_eq!(completed.archived.get("Newsletters"), Some(&1));
+        assert!(completed.mail.is_empty());
+        Ok(())
+    }
+}

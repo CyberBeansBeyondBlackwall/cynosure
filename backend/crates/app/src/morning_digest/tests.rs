@@ -375,6 +375,8 @@ async fn scheduled_chat_keeps_one_authority_per_page_and_reports_only_windowed_r
     ask("Second unpublished review").await;
     assert_eq!(history().len(), 2);
     let receipt = |id: &str, time| CompletedEffect {
+        evidence: None,
+
         id: format!("fixture/{id}"),
         completed_at_ms: time,
         action: plain(id),

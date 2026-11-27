@@ -53,6 +53,7 @@ struct Scenario {
     #[serde(default)]
     todo_monday: bool,
     opt_in_local_reminder: Option<reminder::OptIn>,
+    plan_local_check: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -272,6 +273,33 @@ pub async fn run() -> Result<()> {
         }
     }
     clock.set(morning - 1);
+    if let Some(at) = scenario.plan_local_check {
+        let at: NaiveDateTime = at.parse()?;
+        if at.date() != local.date()
+            || at.second() != 0
+            || at.nanosecond() != 0
+            || local_time(zone, at)? <= morning
+        {
+            return Err(
+                "planned assignment check must be on the preview day after the morning".into(),
+            );
+        }
+        let cadence = format!(
+            "{} {} {} {} *",
+            at.minute(),
+            at.hour(),
+            chrono::Datelike::day(&at),
+            chrono::Datelike::month(&at)
+        );
+        let plan = assignment_followup::create_schedule(&host, cadence).await?;
+        wait(
+            &host,
+            async || Ok(completed(&host, &plan).await?.then_some(())),
+            "planned assignment schedule was not created",
+        )
+        .await?;
+    }
+
     let ids = [
         RunId("preview-review-1".into()),
         RunId("preview-review-2".into()),

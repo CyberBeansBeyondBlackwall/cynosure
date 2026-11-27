@@ -1,5 +1,6 @@
 import { h, type VNode } from "snabbdom";
 import type {
+  AssistantWork,
   AutomationMode,
   AutomationRule,
   ChatAnswer,
@@ -8,7 +9,6 @@ import type {
   ChatLink,
   ChatMessage,
   DecisionPage,
-  DoneWithoutYou,
   EntityProfile,
   TodoRow,
   TodoStatus,
@@ -17,11 +17,11 @@ import type {
   WorkflowRuleUpdate,
 } from "../generated/api";
 import type { Result } from "./api";
+import { type WorkSheet, workApi, workSheet, workView } from "./assistant-work";
 import {
   type Contact,
   contactView,
   decisionDeck,
-  doneRow,
   plain,
   profileDetails,
   rich,
@@ -57,7 +57,7 @@ type Sheet =
     }
   | TodoSheet
   | { kind: "entity"; label: string; data?: Result<EntityProfile> }
-  | { kind: "action"; item: DoneWithoutYou; editable: boolean }
+  | WorkSheet
   | { kind: "calendar"; details: DayDetails }
   | { kind: "assistant" }
   | { kind: "offer"; target: ChatLink }
@@ -68,6 +68,7 @@ const views = [
   ["/ждут", "решения для вас"],
   ["/должны", "кто мне что должен"],
   ["/сегодня", "день по времени"],
+  ["/работа", "работа ассистента"],
 ] as const;
 const localDay = new Intl.DateTimeFormat("ru", { dateStyle: "long" });
 const localTime = new Intl.DateTimeFormat("ru", { timeStyle: "short" });
@@ -76,6 +77,22 @@ const instant = (m: ChatMessage) => new Date(Number(m.at_ms));
 export function mountChat(paint: (v: VNode, profile: VNode) => void) {
   const log = chatLog();
   const selected = new Map<string, string>();
+  const workReports = new Map<string, Result<AssistantWork>>();
+  const workTurns: { key: number; result: Result<AssistantWork> }[] = [];
+  async function loadWork(id: string) {
+    workReports.set(id, await workApi.report(id));
+    render();
+  }
+  async function openWork(next: WorkSheet) {
+    show(next);
+    if (next.kind === "work-details" && next.row.mail) {
+      const mail = await workApi.conversation(next.row.mail.source);
+      if (sheet === next) {
+        sheet = { ...next, mail };
+        render();
+      }
+    }
+  }
   const reading = new Set<string>();
   const deciding = new Set<string>();
   let openedFrom: HTMLElement | null = null;
@@ -352,6 +369,22 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
     }
     error = null;
     sending = true;
+    if (text === "/работа" && !reply) {
+      render();
+      const result = await workApi.report(null);
+      if (!active) return;
+      sending = false;
+      if (!result.ok) error = result.message;
+      else {
+        workTurns.push({ key: workTurns.length, result });
+        input = "";
+        const field = composer();
+        if (field) field.value = "";
+      }
+      render();
+      end();
+      return;
+    }
     const respondingTo = reply;
     if (!reply && (text === "/задачи" || text === "/списки"))
       void refreshTodos();
@@ -564,16 +597,12 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
           h("p.muted", open.details.zone),
         ];
         break;
-      case "action":
-        title = plain(open.item.action);
-        content = [
-          h("p.muted", rich(open.item.reason, profile)),
-          sectionTitle("По правилу"),
-          h("p", open.item.rule),
-          ...(open.editable
-            ? [button("Изменить правило", () => openRule("edit-rule"))]
-            : []),
-        ];
+      case "work-details":
+      case "work-other":
+      case "work-scenario":
+        ({ title, content } = workSheet(open, profile, openWork, () =>
+          openRule("edit-rule"),
+        ));
         break;
       case "offer":
       case "edit-rule":
@@ -812,26 +841,13 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
         content = h("div.chat-morning", [
           decisionSection(),
           taskWidget(id),
-          h("div.chat-section", [
-            sectionTitle("Сделано без вас", "assistant"),
-            ...(todos?.overflow ? [overflowNote(todos.overflow)] : []),
-            ...(body.done.length
-              ? body.done.map((item, i) =>
-                  doneRow(
-                    item,
-                    i,
-                    () =>
-                      show({
-                        kind: "action",
-                        item,
-                        editable:
-                          ruleLinks.get(message.id)?.includes(i) ?? false,
-                      }),
-                    profile,
-                  ),
-                )
-              : [h("p.chat-section-empty.muted", "Нет выполненных действий.")]),
-          ]),
+          ...(todos?.overflow ? [overflowNote(todos.overflow)] : []),
+          workView(
+            workReports.get(id),
+            profile,
+            openWork,
+            () => void loadWork(id),
+          ),
           h("div.chat-section", [
             sectionTitle("День", "day"),
             dayView(body, (details) => show({ kind: "calendar", details })),
@@ -885,11 +901,8 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
         class: { "chat-user": isUser, "chat-service": isService && !widget },
         hook: {
           insert: () => {
-            if (
-              body.kind === "service" ||
-              (body.kind === "morning" && body.done.length)
-            )
-              void loadRuleLinks(message.id);
+            if (body.kind === "service") void loadRuleLinks(message.id);
+            if (body.kind === "morning") void loadWork(message.id);
           },
         },
       },
@@ -956,6 +969,20 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
         rows.push(h("div.chat-date", { key: `date-${m.id}` }, day));
       }
       rows.push(messageView(m));
+    }
+    for (const turn of workTurns) {
+      rows.push(
+        h(
+          "article.chat-message.chat-user",
+          { key: `work-command-${turn.key}` },
+          [h("div.chat-bubble", "/работа")],
+        ),
+        h("article.chat-message", { key: `work-result-${turn.key}` }, [
+          h("div.chat-bubble.chat-widget", [
+            workView(turn.result, profile, openWork, () => {}),
+          ]),
+        ]),
+      );
     }
     const count = log.pendingCount;
     paint(

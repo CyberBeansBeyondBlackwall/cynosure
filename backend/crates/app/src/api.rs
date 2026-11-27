@@ -211,7 +211,19 @@ pub fn typescript() -> String {
         <Json as TS>::name() + " = " + &<Json as TS>::inline()
     )
     .unwrap();
+    use crate::assistant_work::*;
     use cynosure_contract::chat::*;
+    emit!(
+        WorkPerson,
+        WorkScenario,
+        WorkMail,
+        WorkReceipt,
+        WorkStatus,
+        WorkRunState,
+        WorkRun,
+        WorkConversation,
+        AssistantWork
+    );
     emit!(
         MessageId,
         PageId,

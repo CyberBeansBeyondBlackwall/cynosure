@@ -1,0 +1,82 @@
+.work-group + .work-group,
+.work-summary + .work-group,
+.chat-section-empty + .work-group {
+  margin-top: 12px;
+}
+.work-label {
+  margin: 0 0 4px;
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.work-row {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr);
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.work-plan {
+  grid-template-columns: 40px minmax(0, 1fr);
+}
+.work-mark {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.work-note,
+.work-summary {
+  font-size: 13px;
+  color: var(--muted);
+}
+.work-summary {
+  margin: 8px 0 0;
+}
+.work-link {
+  display: inline;
+  border: 0;
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.work-person {
+  text-decoration-style: dotted;
+  font-weight: 600;
+}
+.work-mail-body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.work-silent-note {
+  font-size: 13px;
+  border-inline-start: 2px solid var(--strong-line);
+  padding-inline-start: 10px;
+}
+.work-disclosure {
+  font-size: 13px;
+}
+.work-disclosure summary {
+  cursor: pointer;
+}
+.work-disclosure > .work-link {
+  margin: 8px 12px 0 0;
+}
+.work-statuses {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  font-size: 14px;
+}
+.work-statuses li {
+  padding: 4px 0;
+}

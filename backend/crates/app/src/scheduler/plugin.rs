@@ -319,3 +319,43 @@ fn execute(
     };
     Ok(NodeOutcome::Succeeded { outputs })
 }
+
+impl Scheduler {
+    pub(super) async fn preview(
+        &self,
+        zone: Tz,
+        date: chrono::NaiveDate,
+    ) -> Result<Vec<super::Occurrence>> {
+        let db = self.db.clone();
+        tokio::task::spawn_blocking(move || {
+            let db = db.lock().map_err(|_| "scheduler lock poisoned")?;
+            let mut stmt = db.prepare(
+                "SELECT id, expression, event, time_zone, next_ms FROM scheduler_schedules",
+            )?;
+            let mut out = vec![];
+            for row in stmt.query_map([], Schedule::from_row)? {
+                let schedule = row?;
+                let mut at = schedule.next_ms;
+                let tz = schedule.time_zone.parse()?;
+                let cron = parse(&schedule.expression)?;
+                // next_ms may still be due if the driver has not ticked. Leave
+                // it as a plan; the inbound journal alone confirms dispatch.
+                loop {
+                    let instant = utc(at)?;
+                    if instant.with_timezone(&zone).date_naive() != date {
+                        break;
+                    }
+                    out.push(super::Occurrence {
+                        id: schedule.id.clone(),
+                        event: schedule.event.clone(),
+                        at: instant,
+                        triggered: false,
+                    });
+                    at = next_after(&cron, tz, at)?;
+                }
+            }
+            Ok(out)
+        })
+        .await?
+    }
+}

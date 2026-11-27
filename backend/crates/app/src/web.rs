@@ -1,3 +1,4 @@
+mod assistant_work;
 mod chat;
 pub(crate) mod entity_profile;
 pub(crate) mod inbox;
@@ -71,6 +72,11 @@ impl FromRequestParts<MockUser> for SelectedUser {
 
 pub fn router(user: MockUser, assets: PathBuf) -> Router {
     let api = Router::new()
+        .route("/assistant-work", get(assistant_work::report))
+        .route(
+            "/assistant-work/conversation/{source}",
+            get(assistant_work::conversation),
+        )
         .route("/chat", get(chat::history).post(chat::send))
         .route("/chat/events", get(chat::events))
         .route("/chat/messages/{message}", get(chat::message))

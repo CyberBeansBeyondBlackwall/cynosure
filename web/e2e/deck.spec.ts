@@ -207,10 +207,9 @@ test("phone carousel retains its maximum height and selected page; older unread 
   await deck.getByRole("button", { name: "Предыдущее" }).click();
   await expect(visible()).toHaveAttribute("data-page", "p1");
   expect(requests.map((r) => r.answer)).toEqual(["yes", "no"]);
-  await page.getByText("Синтетический отчёт", { exact: true }).click();
-  await expect(dialog.getByText("Тестовое правило")).toBeVisible();
+  // The shared legacy payload is not evidence for the web work report.
   await expect(
-    dialog.getByRole("button", { name: /Отменить|Изменить/ }),
+    page.getByText("Синтетический отчёт", { exact: true }),
   ).toHaveCount(0);
 });
 
@@ -285,7 +284,7 @@ test("dark morning digest is one surface and the day grid places typed calendar 
   await expect(widget.locator("h2")).toHaveText([
     "Решения",
     "Задачи",
-    "Сделано без вас",
+    "Работа ассистента",
     "День",
   ]);
   await expect(widget.locator(".chat-deck")).toHaveCount(1);

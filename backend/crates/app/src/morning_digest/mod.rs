@@ -1,6 +1,5 @@
 //! Opt-in, deterministic morning digest. The scheduler owns cadence.
 mod collect;
-mod completed;
 mod widget;
 
 use chrono_tz::Tz;
@@ -15,9 +14,11 @@ use cynosure_plugin_channels::{Channels, PluginEndpoint};
 
 use crate::{Result, UserHost, scheduler};
 
-pub(crate) use completed::already_recorded;
-pub(crate) use completed::between as completed_between;
-pub use completed::{CompletedEffect, RuleProvenance, record_completed_effect};
+pub(crate) use crate::assistant_work::receipts::already_recorded;
+pub(crate) use crate::assistant_work::receipts::between as completed_between;
+pub use crate::assistant_work::receipts::{
+    CompletedEffect, RuleProvenance, record_completed_effect,
+};
 pub use widget::{DigestDay, DigestMeeting, DigestOverdue};
 pub(crate) use widget::{WIDGET, latest, widget_registration};
 
@@ -180,5 +181,5 @@ pub(crate) async fn completed_rows(
 ) -> Result<Vec<CompletedEffect>> {
     let at = chrono::DateTime::parse_from_rfc3339(scheduled_at)?.to_utc();
     let previous = scheduler::previous_occurrence(host.journal.as_ref(), run, EVENT).await?;
-    completed::between(host.journal.as_ref(), previous, at).await
+    completed_between(host.journal.as_ref(), previous, at).await
 }

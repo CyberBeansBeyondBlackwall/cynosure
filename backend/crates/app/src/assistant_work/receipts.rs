@@ -30,6 +30,8 @@ pub struct CompletedEffect {
     pub action: ChatText,
     pub reason: ChatText,
     pub rule: RuleProvenance,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<super::WorkEvidence>,
 }
 
 fn stream() -> StreamKey {

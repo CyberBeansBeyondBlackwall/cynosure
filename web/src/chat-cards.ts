@@ -5,7 +5,6 @@ import type {
   ChatDraft,
   ChatEntityId,
   DecisionPage,
-  DoneWithoutYou,
   EntityProfile,
   TextPart,
 } from "../generated/api";
@@ -341,39 +340,6 @@ export const sectionTitle = (
     { attrs: { "data-section": role ?? false, "data-attention": attention } },
     text,
   );
-export function doneRow(
-  item: DoneWithoutYou,
-  key: number,
-  open: () => void,
-  profile: OpenProfile,
-) {
-  // An entity link must remain independently operable inside the row.
-  return h(
-    "div.chat-done",
-    {
-      key,
-      on: {
-        click: (e: MouseEvent) => {
-          if (!(e.target as Element).closest("button")) open();
-        },
-      },
-    },
-    [
-      h(
-        "button.chat-done-open",
-        {
-          attrs: { type: "button", "aria-label": plain(item.action) },
-          on: { click: open },
-        },
-        [h("span", { attrs: { "aria-hidden": "true" } }, "✓")],
-      ),
-      h("div", [
-        h("div", rich(item.action, profile)),
-        h("small.muted", rich(item.reason, profile)),
-      ]),
-    ],
-  );
-}
 export function profileDetails(profile: EntityProfile): VNode[] {
   return [
     ...(profile.role ? [h("p.muted", profile.role.text)] : []),

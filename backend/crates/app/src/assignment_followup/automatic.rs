@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::{Action, Candidate, Followup, REMINDER, text};
 use crate::{
     Result, UserHost,
+    assistant_work::{WorkEvidence, WorkPerson},
     automation::{AutomationCase, AutomationMode},
     morning_digest::{self, CompletedEffect, RuleProvenance},
 };
@@ -16,6 +17,8 @@ struct Pending {
     entity: EntityId,
     action: String,
     rule: RuleProvenance,
+    #[serde(default)]
+    evidence: Option<WorkEvidence>,
 }
 
 impl Followup {
@@ -31,6 +34,14 @@ impl Followup {
             invocation: inv.clone(),
             entity: candidate.entity.clone(),
             action: format!("Локальное напоминание записано: «{}»", candidate.title),
+            evidence: candidate.evidence.as_ref().map(|e| WorkEvidence::Mail {
+                person: WorkPerson {
+                    id: candidate.owner.0.clone(),
+                    name: candidate.owner_name.clone(),
+                },
+                source: e.source.clone(),
+            }),
+
             rule: RuleProvenance {
                 id: AutomationCase::ID.into(),
                 revision,
@@ -95,6 +106,8 @@ pub(crate) async fn flush(host: &UserHost) -> Result<()> {
         }
         morning_digest::record_completed_effect(host, &CompletedEffect {
             id: pending.id.clone(), completed_at_ms,
+            evidence: pending.evidence,
+
             action: plain(pending.action), reason: plain("Расхождение срока с письмом. Записано только в локальную историю; письмо не отправлялось."), rule: pending.rule,
         }).await?;
         host.chat.finish_automation(&pending.id)?;

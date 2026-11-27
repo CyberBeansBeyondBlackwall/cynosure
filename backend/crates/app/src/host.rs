@@ -536,6 +536,21 @@ impl UserHost {
         })
     }
 
+    pub(crate) async fn work_schedule(
+        &self,
+        zone: chrono_tz::Tz,
+        date: chrono::NaiveDate,
+    ) -> Result<Vec<scheduler::Occurrence>> {
+        match &self.scheduler {
+            Some(scheduler) => {
+                scheduler
+                    .work_schedule(self.journal.as_ref(), zone, date)
+                    .await
+            }
+            None => Ok(vec![]),
+        }
+    }
+
     pub(crate) async fn tick_scheduler(&self) -> Result<()> {
         if let Some(scheduler) = &self.scheduler {
             scheduler

@@ -666,8 +666,7 @@ dd {
   font-size: 13px;
 }
 .chat-pager button:hover:not(:disabled),
-.chat-answer .chat-discuss:hover,
-.chat-done:hover {
+.chat-answer .chat-discuss:hover {
   background: var(--sunk);
 }
 .chat-outcome {
@@ -684,31 +683,6 @@ dd {
   color: var(--ink);
   background: var(--raised);
   border: 1px solid var(--strong-line);
-}
-.chat-done {
-  display: grid;
-  grid-template-columns: 14px minmax(0, 1fr);
-  gap: 8px;
-  align-items: start;
-  margin-inline: -6px;
-  padding: 7px 6px;
-  border-radius: var(--radius);
-  cursor: pointer;
-  color: var(--quiet);
-  font-size: 14px;
-}
-.chat-done + .chat-done {
-  margin-top: 2px;
-}
-.chat-done small {
-  display: block;
-  font-size: 12px;
-}
-.chat-done-open {
-  color: var(--muted);
-  border: 0;
-  background: none;
-  padding: 0;
 }
 .chat-section-empty {
   margin: 0;

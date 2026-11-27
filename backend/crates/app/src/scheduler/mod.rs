@@ -199,3 +199,65 @@ pub(crate) async fn previous_occurrence(
     }
     Err("missing scheduler occurrence".into())
 }
+
+pub(crate) struct Occurrence {
+    pub id: String,
+    pub event: String,
+    pub at: chrono::DateTime<chrono::Utc>,
+    pub triggered: bool,
+}
+
+impl Installed {
+    pub(crate) async fn work_schedule(
+        &self,
+        journal: &dyn Journal,
+        zone: Tz,
+        date: chrono::NaiveDate,
+    ) -> Result<Vec<Occurrence>> {
+        use cynosure_contract::types::Value;
+        let mut rows = BTreeMap::new();
+        for run in self.plugin.preview(zone, date).await? {
+            rows.insert((run.at, run.id.clone()), run);
+        }
+        let stream = StreamKey {
+            plugin: PLUGIN.into(),
+            direction: Direction::Inbound,
+        };
+        let mut cursor = 0;
+        loop {
+            let batch = journal.read_after(stream.clone(), cursor, 128).await?;
+            if batch.is_empty() {
+                break;
+            }
+            for envelope in batch {
+                cursor = envelope.sequence;
+                if let Payload::Event {
+                    event,
+                    run: None,
+                    value: Value::Record(fields),
+                } = envelope.payload
+                    && self.routes.contains_key(&event)
+                    && let (Some(Value::Text(id)), Some(Value::Time(at))) =
+                        (fields.get("schedule_id"), fields.get("scheduled_at"))
+                {
+                    let at = chrono::DateTime::parse_from_rfc3339(at)?.to_utc();
+                    if at.with_timezone(&zone).date_naive() == date {
+                        rows.insert(
+                            (at, id.clone()),
+                            Occurrence {
+                                id: id.clone(),
+                                event,
+                                at,
+                                triggered: true,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        Ok(rows
+            .into_values()
+            .filter(|run| self.routes.contains_key(&run.event))
+            .collect())
+    }
+}
