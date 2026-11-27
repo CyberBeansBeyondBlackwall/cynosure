@@ -20,11 +20,13 @@ use crate::{DemoClock, Result, UserHost, UserStorage, mail};
 
 const ORIGINAL: Letter = Letter {
     id: "original",
-    body: "Can we spend $120 to book the Cedar Room on Friday?",
+    sender: "rooms@example.test",
+    body: "Can our team spend $120 to book the Cedar Room on Friday?",
     received: "2026-12-07T08:00:00Z",
 };
 const REPEAT: Letter = Letter {
     id: "repeat",
+    sender: ORIGINAL.sender,
     body: "Please give the go-ahead for Friday's Cedar Room reservation at one hundred twenty dollars.",
     received: "2026-12-07T08:01:00Z",
 };
@@ -35,8 +37,14 @@ const SAME_BODY: Letter = Letter {
 };
 const CHANGED: Letter = Letter {
     id: "changed",
-    body: "Can we spend $180 to book the Cedar Room on Friday?",
+    sender: ORIGINAL.sender,
+    body: "Can our team spend $180 to book the Cedar Room on Friday?",
     received: "2026-12-07T08:03:00Z",
+};
+const OTHER_REQUESTER: Letter = Letter {
+    id: "other-requester",
+    sender: "events@example.test",
+    ..SAME_BODY
 };
 const ORIGINAL_QUESTION: &str = "Approve $120 for the Cedar Room on Friday?";
 const CHANGED_QUESTION: &str = "Approve $180 for the Cedar Room on Friday?";
@@ -44,6 +52,7 @@ const CHANGED_QUESTION: &str = "Approve $180 for the Cedar Room on Friday?";
 #[derive(Clone, Copy)]
 struct Letter {
     id: &'static str,
+    sender: &'static str,
     body: &'static str,
     received: &'static str,
 }
@@ -67,8 +76,8 @@ impl Letter {
             ("source", &source),
             ("subject", "Cedar Room booking"),
             ("body", self.body),
-            ("from_email", "rooms@example.test"),
-            ("from_name", "Rooms"),
+            ("from_email", self.sender),
+            ("from_name", self.sender.split_once('@').unwrap().0),
             ("sender_role", "colleague"),
             ("to", "manager@example.test"),
         ]
@@ -130,6 +139,7 @@ impl ModelStep for Script {
             let event = as_record(&request.inputs["event"]);
             assert_eq!(as_text(&event["source"]), letter.source());
             assert_eq!(as_text(&event["body"]), letter.body);
+            assert_eq!(as_text(&event["from_email"]), letter.sender);
             if history.is_empty() {
                 assert_eq!(mode, ToolMode::Allow);
                 self.researched
@@ -171,13 +181,23 @@ impl ModelStep for Script {
                     .unwrap()
                     .as_slice()
             };
+            if let [candidate] = candidates {
+                assert_eq!(candidate["question"], ORIGINAL_QUESTION);
+                assert_eq!(
+                    candidate["prior_messages"][0]["source_id"],
+                    ORIGINAL.source()
+                );
+                assert_eq!(
+                    candidate["prior_messages"][0]["excerpt"],
+                    format!("Cedar Room booking: {}", ORIGINAL.body)
+                );
+            }
             let (kind, message, reference) = match reply {
                 Reply::Decision(question) => {
                     if letter.id == ORIGINAL.id {
                         assert!(candidates.is_empty());
                     } else {
                         assert_eq!(candidates.len(), 1);
-                        assert_eq!(candidates[0]["question"], ORIGINAL_QUESTION);
                     }
                     ("decision", question, None)
                 }
@@ -186,11 +206,6 @@ impl ModelStep for Script {
                     let [candidate] = candidates else {
                         panic!("expected the original authority")
                     };
-                    assert_eq!(candidate["question"], ORIGINAL_QUESTION);
-                    assert_eq!(
-                        candidate["prior_messages"][0]["source_id"],
-                        ORIGINAL.source()
-                    );
                     let reference = candidate["authority_ref"].as_str().unwrap().to_owned();
                     if matches!(reply, Reply::JoinAfterApproval) {
                         // Settle the real authority after its successful read, before the join.
@@ -361,6 +376,83 @@ async fn repeats_join_one_frozen_card_and_changed_terms_open_another() -> Result
         matches!(&closed.receipt, Some(cynosure_contract::chat::DecisionReceipt::Completed { action, .. }) if action.contains("без внешней отправки"))
     );
 
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn identical_text_is_evidence_not_authority_to_join() -> Result<()> {
+    for (letter, reply, expected_question) in [
+        // Same request and scope. The script explicitly identifies the observed authority.
+        (SAME_BODY, Reply::JoinObserved, None),
+        // Same delivery evidence, but the script proposes a different action instead.
+        // This reproduces a split even with a successful lookup, not why a model split.
+        (
+            SAME_BODY,
+            Reply::Decision("Approve paying the $120 deposit now?"),
+            Some("Approve paying the $120 deposit now?"),
+        ),
+        // Same words, independent requester and budget. Not evidence of the same obligation.
+        (
+            OTHER_REQUESTER,
+            Reply::Decision("Approve $120 against Events' budget?"),
+            Some("Approve $120 against Events' budget?"),
+        ),
+    ] {
+        let (_dir, storage) = storage()?;
+        let model = Script::new([
+            (ORIGINAL, Reply::Decision(ORIGINAL_QUESTION)),
+            (letter, reply),
+        ]);
+        let host = UserHost::open_ingestion(&storage, model.clone(), 2)?;
+        let original_run = deliver(&host, &storage, ORIGINAL).await?;
+        let original = host.list_mail_decisions(2).await?.pop().unwrap();
+        let original_page = host.chat.pending_pages()?.pop().unwrap();
+
+        assert_ne!(letter.source(), ORIGINAL.source());
+        let later_run = deliver(&host, &storage, letter).await?;
+        assert_ne!(later_run, original_run);
+        model.assert_researched(&[original_run, later_run.clone()]);
+        let decisions = host.list_mail_decisions(3).await?;
+        let pages = host.chat.pending_pages()?;
+        let retained = decisions
+            .iter()
+            .find(|d| d.exact_ref == original.exact_ref)
+            .unwrap();
+        assert_eq!(retained.request.inputs, original.request.inputs);
+        let retained_page = pages.iter().find(|p| p.id == original_page.id).unwrap();
+        assert_eq!(retained_page.card, original_page.card);
+        assert_eq!(retained_page.revision, original_page.revision);
+
+        if let Some(question) = expected_question {
+            assert_eq!(decisions.len(), 2);
+            assert_eq!(pages.len(), 2);
+            let separate = decisions
+                .iter()
+                .find(|d| d.exact_ref.invocation().run == later_run)
+                .unwrap();
+            assert_eq!(separate.original.letter_source, letter.source());
+            assert_eq!(separate.original.sender, letter.sender);
+            assert_eq!(separate.request.inputs["message"], text(question));
+            assert_eq!(separate.repeats, None);
+            assert_eq!(retained.repeats, None);
+            assert_eq!(retained_page.repeats, None);
+        } else {
+            assert_eq!(decisions.len(), 1);
+            assert_eq!(pages.len(), 1);
+            assert_eq!(
+                retained.repeats,
+                Some(DecisionRepeats {
+                    count: 1,
+                    latest_received_at: letter.received_ms(),
+                })
+            );
+            assert_eq!(retained_page.repeats, retained.repeats);
+            assert!(matches!(
+                host.status(&later_run).await?,
+                Status::Completed { .. }
+            ));
+        }
+    }
     Ok(())
 }
 
