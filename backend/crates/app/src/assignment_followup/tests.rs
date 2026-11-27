@@ -422,3 +422,222 @@ fn ambiguous_or_inexact_comment_cannot_request_a_change() {
         assert!(Change::from_comment(&decision, DUE).is_none(), "{comment}");
     }
 }
+
+const FIRST_COMMENT: &str = "Say it is due Tuesday without asking a question";
+const SECOND_COMMENT: &str = "Make the first sentence more formal";
+const FIRST_REVISION: &str = "Alice Example, Deliver artwork is due Tuesday.";
+const SECOND_REVISION: &str = "Dear Alice Example: Deliver artwork is due Tuesday.";
+
+struct ReminderModel;
+impl Think for ReminderModel {
+    fn think(&self, req: ThinkRequest) -> ContractFuture<'_, Value> {
+        Box::pin(async move {
+            if req.invocation.run.0.starts_with("chat-reply/") {
+                assert!(
+                    string(&req.inputs["target"])
+                        .unwrap()
+                        .contains("draft_review")
+                );
+                return Ok(fields(&[("kind", text("revise")), ("value", text(""))]));
+            }
+            assert_eq!(req.spec.response, web_ask::draft_type());
+            assert_eq!(req.inputs["recipient"], text("Alice Example"));
+            assert_eq!(req.inputs["title"], text("Deliver artwork"));
+            let (recipient, body) = match string(&req.inputs["comment"]).unwrap() {
+                FIRST_COMMENT => {
+                    assert!(string(&req.inputs["previous"]).unwrap().contains(DUE));
+                    ("Alice Example", FIRST_REVISION)
+                }
+                SECOND_COMMENT => {
+                    assert_eq!(req.inputs["previous"], text(FIRST_REVISION));
+                    ("Alice Example", SECOND_REVISION)
+                }
+                "Change the recipient" => ("Someone Else", FIRST_REVISION),
+                "Remove the task" => ("Alice Example", "Due Tuesday."),
+                "Return an empty draft" => ("Alice Example", "  "),
+                _ => panic!("unexpected model input"),
+            };
+            Ok(fields(&[
+                ("recipient", text(recipient)),
+                ("text", text(body)),
+            ]))
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chat_revises_in_place_and_only_the_latest_ask_can_record_the_reminder() {
+    use cynosure_contract::chat::{ChatLink, ChatSend, DecisionState};
+
+    let f = Fixture::new();
+    let open_host = || {
+        open(
+            UserStorage::new(f._dir.path().join("test.sqlite"), f.clock.clone()).unwrap(),
+            "Europe/Moscow",
+            Scope::default(),
+            Arc::new(ReminderModel),
+        )
+        .unwrap()
+    };
+    let drive = |host: Arc<UserHost>| tokio::spawn(async move { host.drive().await });
+    let host = open_host();
+    let driver = drive(host.clone());
+    let schedule = create_schedule(&host, "0 10 3 6 *".into()).await.unwrap();
+    wait(&host, &schedule).await;
+    f.clock.set("2031-06-03T10:00:01+03:00");
+    let mut pending = ask(&host).await;
+    crate::chat::sync(&host).await.unwrap();
+    let card = host.chat.history(None, 1).unwrap().messages.remove(0);
+    let first = card.body.pages()[0].clone();
+    let link = ChatLink {
+        message: card.id,
+        page: Some(first.id),
+    };
+    let send = |host: &UserHost, body: &str| {
+        host.chat
+            .send(
+                f.clock.now_ms(),
+                ChatSend {
+                    text: body.into(),
+                    reply_to: Some(link),
+                },
+            )
+            .unwrap()
+            .unwrap();
+    };
+    let mut expected = first.clone();
+    for (comment, revised) in [
+        (FIRST_COMMENT, FIRST_REVISION),
+        (SECOND_COMMENT, SECOND_REVISION),
+    ] {
+        send(&host, comment);
+        // Two replies aimed at the same frozen page: only the first can feed the ask.
+        send(&host, "Stale second answer");
+        assert!(
+            crate::chat::step_replies(&host, &ReminderModel)
+                .await
+                .unwrap()
+        );
+        let old = pending.token.parse().unwrap();
+        pending = ask(&host).await;
+        crate::chat::sync(&host).await.unwrap();
+        assert!(
+            crate::chat::step_replies(&host, &ReminderModel)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !crate::chat::step_replies(&host, &ReminderModel)
+                .await
+                .unwrap()
+        );
+        let cards: Vec<_> = host
+            .chat
+            .history(None, 16)
+            .unwrap()
+            .messages
+            .into_iter()
+            .filter(|m| !m.body.pages().is_empty())
+            .collect();
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].id, link.message);
+        let page = &cards[0].body.pages()[0];
+        assert_eq!(page.id, first.id);
+        assert!(page.revision > expected.revision);
+        assert_eq!(page.state, DecisionState::Pending);
+        expected
+            .previous_drafts
+            .push(expected.card.draft.clone().unwrap());
+        assert_eq!(page.previous_drafts, expected.previous_drafts);
+        assert_eq!(page.card.draft.as_ref().unwrap().text, revised);
+        assert_eq!(pending.draft.text, revised);
+        assert_eq!(pending.draft.recipient, "Alice Example");
+        assert_ne!(pending.token.parse::<u64>().unwrap(), old);
+        assert!(
+            !web_ask::decide(host.clone(), old, AskDecision::Approve)
+                .await
+                .unwrap()
+        );
+        assert!(f.effects().is_empty());
+        assert_eq!(f.due(), assignment(&f.owner, DUE));
+        expected = page.clone();
+    }
+    driver.abort();
+    let _ = driver.await;
+    drop(host);
+    let host = open_host();
+    crate::chat::sync(&host).await.unwrap();
+    assert_eq!(
+        host.chat.get(link).unwrap().unwrap().body.pages()[0],
+        expected
+    );
+    assert_eq!(ask(&host).await.token, pending.token);
+    let driver = drive(host.clone());
+    let token = pending.token.parse().unwrap();
+    decide(&host, pending, AskDecision::Approve).await;
+    assert!(
+        !web_ask::decide(host.clone(), token, AskDecision::Approve)
+            .await
+            .unwrap()
+    );
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while f.effects().is_empty() {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(f.effects().len(), 1);
+    assert_eq!(f.effects()[0].changes[0].name.as_str(), REMINDER);
+    let current = f.memory.reader().slot_entity(&f.task).unwrap().unwrap();
+    assert_eq!(current.slots[REMINDER].slot.value, text(SECOND_REVISION));
+    assert_eq!(f.due(), assignment(&f.owner, DUE));
+    assert!(
+        host.journal
+            .read_after(
+                StreamKey {
+                    plugin: "mail".into(),
+                    direction: Direction::Outbound
+                },
+                0,
+                128
+            )
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    driver.abort();
+}
+
+#[tokio::test]
+async fn invalid_model_drafts_are_not_replacement_asks() {
+    let f = Fixture::new();
+    let candidate = snapshot::scan(
+        &f.memory.reader(),
+        &Scope::default(),
+        "2031-06-03T10:00:00+03:00",
+    )
+    .unwrap()
+    .pop()
+    .unwrap();
+    let inv = InvocationRef {
+        run: cynosure_contract::channel::RunId("test".into()),
+        invocation: cynosure_contract::channel::InvocationId("test".into()),
+    };
+    let previous = fields(&[
+        ("recipient", text("Alice Example")),
+        ("text", text("Deliver artwork.")),
+    ]);
+    for comment in [
+        "Change the recipient",
+        "Remove the task",
+        "Return an empty draft",
+    ] {
+        assert!(
+            revision::revise(&ReminderModel, inv.clone(), &candidate, &previous, comment)
+                .await
+                .is_err()
+        );
+    }
+    assert!(f.effects().is_empty());
+}

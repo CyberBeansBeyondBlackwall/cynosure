@@ -74,12 +74,37 @@ pub(super) fn followup() -> Flow {
         ),
         ("review_branch", Node::Branch),
         ("draft", think("draft", &[("review", review())], draft())),
+        (
+            "current_draft",
+            think("current_draft", &[("draft", draft())], draft()),
+        ),
         ("ask", ask()),
+        (
+            "is_revision",
+            think("is_revision", &[("decision", decision())], Type::Bool),
+        ),
+        ("revision_branch", Node::Branch),
+        (
+            "revise",
+            think(
+                "revise",
+                &[
+                    ("review", review()),
+                    ("decision", decision()),
+                    ("draft", draft()),
+                ],
+                draft(),
+            ),
+        ),
         (
             "first_decision",
             think(
                 "first_decision",
-                &[("review", review()), ("decision", decision())],
+                &[
+                    ("review", review()),
+                    ("decision", decision()),
+                    ("draft", draft()),
+                ],
                 optional(draft()),
             ),
         ),
@@ -128,8 +153,13 @@ pub(super) fn followup() -> Flow {
         ("has_review", "review_branch", Next),
         ("review_branch", "draft", True),
         ("review_branch", "done", False),
-        ("draft", "ask", Next),
-        ("ask", "first_decision", Next),
+        ("draft", "current_draft", Next),
+        ("current_draft", "ask", Next),
+        ("ask", "is_revision", Next),
+        ("is_revision", "revision_branch", Next),
+        ("revision_branch", "revise", True),
+        ("revise", "current_draft", Next),
+        ("revision_branch", "first_decision", False),
         ("first_decision", "has_confirmation", Next),
         ("has_confirmation", "confirmation_branch", Next),
         ("confirmation_branch", "confirmation", True),
@@ -163,7 +193,33 @@ pub(super) fn followup() -> Flow {
         ("review", "result", "has_review", "review", None),
         ("has_review", "result", "review_branch", "condition", None),
         ("review", "result", "draft", "review", None),
-        ("draft", "result", "ask", "draft", None),
+        (
+            "draft",
+            "result",
+            "current_draft",
+            "draft",
+            Some("draft:current_draft"),
+        ),
+        (
+            "revise",
+            "result",
+            "current_draft",
+            "draft",
+            Some("revise:current_draft"),
+        ),
+        ("current_draft", "result", "ask", "draft", None),
+        ("ask", "decision", "is_revision", "decision", None),
+        (
+            "is_revision",
+            "result",
+            "revision_branch",
+            "condition",
+            None,
+        ),
+        ("review", "result", "revise", "review", None),
+        ("ask", "decision", "revise", "decision", None),
+        ("current_draft", "result", "revise", "draft", None),
+        ("current_draft", "result", "first_decision", "draft", None),
         ("review", "result", "first_decision", "review", None),
         ("ask", "decision", "first_decision", "decision", None),
         (
@@ -276,11 +332,30 @@ pub(super) async fn evaluate(host: &Followup, request: ThinkRequest) -> Result<V
         }
         "has_review" => Ok(Value::Bool(present(&review()?["draft"]).is_ok())),
         "draft" => Ok(present(&review()?["draft"])?.clone()),
+        "current_draft" => Ok(input["draft"].clone()),
+        "is_revision" => {
+            let decision = &input["decision"];
+            Ok(Value::Bool(
+                super::comment(decision).is_some() && Change::parse_comment(decision).is_none(),
+            ))
+        }
+        "revise" => {
+            let c = candidate()?;
+            let comment = super::comment(&input["decision"]).ok_or("missing reminder comment")?;
+            super::revision::revise(
+                host.judgment.as_ref(),
+                request.invocation,
+                &c,
+                &input["draft"],
+                comment,
+            )
+            .await
+        }
         "first_decision" => {
             let c = candidate()?;
             let decision = &input["decision"];
             if approved(decision) {
-                let draft = record(present(&review()?["draft"])?)?;
+                let draft = record(&input["draft"])?;
                 host.commit(
                     request.invocation,
                     &c,

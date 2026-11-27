@@ -21,7 +21,7 @@ use cynosure_contract::{
     types::Value,
 };
 use cynosure_flow_executor::Status;
-use cynosure_llm_client::ChatGptThink;
+use cynosure_llm_client::{ChatGptThink, MemoryThink};
 
 struct TestClock(AtomicI64);
 impl Clock for TestClock {
@@ -30,14 +30,22 @@ impl Clock for TestClock {
     }
 }
 
-struct Timed(ChatGptThink);
+struct Timed {
+    draft: Arc<ChatGptThink>,
+    chat: MemoryThink,
+}
 impl Think for Timed {
     fn think(&self, req: ThinkRequest) -> ContractFuture<'_, Value> {
         Box::pin(async move {
             let start = Instant::now();
-            let result = self.0.think(req).await;
+            let is_chat = req.invocation.run.0.starts_with("chat-reply/");
+            let result = if is_chat {
+                self.chat.think(req).await
+            } else {
+                self.draft.think(req).await
+            };
             println!(
-                "judgment provider=chatgpt model=gpt-6.2-sol effort=medium elapsed_ms={} provider_outcome={}",
+                "provider=chatgpt model=gpt-6.2-sol effort=medium chat={is_chat} elapsed_ms={} provider_outcome={}",
                 start.elapsed().as_millis(),
                 if result.is_ok() { "ok" } else { "error" }
             );
@@ -52,6 +60,14 @@ async fn main() -> Result<()> {
     let [mode, db, scope, zone, port, cron, initial, moved] = args.as_slice() else {
         return Err("usage: assignment_followup --offline|--live-chatgpt DB SCOPE_JSON ZONE PORT CRON INITIAL_TIME MOVED_TIME".into());
     };
+    let scope: Scope = serde_json::from_slice(&std::fs::read(scope)?)?;
+    let initial = DemoClock::fixed_rfc3339(initial)?.now_ms();
+    let moved = DemoClock::fixed_rfc3339(moved)?.now_ms();
+    if moved <= initial {
+        return Err("clock must move forward".into());
+    }
+    let clock = Arc::new(TestClock(AtomicI64::new(initial)));
+    let storage = UserStorage::new(db, clock.clone())?;
     let judge: Arc<dyn Think> = match mode.as_str() {
         "--offline" => Arc::new(NoModel),
         "--live-chatgpt" => {
@@ -63,18 +79,12 @@ async fn main() -> Result<()> {
                     return Err(format!("live mode requires {key}={value}").into());
                 }
             }
-            Arc::new(Timed(ChatGptThink::from_env()?))
+            let draft = Arc::new(ChatGptThink::from_env()?);
+            let chat = MemoryThink::open(draft.clone(), storage.open_memory()?.reader(), 4)?;
+            Arc::new(Timed { draft, chat })
         }
         _ => return Err("expected explicit --offline or --live-chatgpt".into()),
     };
-    let scope: Scope = serde_json::from_slice(&std::fs::read(scope)?)?;
-    let initial = DemoClock::fixed_rfc3339(initial)?.now_ms();
-    let moved = DemoClock::fixed_rfc3339(moved)?.now_ms();
-    if moved <= initial {
-        return Err("clock must move forward".into());
-    }
-    let clock = Arc::new(TestClock(AtomicI64::new(initial)));
-    let storage = UserStorage::new(db, clock.clone())?;
     let host = assignment_followup::open(storage, zone, scope, judge)?;
     let listener =
         tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port.parse::<u16>()?)).await?;
@@ -87,6 +97,10 @@ async fn main() -> Result<()> {
         let host = host.clone();
         async move { host.drive().await }
     });
+    if mode == "--live-chatgpt" {
+        let host = host.clone();
+        tokio::spawn(async move { host.drive_chat_replies().await });
+    }
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             match host.status(&schedule).await? {

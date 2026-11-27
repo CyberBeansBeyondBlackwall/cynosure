@@ -1,6 +1,7 @@
 //! Opt-in, local assignment review. Only a browser decision can authorize a write.
 mod flow;
 mod judgment;
+mod revision;
 mod snapshot;
 
 use std::{collections::BTreeMap, sync::Arc};
@@ -118,26 +119,36 @@ enum Change {
 }
 
 impl Change {
-    fn from_comment(decision: &Value, old: &str) -> Option<Self> {
-        let Value::Sum {
-            variant,
-            payload: Some(body),
-        } = decision
-        else {
-            return None;
-        };
-        if variant != "comment" {
-            return None;
-        }
-        let Value::Text(body) = body.as_ref() else {
-            return None;
-        };
+    fn parse_comment(decision: &Value) -> Option<Self> {
+        let body = comment(decision)?;
         if body == "close" {
             return Some(Self::Close);
         }
         let due = body.strip_prefix("due ")?;
         let new = DateTime::parse_from_rfc3339(due).ok()?;
-        (new != DateTime::parse_from_rfc3339(old).ok()?).then(|| Self::Due(new.to_rfc3339()))
+        Some(Self::Due(new.to_rfc3339()))
+    }
+
+    fn from_comment(decision: &Value, old: &str) -> Option<Self> {
+        match Self::parse_comment(decision)? {
+            Self::Due(new)
+                if DateTime::parse_from_rfc3339(&new).ok()?
+                    == DateTime::parse_from_rfc3339(old).ok()? =>
+            {
+                None
+            }
+            change => Some(change),
+        }
+    }
+}
+
+fn comment(decision: &Value) -> Option<&str> {
+    match decision {
+        Value::Sum {
+            variant,
+            payload: Some(body),
+        } if variant == "comment" => string(body).ok(),
+        _ => None,
     }
 }
 
@@ -281,6 +292,11 @@ enum Action {
 
 impl Think for Followup {
     fn think(&self, request: ThinkRequest) -> ContractFuture<'_, Value> {
+        if request.invocation.run.0.starts_with("chat-reply/")
+            && request.invocation.invocation.0 == "answer"
+        {
+            return self.judgment.think(request);
+        }
         Box::pin(async move { flow::evaluate(self, request).await })
     }
 }

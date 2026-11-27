@@ -23,6 +23,11 @@ no assignment effect. No mail transport is installed. A comment of exactly
 confirmation card. No write occurs on comment alone. Each accepted write
 uses the existing invocation-scoped slot writer; the history entry's source
 links to the inputs and its run links to the browser decisions in the journal.
+Other comments revise the reminder text with the configured Think adapter. The
+recipient and task stay fixed. Chat keeps the same message and page, shows the
+old draft, and waits for a decision on a fresh `web.ask`. Approving that ask
+records only the revised reminder; a date mentioned in its text does not
+change the task deadline. Invalid revisions fail without a write or a new ask.
 If the assignment changed since it was reviewed, the old decision has no
 effect under the single-host demo setup.
 
@@ -41,5 +46,5 @@ cargo run --manifest-path backend/Cargo.toml --locked -p cynosure-app \
 For an authorized private live run, use `--live-chatgpt` with existing
 ChatGPT login, `CYNOSURE_LLM_MODEL=gpt-6.2-sol` and
 `CYNOSURE_LLM_REASONING_EFFORT=medium`. There is no fallback; the executable
-logs only aggregate-safe judgment timing and provider success/error. Store
+enables chat replies in live mode and logs only provider timings and success/error. Store
 the scope, database, and browser evidence under ignored private `tmp/`.
