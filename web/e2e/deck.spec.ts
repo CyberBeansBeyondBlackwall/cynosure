@@ -230,6 +230,9 @@ test("phone carousel retains its maximum height and selected page; older unread 
   await expect(dialog).toBeHidden();
   await visible().getByRole("button", { name: "Да", exact: true }).click();
   await expect(visible()).toHaveAttribute("data-state", "approved");
+  const marker = deck.locator('.chat-dots [aria-current="true"]');
+  await expect(marker).toHaveCSS("background-color", "rgb(133, 209, 159)");
+  await expect(marker).not.toHaveAttribute("data-held");
   await expect(visible()).toHaveAttribute("data-page", "p1");
   expect(await height()).toBe(max);
   await viewport.scrollIntoViewIfNeeded();
@@ -367,7 +370,7 @@ test("dark morning digest is one surface and the day grid places typed calendar 
   await expect(page.locator("html")).toHaveCSS("color-scheme", "dark");
   await expect(widget).toHaveCSS("background-color", "rgb(23, 23, 23)");
   const form = page.locator(".chat-compose");
-  await form.getByRole("button", { name: "2 решения ↑" }).click();
+  await form.getByRole("button", { name: "2 решения" }).click();
   await expect(
     widget.getByRole("heading", { name: "Решения" }),
   ).toBeInViewport();
@@ -404,11 +407,11 @@ test("dark morning digest is one surface and the day grid places typed calendar 
   if (screenshot) await page.screenshot({ path: screenshot });
   const lightScreenshot = process.env.CYNOSURE_MORNING_LIGHT_SCREENSHOT;
   const decision = widget.getByRole("heading", { name: "Решения" });
-  const chip = form.getByRole("button", { name: "2 решения ↑" });
+  const chip = form.getByRole("button", { name: "2 решения" });
   await expect(decision).toHaveAttribute("data-section", "decision");
   await expect(decision).toHaveAttribute("data-attention", "");
-  await expect(decision).toHaveCSS("color", "rgb(240, 160, 112)");
-  await expect(chip).toHaveCSS("background-color", "rgb(240, 160, 112)");
+  await expect(decision).toHaveCSS("color", "rgb(246, 173, 130)");
+  await expect(chip).toHaveCSS("background-color", "rgb(246, 173, 130)");
   await expect(widget.getByRole("button", { name: "Ольге" })).toHaveCSS(
     "text-decoration-style",
     "dotted",
@@ -419,8 +422,8 @@ test("dark morning digest is one surface and the day grid places typed calendar 
   );
   await page.getByRole("button", { name: "Светлая тема" }).click();
   await expect(widget).toHaveCSS("background-color", "rgb(255, 255, 255)");
-  await expect(decision).toHaveCSS("color", "rgb(184, 84, 28)");
-  await expect(chip).toHaveCSS("background-color", "rgb(184, 84, 28)");
+  await expect(decision).toHaveCSS("color", "rgb(167, 68, 18)");
+  await expect(chip).toHaveCSS("background-color", "rgb(167, 68, 18)");
   if (lightScreenshot) await page.screenshot({ path: lightScreenshot });
   await page.setViewportSize({ width: 320, height: 700 });
   expect(

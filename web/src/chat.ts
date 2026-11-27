@@ -57,6 +57,7 @@ import {
   dayView,
   meetingFallback,
 } from "./chat-day";
+import { chatIcon } from "./chat-icon";
 import {
   accountHeaders,
   chatOutbox,
@@ -1126,36 +1127,29 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
             else requestDismiss();
           },
           click: (event: MouseEvent) => {
-            if (event.target === event.currentTarget) requestDismiss();
+            if (event.target !== event.currentTarget) return;
+            const rect = (
+              event.currentTarget as HTMLElement
+            ).getBoundingClientRect();
+            if (
+              event.clientY < rect.top ||
+              event.clientY >= rect.bottom ||
+              event.clientX < rect.left ||
+              event.clientX >= rect.right
+            )
+              requestDismiss();
           },
         },
       },
       [
-        h(
-          "div.chat-sheet-content",
-          fixed
-            ? [
-                sheetHandle(requestDismiss),
-                h(
-                  "div.chat-sheet-nav.chat-sheet-head",
-                  previous ? [previous] : [],
-                ),
-                h("div.chat-sheet-scroll", { key: pageKeys.get(open) }, [
-                  h("h2#chat-sheet-title", { attrs: { tabindex: -1 } }, title),
-                  ...content,
-                ]),
-              ]
-            : [
-                h("div.chat-sheet-handle", {
-                  attrs: { "aria-hidden": "true" },
-                }),
-                h("div.chat-sheet-head", [
-                  h("h2#chat-sheet-title", title),
-                  ...(previous ? [previous] : []),
-                ]),
-                ...content,
-              ],
-        ),
+        h("div.chat-sheet-content", [
+          sheetHandle(requestDismiss),
+          h("div.chat-sheet-nav", previous ? [previous] : []),
+          h("div.chat-sheet-scroll", { key: pageKeys.get(open) }, [
+            h("h2#chat-sheet-title", { attrs: { tabindex: -1 } }, title),
+            ...content,
+          ]),
+        ]),
       ],
     );
   }
@@ -1557,7 +1551,13 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
                   h(
                     "div.chat-pending",
                     { attrs: { "data-section": "decision" } },
-                    [button(pendingLabel(count), jumpPending, !firstPending())],
+                    [
+                      button(
+                        [h("span", pendingLabel(count)), chatIcon("up")],
+                        jumpPending,
+                        !firstPending(),
+                      ),
+                    ],
                   ),
                 ]
               : []),
@@ -1567,7 +1567,12 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
                   h(
                     "div.chat-pending.chat-todo-chip",
                     { attrs: { "data-section": "task" } },
-                    [button(activeLabel(todos.active), jumpTodo)],
+                    [
+                      button(
+                        [h("span", activeLabel(todos.active)), chatIcon("up")],
+                        jumpTodo,
+                      ),
+                    ],
                   ),
                 ]
               : []),
@@ -1609,7 +1614,7 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
                       disabled: sending || !outbox || !input.trim(),
                     },
                   },
-                  "↑",
+                  [chatIcon("up")],
                 ),
               ]),
             ),

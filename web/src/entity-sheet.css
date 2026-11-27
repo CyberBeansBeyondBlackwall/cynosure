@@ -26,10 +26,6 @@
 .chat-sheet-grip {
   cursor: grab;
   touch-action: none;
-  padding: 8px 0 5px;
-}
-.chat-sheet-grip .chat-sheet-handle {
-  margin: 2px auto 6px;
 }
 .chat-sheet-nav {
   padding: 0 16px 4px;

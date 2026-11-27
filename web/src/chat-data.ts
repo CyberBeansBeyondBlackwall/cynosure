@@ -122,4 +122,4 @@ export function chatLog() {
 
 const plural = new Intl.PluralRules("ru");
 export const pendingLabel = (n: number) =>
-  `${n} ${plural.select(n) === "one" ? "решение" : plural.select(n) === "few" ? "решения" : "решений"} ↑`;
+  `${n} ${plural.select(n) === "one" ? "решение" : plural.select(n) === "few" ? "решения" : "решений"}`;

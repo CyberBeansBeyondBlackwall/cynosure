@@ -7,6 +7,7 @@ import type {
   DecisionPage,
   TextPart,
 } from "../generated/api";
+import { chatIcon } from "./chat-icon";
 import { button } from "./ui";
 
 export type OpenProfile = (id: ChatEntityId, label: string) => void;
@@ -27,8 +28,8 @@ export const rich = (parts: TextPart[], open: OpenProfile) =>
   );
 
 const outcomes = {
-  approved: "✓ Одобрено",
-  rejected: "✕ Отклонено",
+  approved: "Одобрено",
+  rejected: "Отклонено",
   revising: "На доработке",
   closed: "Закрыто",
 };
@@ -168,7 +169,14 @@ function decision(page: DecisionPage, active: boolean, a: CardActions) {
               ),
             ]
           : [
-              h("span", decisionOutcome(page, a.when)),
+              h("span", [
+                ...(state === "approved" && page.receipt?.kind !== "failed"
+                  ? [chatIcon("check")]
+                  : state === "rejected" || page.receipt?.kind === "failed"
+                    ? [chatIcon("cross")]
+                    : []),
+                decisionOutcome(page, a.when),
+              ]),
               ...(due !== undefined
                 ? [
                     button(
@@ -206,20 +214,20 @@ export function decisionDeck(
     const page = pages[i];
     if (page) a.select(page.id);
   };
-  const arrow = (label: string, glyph: string, i: number) =>
+  const arrow = (label: string, icon: "left" | "right", i: number) =>
     h(
       "button",
       {
         attrs: { type: "button", "aria-label": label, disabled: !pages[i] },
         on: { click: () => go(i) },
       },
-      glyph,
+      [chatIcon(icon)],
     );
   return h("div.chat-deck", [
     ...(pages.length > 1
       ? [
           h("nav.chat-pager", { attrs: { "aria-label": "Страницы решений" } }, [
-            arrow("Предыдущее", "‹", index - 1),
+            arrow("Предыдущее", "left", index - 1),
             h(
               "span.chat-dots",
               pages.map((p, i) =>
@@ -227,17 +235,15 @@ export function decisionDeck(
                   key: p.id,
                   attrs: {
                     "data-state": p.state,
-                    "data-receipt": p.receipt?.kind ?? "none",
-                    "data-held": p.change_until !== undefined,
                     "aria-current": i === index ? "true" : false,
                     role: "img",
-                    "aria-label": `${plain(p.card.question)} · ${p.state === "pending" ? "Ждёт ответа" : decisionOutcome(p, a.when)}`,
+                    "aria-label": `${plain(p.card.question)} · ${p.state === "pending" ? "Ждёт ответа" : outcomes[p.state]}`,
                     title: plain(p.card.question),
                   },
                 }),
               ),
             ),
-            arrow("Следующее", "›", index + 1),
+            arrow("Следующее", "right", index + 1),
           ]),
         ]
       : []),

@@ -7,6 +7,7 @@ import type {
 } from "../generated/api";
 import { get, type Result, request } from "./api";
 import { sectionTitle } from "./chat-cards";
+import { chatIcon } from "./chat-icon";
 import { entityLink } from "./entity-sheet";
 import "./chat-todo.css";
 
@@ -43,7 +44,7 @@ export function activeLabel(count: number) {
         : n % 10 >= 2 && n % 10 <= 4
           ? "дела"
           : "дел";
-  return `${count} ${ending} ↑`;
+  return `${count} ${ending}`;
 }
 
 export const todoLink = (text: string, click: () => void, person = false) =>
@@ -92,7 +93,9 @@ function rowView(row: TodoRow, a: Actions, mutable: boolean) {
                 click: () => a.update(row, status === "open" ? "done" : "open"),
               },
             },
-            status === "done" ? "✓" : status === "dropped" ? "×" : "",
+            status === "open"
+              ? []
+              : [chatIcon(status === "done" ? "check" : "cross")],
           ),
         ]
       : []),
@@ -112,7 +115,7 @@ function rowView(row: TodoRow, a: Actions, mutable: boolean) {
               },
               on: { click: () => a.update(row, "dropped") },
             },
-            "×",
+            [chatIcon("cross")],
           ),
         ]
       : []),
