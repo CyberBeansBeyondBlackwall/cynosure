@@ -16,6 +16,8 @@ pub mod telegram;
 pub mod triage;
 mod web;
 pub mod web_ask;
+#[cfg(unix)]
+pub mod workflow_repo;
 
 pub use host::{DemoClock, NoModel, UserHost, UserStorage};
 pub use web::{MockUser, router};

@@ -1,0 +1,475 @@
+//! Private workflow authoring history, with no execution or activation authority.
+mod git;
+mod layout;
+#[cfg(test)]
+mod tests;
+
+use cynosure_contract::flow::Flow;
+use cynosure_flow_executor::checker::{CheckedFlow, Diagnostic, Registry, check_json};
+use serde::{Deserialize, Serialize};
+use std::{
+    fmt, fs, io,
+    path::{Path, PathBuf},
+    str::FromStr,
+};
+
+const MAX_DOCUMENT: usize = 256 * 1024;
+const MAX_OUTPUT: usize = 32 * 1024;
+const ZERO: &str = "0000000000000000000000000000000000000000";
+
+macro_rules! checked_string {
+    ($type:ident, $error:ident, $valid:expr) => {
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+        #[serde(try_from = "String", into = "String")]
+        pub struct $type(String);
+        impl $type {
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+        impl FromStr for $type {
+            type Err = Error;
+            fn from_str(s: &str) -> Result<Self> {
+                if ($valid)(s) {
+                    Ok(Self(s.into()))
+                } else {
+                    Err(Error::$error)
+                }
+            }
+        }
+        impl TryFrom<String> for $type {
+            type Error = Error;
+            fn try_from(s: String) -> Result<Self> {
+                s.parse()
+            }
+        }
+        impl From<$type> for String {
+            fn from(value: $type) -> Self {
+                value.0
+            }
+        }
+        impl fmt::Display for $type {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+    };
+}
+
+fn hex(s: &str, width: usize) -> bool {
+    s.len() == width
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+checked_string!(WorkflowName, Name, |s: &str| {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.as_bytes()[0].is_ascii_lowercase()
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+});
+checked_string!(CommitId, Revision, |s: &str| hex(s, 40) && s != ZERO);
+
+impl WorkflowName {
+    fn file(&self) -> String {
+        format!("{}.json", self.0)
+    }
+    fn from_file(file: &str) -> Result<Self> {
+        file.strip_suffix(".json").ok_or(Error::Layout)?.parse()
+    }
+}
+
+#[derive(Debug)]
+pub enum Error {
+    Name,
+    Revision,
+    Layout,
+    Provenance,
+    MissingWorkflow,
+    FragmentExpectedOnce,
+    DocumentTooLarge,
+    RevertConflict,
+    InvalidVersion(Box<Diagnostic>),
+    Git(&'static str),
+    Io(io::Error),
+}
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Name => f.write_str("invalid workflow name"),
+            Self::Revision => f.write_str("expected a full canonical commit ID in this store's history"),
+            Self::Layout => f.write_str("unexpected or insecure workflow store layout"),
+            Self::Provenance => f.write_str("invalid or missing chat message ID or change intent"),
+            Self::MissingWorkflow => f.write_str("workflow not found at the selected version"),
+            Self::FragmentExpectedOnce => f.write_str("expected one nonempty literal fragment occurrence"),
+            Self::DocumentTooLarge => f.write_str("workflow document exceeds 256 KiB"),
+            Self::RevertConflict => f.write_str("the commit did not change this workflow, its change is no longer current, or its draft is dirty"),
+            Self::InvalidVersion(d) => write!(f, "{}: {}", d.pointer, d.message),
+            Self::Git(op) => write!(f, "workflow history operation failed: {op}"),
+            Self::Io(e) => e.fmt(f),
+        }
+    }
+}
+impl std::error::Error for Error {}
+impl From<io::Error> for Error {
+    fn from(e: io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// Construct in the host from the authenticated chat message ID, not tool input.
+#[derive(Clone, Debug)]
+pub struct ChatChange {
+    message_id: String,
+    intent: String,
+}
+impl ChatChange {
+    pub fn from_trusted_chat(message_id: &str, intent: &str) -> Result<Self> {
+        if message_id.is_empty()
+            || message_id.len() > 256
+            || !message_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'/'))
+            || intent.trim().is_empty()
+            || intent.len() > 1024
+            || intent.chars().any(char::is_control)
+        {
+            return Err(Error::Provenance);
+        }
+        Ok(Self {
+            message_id: message_id.into(),
+            intent: intent.trim().into(),
+        })
+    }
+    fn message(&self) -> String {
+        format!("{}\n\nChat-Message: {}\n", self.intent, self.message_id)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WriteRequest {
+    pub name: WorkflowName,
+    pub new_string: String,
+    #[serde(default)]
+    pub old_string: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GitCommand {
+    Log {
+        name: WorkflowName,
+    },
+    Show {
+        name: WorkflowName,
+        commit: CommitId,
+    },
+    Diff {
+        name: WorkflowName,
+        from: CommitId,
+        to: CommitId,
+    },
+    Revert {
+        name: WorkflowName,
+        commit: CommitId,
+    },
+    /// Equivalent to `checkout -- <name>.json`: resets just the draft from HEAD.
+    RestoreFile {
+        name: WorkflowName,
+    },
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct CappedOutput {
+    pub text: String,
+    pub truncated: bool,
+}
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum WriteOutcome {
+    Invalid {
+        diagnostic: Box<Diagnostic>,
+    },
+    Checked {
+        commit: CommitId,
+        created: bool,
+        checked: Box<CheckedFlow>,
+        diff: CappedOutput,
+    },
+}
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum GitOutcome {
+    Output {
+        output: CappedOutput,
+    },
+    Reverted {
+        commit: CommitId,
+        exists: bool,
+        diff: CappedOutput,
+    },
+    Restored {
+        commit: CommitId,
+    },
+}
+
+/// The exact stored bytes and their independently rechecked graph.
+#[derive(Debug)]
+pub struct WorkflowVersion {
+    name: WorkflowName,
+    commit: CommitId,
+    document: String,
+    checked: CheckedFlow,
+}
+impl WorkflowVersion {
+    pub fn name(&self) -> &WorkflowName {
+        &self.name
+    }
+    pub fn commit(&self) -> &CommitId {
+        &self.commit
+    }
+    pub fn document(&self) -> &[u8] {
+        self.document.as_bytes()
+    }
+    pub fn checked(&self) -> &CheckedFlow {
+        &self.checked
+    }
+    pub fn into_flow(self) -> Flow {
+        self.checked.flow
+    }
+}
+
+#[derive(Debug)]
+pub struct WorkflowRepo {
+    root: PathBuf,
+    executable: PathBuf,
+}
+impl crate::UserStorage {
+    /// Use the already-resolved user's database path, never an agent-supplied path.
+    pub fn open_workflow_repo(&self, trusted_git: &Path) -> Result<WorkflowRepo> {
+        let file = self.path.file_name().ok_or(Error::Layout)?;
+        let mut directory = file.to_os_string();
+        directory.push(".workflows");
+        WorkflowRepo::open(&self.path.with_file_name(directory), trusted_git)
+    }
+}
+
+impl WorkflowRepo {
+    /// Both paths are host-controlled. Provision a separate root beside each user's database.
+    pub fn open(root: &Path, trusted_git: &Path) -> Result<Self> {
+        if !trusted_git.is_absolute() {
+            return Err(Error::Layout);
+        }
+        let executable = trusted_git.canonicalize()?;
+        if !executable.is_file() {
+            return Err(Error::Layout);
+        }
+        let root = layout::root(root)?;
+        let _lock = layout::lock(&root)?;
+        layout::initialize(&root)?;
+        layout::check(&root)?;
+        Ok(Self { root, executable })
+    }
+
+    pub fn write(
+        &self,
+        request: WriteRequest,
+        change: &ChatChange,
+        registry: &Registry,
+    ) -> Result<WriteOutcome> {
+        let _lock = layout::transaction(&self.root)?;
+        let file = request.name.file();
+        let path = self.draft(&request.name);
+        let candidate = match request.old_string {
+            None => request.new_string,
+            Some(old) => {
+                let draft =
+                    layout::read(&path, MAX_DOCUMENT)?.ok_or(Error::FragmentExpectedOnce)?;
+                replace_once(&git::utf8(draft)?, &old, &request.new_string)?
+            }
+        };
+        if candidate.len() > MAX_DOCUMENT {
+            return Err(Error::DocumentTooLarge);
+        }
+        layout::atomic_write(&path, candidate.as_bytes())?;
+        let checked = match check_json(&candidate, registry) {
+            Ok(checked) => Box::new(checked),
+            Err(diagnostic) => {
+                return Ok(WriteOutcome::Invalid {
+                    diagnostic: Box::new(diagnostic),
+                });
+            }
+        };
+        let history = self.history();
+        let head = history.head()?;
+        let mut tree = history.tree(head.as_ref())?;
+        let blob = history.write_blob(candidate.as_bytes())?;
+        if tree.get(&request.name) == Some(&blob) {
+            let commit = history.last_change(head.as_ref().ok_or(Error::Layout)?, &file)?;
+            return Ok(WriteOutcome::Checked {
+                commit,
+                created: false,
+                checked,
+                diff: CappedOutput::default(),
+            });
+        }
+        tree.insert(request.name, blob);
+        let commit = history.commit(head.as_ref(), &tree, &change.message())?;
+        let diff = history.diff_change(&commit, &file)?;
+        history.publish(head.as_ref(), &commit)?;
+        Ok(WriteOutcome::Checked {
+            commit,
+            created: true,
+            checked,
+            diff,
+        })
+    }
+
+    pub fn load_version(
+        &self,
+        name: &WorkflowName,
+        commit: &CommitId,
+        registry: &Registry,
+    ) -> Result<WorkflowVersion> {
+        let _lock = layout::transaction(&self.root)?;
+        let history = self.history();
+        history.resolve(commit, history.head()?.as_ref())?;
+        let tree = history.tree(Some(commit))?;
+        let document = git::utf8(history.blob(tree.get(name).ok_or(Error::MissingWorkflow)?)?)?;
+        let checked =
+            check_json(&document, registry).map_err(|d| Error::InvalidVersion(Box::new(d)))?;
+        Ok(WorkflowVersion {
+            name: name.clone(),
+            commit: commit.clone(),
+            document,
+            checked,
+        })
+    }
+
+    pub fn git(
+        &self,
+        command: GitCommand,
+        change: Option<&ChatChange>,
+        registry: &Registry,
+    ) -> Result<GitOutcome> {
+        let _lock = layout::transaction(&self.root)?;
+        let history = self.history();
+        let head = history.head()?;
+        match command {
+            GitCommand::Log { name } => {
+                let output = match &head {
+                    None => CappedOutput::default(),
+                    Some(head) => history.log(head, &name.file())?,
+                };
+                Ok(GitOutcome::Output { output })
+            }
+            GitCommand::Show { name, commit } => {
+                history.resolve(&commit, head.as_ref())?;
+                history.require_change(&commit, &name)?;
+                Ok(GitOutcome::Output {
+                    output: history.show(&commit, &name.file())?,
+                })
+            }
+            GitCommand::Diff { name, from, to } => {
+                history.resolve(&from, head.as_ref())?;
+                history.resolve(&to, head.as_ref())?;
+                if !history.tree(Some(&from))?.contains_key(&name)
+                    && !history.tree(Some(&to))?.contains_key(&name)
+                {
+                    return Err(Error::MissingWorkflow);
+                }
+                Ok(GitOutcome::Output {
+                    output: history.diff(&from, &to, &name.file())?,
+                })
+            }
+            GitCommand::RestoreFile { name } => {
+                let head = head.ok_or(Error::MissingWorkflow)?;
+                let tree = history.tree(Some(&head))?;
+                let blob = tree.get(&name).ok_or(Error::MissingWorkflow)?;
+                layout::atomic_write(&self.draft(&name), &history.blob(blob)?)?;
+                Ok(GitOutcome::Restored { commit: head })
+            }
+            GitCommand::Revert { name, commit } => {
+                let change = change.ok_or(Error::Provenance)?;
+                history.resolve(&commit, head.as_ref())?;
+                let (before, after) = history.require_change(&commit, &name)?;
+                let mut tree = history.tree(head.as_ref())?;
+                if tree.get(&name) != after.as_ref() {
+                    return Err(Error::RevertConflict);
+                }
+                let path = self.draft(&name);
+                let expected = after.as_ref().map(|oid| history.blob(oid)).transpose()?;
+                if layout::read(&path, MAX_DOCUMENT)? != expected {
+                    return Err(Error::RevertConflict);
+                }
+                let document = before.as_ref().map(|oid| history.blob(oid)).transpose()?;
+                if let Some(document) = &document {
+                    check_json(
+                        std::str::from_utf8(document).map_err(|_| Error::Layout)?,
+                        registry,
+                    )
+                    .map_err(|d| Error::InvalidVersion(Box::new(d)))?;
+                }
+                let file = name.file();
+                match before {
+                    Some(blob) => {
+                        tree.insert(name, blob);
+                    }
+                    None => {
+                        tree.remove(&name);
+                    }
+                }
+                let reverted = history.commit(
+                    head.as_ref(),
+                    &tree,
+                    &format!("{}\nReverts: {commit}\n", change.message()),
+                )?;
+                let diff = history.diff_change(&reverted, &file)?;
+                match &document {
+                    Some(bytes) => layout::atomic_write(&path, bytes)?,
+                    None => fs::remove_file(&path)?,
+                }
+                history.publish(head.as_ref(), &reverted)?;
+                Ok(GitOutcome::Reverted {
+                    commit: reverted,
+                    exists: document.is_some(),
+                    diff,
+                })
+            }
+        }
+    }
+
+    fn draft(&self, name: &WorkflowName) -> PathBuf {
+        self.root.join("drafts").join(name.file())
+    }
+    fn history(&self) -> git::History<'_> {
+        git::History {
+            root: &self.root,
+            executable: &self.executable,
+        }
+    }
+}
+
+fn replace_once(document: &str, old: &str, new: &str) -> Result<String> {
+    let Some(start) = document.find(old).filter(|_| !old.is_empty()) else {
+        return Err(Error::FragmentExpectedOnce);
+    };
+    let next = start
+        + document[start..]
+            .chars()
+            .next()
+            .expect("nonempty match")
+            .len_utf8();
+    if document[next..].contains(old) {
+        return Err(Error::FragmentExpectedOnce);
+    }
+    if document.len() - old.len() + new.len() > MAX_DOCUMENT {
+        return Err(Error::DocumentTooLarge);
+    }
+    let mut result = document.to_owned();
+    result.replace_range(start..start + old.len(), new);
+    Ok(result)
+}
