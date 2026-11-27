@@ -265,7 +265,7 @@ fn compact(m: &ChatMessage, only: Option<PageId>) -> Json {
             match &m.body {
                 ChatBody::Morning { date, day, .. } if only.is_none() => {
                     let day: Vec<_> = day.iter().take(4).map(|entry| match entry {
-                        DayEntry::Meeting {title, start, end} => json!({"title":short(title, 120),"start":short(start, 40),"end":short(end, 40)}),
+                        DayEntry::Meeting {title, start, end, ..} => json!({"title":short(title, 120),"start":short(start, 40),"end":short(end, 40)}),
                         DayEntry::Free {start, end} => json!({"free":true,"start":short(start, 40),"end":short(end, 40)}),
                     }).collect();
                     json!({"kind":"morning", "date":short(date, 40), "day":day, "pages":pages})

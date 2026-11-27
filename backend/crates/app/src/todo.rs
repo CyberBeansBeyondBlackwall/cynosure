@@ -106,6 +106,7 @@ pub(crate) fn command(text: &str) -> Option<&'static str> {
     match text.trim() {
         "/задачи" => Some("Задачи"),
         "/списки" => Some("Списки"),
+        "/день" => Some("День"),
         _ => None,
     }
 }

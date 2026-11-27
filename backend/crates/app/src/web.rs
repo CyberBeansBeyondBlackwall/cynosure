@@ -1,5 +1,6 @@
 mod assistant_work;
 mod chat;
+mod day;
 pub(crate) mod entity_profile;
 pub(crate) mod inbox;
 mod memory;
@@ -121,6 +122,7 @@ pub fn router(user: MockUser, assets: PathBuf) -> Router {
             get(workflows::rules).post(workflows::update),
         )
         .merge(entity_profile::routes())
+        .merge(day::routes())
         .route("/todo", get(todo::view).post(todo::update))
         .route("/todo/letter", get(todo::letter))
         .route("/inbox", get(inbox::get_inbox))

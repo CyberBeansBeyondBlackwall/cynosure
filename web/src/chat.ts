@@ -5,6 +5,7 @@ import type {
   AutomationRule,
   ChatAnswer,
   ChatChange,
+  ChatDay,
   ChatDecisionRevision,
   ChatLink,
   ChatMessage,
@@ -48,7 +49,13 @@ import {
   pendingLabel,
   unread,
 } from "./chat-data";
-import { type DayDetails, dayView } from "./chat-day";
+import {
+  type DayDetails,
+  dayApi,
+  dayCommandView,
+  dayView,
+  meetingFallback,
+} from "./chat-day";
 import {
   accountHeaders,
   chatOutbox,
@@ -115,6 +122,17 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
   const log = chatLog();
   const selected = new Map<string, string>();
   const workReports = new Map<string, Result<AssistantWork> | undefined>();
+  const days = new Map<string, Result<ChatDay> | undefined>();
+  async function loadDay(id: string) {
+    if (days.has(id)) return;
+    days.set(id, undefined);
+    const day = await dayApi.latest();
+    if (!active) return;
+    const follow = atEnd();
+    days.set(id, day);
+    render();
+    if (follow) end();
+  }
   async function loadWork(id: string, saved = false) {
     workReports.set(id, undefined);
     const report = await (saved ? workApi.savedReport(id) : workApi.report(id));
@@ -742,7 +760,10 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
       label: details.title,
       context: "calendar",
       focus: ["agenda"],
-      heading: { timeZone: details.zone },
+      heading: {
+        timeZone: details.zone,
+        ...(details.group ? { group: { label: details.group } } : {}),
+      },
     };
     const data = await entityApi.load(request);
     if (!active || sheet !== opening) return;
@@ -830,7 +851,7 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
               (request) => void openEntity(request),
             )
           : open.fallback && open.data?.status === 404
-            ? [h("p", open.fallback.interval), h("p.muted", open.fallback.zone)]
+            ? meetingFallback(open.fallback)
             : open.data
               ? [
                   alert(
@@ -844,8 +865,7 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
       case "calendar":
         title = open.details.title;
         content = [
-          h("p", open.details.interval),
-          h("p.muted", open.details.zone),
+          ...meetingFallback(open.details),
           ...(open.pending
             ? [h("p.muted", { attrs: { role: "status" } }, "Загрузка…")]
             : []),
@@ -1121,6 +1141,10 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
       command === "/работа" &&
       body.kind === "service" &&
       plain(body.text) === "Работа ассистента";
+    const dayCommand =
+      command === "/день" &&
+      body.kind === "service" &&
+      plain(body.text) === "День";
     const deck = () =>
       decisionDeck(pages(message.body), selected.get(id), {
         profile,
@@ -1241,6 +1265,11 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
         sectionTitle("Списки", "task"),
         ...todoLists(todos, todoActions(id)),
       ]);
+    if (dayCommand)
+      content = dayCommandView(
+        days.get(id),
+        (details) => void openMeeting(details),
+      );
     if (workCommand)
       content = workView(
         workReports.get(id),
@@ -1249,13 +1278,16 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
         () => void loadWork(id, true),
       );
     const linked =
-      todoCommand || listCommand || workCommand ? null : message.reply_to;
+      todoCommand || listCommand || workCommand || dayCommand
+        ? null
+        : message.reply_to;
     const widget =
       body.kind === "morning" ||
       body.kind === "decisions" ||
       todoCommand ||
       listCommand ||
-      workCommand;
+      workCommand ||
+      dayCommand;
     return h(
       "article.chat-message",
       {
@@ -1268,7 +1300,8 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
         class: { "chat-user": isUser, "chat-service": isService && !widget },
         hook: {
           insert: () => {
-            if (isService && !workCommand) {
+            if (dayCommand) void loadDay(id);
+            else if (isService && !workCommand) {
               void loadRuleLinks(id);
               if (!todoCommand && !listCommand) void loadPreferenceNotice(id);
             }

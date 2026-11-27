@@ -112,6 +112,8 @@ pub(super) fn day(reader: &MemoryReader, at: DateTime<Utc>, zone: Tz) -> Result<
                     title: text(&fields, "summary")?,
                     start: begins.to_rfc3339(),
                     end: finishes.to_rfc3339(),
+                    // The collector reads the calendar; grouping is the agent's choice.
+                    group: None,
                 },
             ));
         }
@@ -152,6 +154,7 @@ pub(super) fn day(reader: &MemoryReader, at: DateTime<Utc>, zone: Tz) -> Result<
         overdue: overdue.into_iter().map(|(_, t)| t).collect(),
         meetings_since_yesterday,
         mail_since_yesterday: 0,
+        groups: vec![],
     })
 }
 

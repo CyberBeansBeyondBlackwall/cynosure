@@ -385,19 +385,20 @@ test("dark morning digest is one surface and the day grid places typed calendar 
     Math.abs(discuss.x + discuss.width / 2 - shell.x - shell.width / 2),
   ).toBeLessThan(1);
   const grid = widget.getByRole("list", { name: /Asia\/Kolkata/ });
-  await expect(grid.getByRole("listitem")).toHaveCount(5);
-  const [first, second, gap, afterGap] = await Promise.all(
-    Array.from({ length: 4 }, (_, i) => box(grid.getByRole("listitem").nth(i))),
+  // Only meetings are drawn, 64px an hour; free time has no label.
+  await expect(grid.getByRole("listitem")).toHaveCount(4);
+  const [first, second, afterGap] = await Promise.all(
+    Array.from({ length: 3 }, (_, i) => box(grid.getByRole("listitem").nth(i))),
   );
-  if (!first || !second || !gap || !afterGap)
-    throw new Error("Missing calendar boxes");
+  if (!first || !second || !afterGap) throw new Error("Missing calendar boxes");
   await expect(grid.getByText("10:00", { exact: true })).toBeVisible();
   await expect(grid.getByText("10:30", { exact: true })).toBeVisible();
-  expect(second.y - first.y).toBeCloseTo(first.height / 2);
+  expect(first.height).toBeCloseTo(64);
+  expect(second.y - first.y).toBeCloseTo(32);
   expect(second.x).toBeGreaterThanOrEqual(first.x + first.width - 0.1);
-  expect(gap.y).toBeCloseTo(second.y + second.height);
-  expect(afterGap.y).toBeCloseTo(gap.y + gap.height);
-  expect(gap.width).toBeGreaterThan(first.width);
+  expect(afterGap.y - first.y).toBeCloseTo(160);
+  expect(afterGap.width).toBeGreaterThan(first.width);
+  await expect(grid.getByText("Свободно")).toHaveCount(0);
   const entry = grid.getByRole("button", { name: new RegExp(longTitle) });
   const screenshot = process.env.CYNOSURE_MORNING_SCREENSHOT;
   if (screenshot) await page.screenshot({ path: screenshot });
@@ -436,6 +437,15 @@ test("dark morning digest is one surface and the day grid places typed calendar 
   const sheet = page.getByRole("dialog");
   await expect(sheet.getByRole("heading", { name: longTitle })).toBeVisible();
   await expect(sheet.getByText(/10:30.*11:30/)).toBeVisible();
+  // The sheet slides in on first open; measure where it settles.
+  await sheet.evaluate((el) =>
+    Promise.all(
+      // A re-render can cancel the animation; that also settles it.
+      el
+        .getAnimations()
+        .map((a) => a.finished.catch(() => undefined)),
+    ),
+  );
   const bounds = await box(sheet);
   expect(bounds.y + bounds.height).toBe(700);
   await page.keyboard.press("Escape");

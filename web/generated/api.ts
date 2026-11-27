@@ -30,8 +30,18 @@ change_until?: number,
  */
 receipt?: DecisionReceipt, editable?: boolean, };
 export type DoneWithoutYou = { action: Array<TextPart>, reason: Array<TextPart>, rule: string, };
-export type DayEntry = { "kind": "meeting", title: string, start: string, end: string, } | { "kind": "free", start: string, end: string, };
-export type ChatBody = { "kind": "user", text: string, read_by_assistant: boolean, reaction: string | null, } | { "kind": "contact", name: string, telegram: string | null, phone: string | null, email: string | null, } | { "kind": "assistant", text: Array<TextPart>, } | { "kind": "service", text: Array<TextPart>, } | { "kind": "decisions", pages: Array<DecisionPage>, } | { "kind": "morning", date: string, time_zone: string, pages: Array<DecisionPage>, done: Array<DoneWithoutYou>, day: Array<DayEntry>, };
+export type DayEntry = { "kind": "meeting", title: string, start: string, end: string,
+/**
+ * Index into the morning's `day_groups`; chosen by the agent for this widget.
+ */
+group?: number, } | { "kind": "free", start: string, end: string, };
+export type DayGroup = { label: string, };
+export type ChatDay = { date: string, time_zone: string, day: Array<DayEntry>, day_groups: Array<DayGroup>, };
+export type ChatBody = { "kind": "user", text: string, read_by_assistant: boolean, reaction: string | null, } | { "kind": "contact", name: string, telegram: string | null, phone: string | null, email: string | null, } | { "kind": "assistant", text: Array<TextPart>, } | { "kind": "service", text: Array<TextPart>, } | { "kind": "decisions", pages: Array<DecisionPage>, } | { "kind": "morning", date: string, time_zone: string, pages: Array<DecisionPage>, done: Array<DoneWithoutYou>, day: Array<DayEntry>,
+/**
+ * Legend for `DayEntry::Meeting::group`; empty for an ungrouped day.
+ */
+day_groups?: Array<DayGroup>, };
 export type ChatMessage = { id: MessageId,
 /**
  * Creation sequence (for keyset pagination); not changed by updates.
@@ -67,8 +77,9 @@ export type AutomationMode = "ask" | "auto";
 export type AutomationRule = { case: AutomationCase, label: string, mode: AutomationMode, revision: string, changed_at_ms: string, };
 export type AutomationUpdate = { "kind": "offer", target: ChatLink, mode: AutomationMode, } | { "kind": "edit", case: AutomationCase, revision: string, mode: AutomationMode, };
 export type Inbox = { digest_questions: Array<Question>, morning_digest: DigestDay | null, approvals: Array<Approval>, asks: Array<Ask>, questions: Array<Question>, next_question_after: string | null, };
-export type DigestDay = { date: string, time_zone: string, scheduled_at: string, meetings: Array<DigestMeeting>, overdue: Array<DigestOverdue>, meetings_since_yesterday: number, mail_since_yesterday: number, };
-export type DigestMeeting = { title: string, start: string, end: string, };
+export type DigestDay = { date: string, time_zone: string, scheduled_at: string, meetings: Array<DigestMeeting>, overdue: Array<DigestOverdue>, meetings_since_yesterday: number, mail_since_yesterday: number, groups: Array<DigestGroup>, };
+export type DigestMeeting = { title: string, start: string, end: string, group: number | null, };
+export type DigestGroup = { label: string, };
 export type DigestOverdue = { entity: string, title: string, due: string, };
 export type Approval = { run: string, invocation: string, title: string, reason: string, recipient: string | null, subject: string | null, text: string, };
 export type MessageDraft = { recipient: string, text: string, };

@@ -25,28 +25,41 @@ macro_rules! record {
             }
             pub(crate) fn decode(value: &Value) -> Result<Self> {
                 let Value::Record(fields) = value else { return Err("invalid digest record".into()); };
-                Ok(Self { $($field: record!(@decode fields.get(stringify!($field)).ok_or("missing digest field")?, $kind $(($nested))?) ),* })
+                Ok(Self { $($field: record!(@decode fields.get(stringify!($field)), $kind $(($nested))?) ),* })
             }
         }
     };
     (@rust Text) => { String };
     (@rust Time) => { String };
     (@rust Number) => { u32 };
+    (@rust Index) => { Option<u8> };
     (@rust List($nested:ident)) => { Vec<$nested> };
     (@type List($nested:ident)) => { Type::List(Box::new($nested::schema())) };
+    (@type Index) => { Type::Optional(Box::new(Type::Number)) };
     (@type $kind:ident) => { Type::$kind };
     (@encode $v:expr, List($nested:ident)) => { Value::List($v.into_iter().map($nested::encode).collect()) };
     (@encode $v:expr, Number) => { Value::Number($v.into()) };
+    (@encode $v:expr, Index) => { Value::Optional($v.map(|n| Box::new(Value::Number(n.into())))) };
     (@encode $v:expr, $kind:ident) => { Value::$kind($v) };
+    // Lists and indexes were added later; older recorded commands omit them.
     (@decode $v:expr, List($nested:ident)) => { match $v {
-        Value::List(items) => items.iter().map($nested::decode).collect::<Result<Vec<_>>>()?,
+        None => vec![],
+        Some(Value::List(items)) => items.iter().map($nested::decode).collect::<Result<Vec<_>>>()?,
         _ => return Err("invalid digest list".into()),
     } };
-    (@decode $v:expr, Number) => { match $v {
+    (@decode $v:expr, Index) => { match $v {
+        None | Some(Value::Optional(None)) => None,
+        Some(Value::Optional(Some(value))) => match value.as_ref() {
+            Value::Number(n) => Some(n.as_u64().and_then(|n| n.try_into().ok()).ok_or("invalid digest group")?),
+            _ => return Err("invalid digest group".into()),
+        },
+        _ => return Err("invalid digest group".into()),
+    } };
+    (@decode $v:expr, Number) => { match $v.ok_or("missing digest field")? {
         Value::Number(value) => value.as_u64().and_then(|n| n.try_into().ok()).ok_or("invalid digest count")?,
         _ => return Err("invalid digest number".into()),
     } };
-    (@decode $v:expr, $kind:ident) => { match $v {
+    (@decode $v:expr, $kind:ident) => { match $v.ok_or("missing digest field")? {
         Value::$kind(value) => value.clone(),
         _ => return Err("invalid digest field".into()),
     } };
@@ -55,8 +68,11 @@ macro_rules! record {
 record!(DigestMeeting {
     title: Text,
     start: Time,
-    end: Time
+    end: Time,
+    group: Index
 });
+// The agent's legend for `DigestMeeting::group`, such as «нужны вы».
+record!(DigestGroup { label: Text });
 record!(DigestOverdue {
     entity: Text,
     title: Text,
@@ -70,6 +86,7 @@ record!(DigestDay {
     overdue: List(DigestOverdue),
     meetings_since_yesterday: Number,
     mail_since_yesterday: Number,
+    groups: List(DigestGroup),
 });
 
 pub(super) fn day_type() -> Type {
@@ -117,5 +134,78 @@ pub(crate) async fn latest(host: &UserHost) -> Result<Option<DigestDay>> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn day(groups: Vec<&str>, meeting_groups: &[Option<u8>]) -> DigestDay {
+        DigestDay {
+            date: "2026-12-10".into(),
+            time_zone: "UTC".into(),
+            scheduled_at: "2026-12-10T08:30:00Z".into(),
+            meetings: meeting_groups
+                .iter()
+                .enumerate()
+                .map(|(i, group)| DigestMeeting {
+                    title: format!("Встреча {i}"),
+                    start: format!("2026-12-10T1{i}:00:00+00:00"),
+                    end: format!("2026-12-10T1{i}:30:00+00:00"),
+                    group: *group,
+                })
+                .collect(),
+            overdue: vec![],
+            meetings_since_yesterday: 0,
+            mail_since_yesterday: 0,
+            groups: groups
+                .into_iter()
+                .map(|label| DigestGroup {
+                    label: label.into(),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn groups_round_trip_and_older_records_decode_ungrouped() {
+        let grouped = day(vec!["нужны вы", "по желанию"], &[Some(0), None, Some(1)]);
+        assert_eq!(
+            DigestDay::decode(&encode(grouped.clone())).unwrap(),
+            grouped
+        );
+
+        let Value::Record(mut fields) = encode(grouped) else {
+            unreachable!()
+        };
+        fields.remove("groups");
+        let Some(Value::List(meetings)) = fields.get_mut("meetings") else {
+            unreachable!()
+        };
+        for meeting in meetings {
+            let Value::Record(meeting) = meeting else {
+                unreachable!()
+            };
+            meeting.remove("group");
+        }
+        let old = DigestDay::decode(&Value::Record(fields)).unwrap();
+        assert!(old.groups.is_empty());
+        assert!(old.meetings.iter().all(|m| m.group.is_none()));
+    }
+
+    #[test]
+    fn day_widget_rejects_a_legend_it_cannot_show() {
+        use crate::chat::widget::day_entries;
+        let (entries, groups) = day_entries(&day(vec!["нужны вы"], &[Some(0), None])).unwrap();
+        assert_eq!(groups.len(), 1);
+        assert!(matches!(
+            &entries[0],
+            cynosure_contract::chat::DayEntry::Meeting { group: Some(0), .. }
+        ));
+        let five = vec!["a", "b", "c", "d", "e"];
+        assert!(day_entries(&day(five, &[])).is_err());
+        assert!(day_entries(&day(vec![" "], &[])).is_err());
+        assert!(day_entries(&day(vec!["нужны вы"], &[Some(1)])).is_err());
     }
 }

@@ -1,41 +1,42 @@
 import { h } from "snabbdom";
-import type { ChatBody } from "../generated/api";
-
-type Morning = Extract<ChatBody, { kind: "morning" }>;
-
+import type { ChatDay } from "../generated/api";
+import { get, type Result } from "./api";
+import { sectionTitle } from "./chat-cards";
+import {
+  type DaySource,
+  dayGroup,
+  groupCount,
+  hour,
+  layoutDay,
+  minute,
+  px,
+} from "./day-layout";
 import type { MeetingTuple } from "./entity-sheet";
+import { alert } from "./ui";
+
 export type DayDetails = {
   title: string;
   interval: string;
   zone: string;
+  group?: string;
   meeting?: MeetingTuple;
 };
-const minute = 60_000;
-const hour = 60 * minute;
-const hourHeight = 26;
-const labelHeight = 18;
-const px = (ms: number) => (ms / hour) * hourHeight;
-
-export function dayView(body: Morning, open: (details: DayDetails) => void) {
-  const entries = body.day
-    .map((entry) => ({
-      entry,
-      start: Date.parse(entry.start),
-      end: Date.parse(entry.end),
-    }))
-    .sort((a, b) => a.start - b.start || b.end - a.end);
-  const earliest = entries[0];
-  if (!earliest)
-    return h("p.chat-section-empty.muted", "Нет событий в расписании.");
+export type { DaySource };
+export function dayView(
+  source: DaySource,
+  open: (details: DayDetails) => void,
+) {
+  const meetings = source.day.filter((entry) => entry.kind === "meeting");
+  if (!meetings.length) return h("p.chat-section-empty.muted", "Встреч нет.");
 
   const clock = new Intl.DateTimeFormat("ru", {
-    timeZone: body.time_zone,
+    timeZone: source.time_zone,
     hour: "2-digit",
     minute: "2-digit",
     hourCycle: "h23",
   });
   const detailed = new Intl.DateTimeFormat("ru", {
-    timeZone: body.time_zone,
+    timeZone: source.time_zone,
     day: "numeric",
     month: "short",
     hour: "2-digit",
@@ -43,12 +44,14 @@ export function dayView(body: Morning, open: (details: DayDetails) => void) {
     hourCycle: "h23",
     timeZoneName: "shortOffset",
   });
-  const first = earliest.start;
-  const last = Math.max(...entries.map(({ end }) => end));
+  const first = Math.min(...meetings.map((m) => Date.parse(m.start)));
+  const last = Math.max(...meetings.map((m) => Date.parse(m.end)));
+  // Start at the local hour before the first meeting.
   const offset = Number(
     clock.formatToParts(first).find((p) => p.type === "minute")?.value,
   );
-  const origin = Math.floor(first / minute) * minute - (offset || 60) * minute;
+  const origin = Math.floor(first / minute) * minute - offset * minute;
+  const blocks = layoutDay(source.day, origin);
   const ticks = [];
   // Use elapsed time for geometry; local hours can skip or repeat at a DST change.
   // Sampling minutes also finds local :00 ticks after half-hour offset changes.
@@ -62,74 +65,78 @@ export function dayView(body: Morning, open: (details: DayDetails) => void) {
     );
     if (t >= last) break;
   }
-
-  // A short event still needs a legible label. Pack by the larger of its label
-  // and interval, but draw the calendar bar at its actual duration.
-  const groups: {
-    until: number;
-    lanes: number[];
-    blocks: { entry: (typeof entries)[number]; lane: number }[];
-  }[] = [];
-  for (const entry of entries) {
-    const { start, end } = entry;
-    const y = px(start - origin);
-    const until = Math.max(y + labelHeight, px(end - origin));
-    let group = groups.at(-1);
-    if (!group || group.until <= y) {
-      group = { until, lanes: [], blocks: [] };
-      groups.push(group);
-    }
-    const available = group.lanes.findIndex((bottom) => bottom <= y);
-    const lane = available < 0 ? group.lanes.length : available;
-    group.lanes[lane] = until;
-    group.blocks.push({ entry, lane });
-    group.until = Math.max(group.until, until);
-  }
-  const columns = Math.max(...groups.map((group) => group.lanes.length));
+  const columns = Math.max(1, ...blocks.map((b) => b.lanes));
   const height = Math.max(
-    px(last - origin) + hourHeight,
-    groups.at(-1)?.until ?? 0,
+    px(last - origin),
+    ...blocks.map((b) => b.top + b.height),
   );
-  let meeting = 0;
-  return h("div.chat-day-scroll", [
-    h(
-      "div.chat-day",
-      { style: { minWidth: `${34 + columns * 74}px`, height: `${height}px` } },
-      [
-        h("div.chat-day-axis", { attrs: { "aria-hidden": "true" } }, ticks),
+  const groups = (source.day_groups ?? []).slice(0, groupCount);
+  const used = new Set(
+    meetings.map((m) => dayGroup(source, m)).filter((g) => g !== undefined),
+  );
+  const legend = used.size
+    ? [
         h(
-          "ul.chat-day-entries",
-          {
-            attrs: {
-              role: "list",
-              "aria-label": `Расписание · ${body.date} · ${body.time_zone}`,
-            },
+          "ul.chat-day-legend",
+          { attrs: { role: "list", "aria-label": "Группы встреч" } },
+          groups.flatMap((group, index) =>
+            used.has(index)
+              ? [
+                  h("li", { attrs: { "data-group": index } }, [
+                    h("i", { attrs: { "aria-hidden": "true" } }),
+                    group.label,
+                  ]),
+                ]
+              : [],
+          ),
+        ),
+      ]
+    : [];
+  return h("div.chat-day-widget", [
+    ...legend,
+    h("div.chat-day-scroll", [
+      h(
+        "div.chat-day",
+        {
+          style: {
+            minWidth: `${34 + columns * 74}px`,
+            height: `${height}px`,
           },
-          groups.flatMap(({ lanes, blocks }) =>
-            blocks.map(({ entry: { entry, start, end }, lane }) => {
-              const title = entry.kind === "meeting" ? entry.title : "Свободно";
-              const details = {
-                title,
+        },
+        [
+          h("div.chat-day-axis", { attrs: { "aria-hidden": "true" } }, ticks),
+          h(
+            "ul.chat-day-entries",
+            {
+              attrs: {
+                role: "list",
+                "aria-label": `Встречи · ${source.date} · ${source.time_zone}`,
+              },
+            },
+            blocks.map(({ meeting, start, end, top, height, lane, lanes }) => {
+              const group = dayGroup(source, meeting);
+              const label =
+                group === undefined ? undefined : groups[group]?.label;
+              const details: DayDetails = {
+                title: meeting.title,
                 interval: `${detailed.format(start)} — ${detailed.format(end)}`,
-                zone: body.time_zone,
-                meeting:
-                  entry.kind === "meeting"
-                    ? { title, start: entry.start, end: entry.end }
-                    : undefined,
+                zone: source.time_zone,
+                group: label,
+                meeting: {
+                  title: meeting.title,
+                  start: meeting.start,
+                  end: meeting.end,
+                },
               };
               return h(
                 "li.chat-day-entry",
                 {
-                  attrs: {
-                    "data-kind": entry.kind,
-                    "data-tone":
-                      entry.kind === "meeting" ? meeting++ % 3 : false,
-                  },
+                  attrs: { "data-group": group ?? false },
                   style: {
-                    top: `${px(start - origin)}px`,
-                    left: `${(100 * lane) / lanes.length}%`,
-                    width: `${100 / lanes.length}%`,
-                    height: `${px(end - start)}px`,
+                    top: `${top}px`,
+                    left: `${(100 * lane) / lanes}%`,
+                    width: `${100 / lanes}%`,
+                    height: `${height}px`,
                   },
                 },
                 [
@@ -138,32 +145,59 @@ export function dayView(body: Morning, open: (details: DayDetails) => void) {
                     {
                       attrs: {
                         type: "button",
-                        title,
-                        "aria-label": `${title}, ${details.interval}`,
+                        title: meeting.title,
+                        "aria-label": [meeting.title, details.interval, label]
+                          .filter(Boolean)
+                          .join(", "),
                       },
-                      style: { minHeight: `${labelHeight}px` },
                       on: { click: () => open(details) },
                     },
                     [
-                      ...(entry.kind === "meeting"
-                        ? [
-                            h(
-                              "time",
-                              { attrs: { datetime: entry.start } },
-                              clock.format(start),
-                            ),
-                            " ",
-                          ]
-                        : []),
-                      title,
+                      h(
+                        "time",
+                        { attrs: { datetime: meeting.start } },
+                        clock.format(start),
+                      ),
+                      " ",
+                      meeting.title,
                     ],
                   ),
                 ],
               );
             }),
           ),
-        ),
-      ],
-    ),
+        ],
+      ),
+    ]),
+  ]);
+}
+
+// A meeting without an entity still shows when it is and its group.
+export const meetingFallback = (details: DayDetails) => [
+  h(
+    "p.entity-meta",
+    [details.interval, details.group].filter(Boolean).join(" · "),
+  ),
+  h("p.muted", details.zone),
+];
+
+export const dayApi = {
+  latest: () => get<ChatDay>("chat/day", {}),
+};
+
+// `/день` shows a fresh copy of the morning's widget.
+export function dayCommandView(
+  day: Result<ChatDay> | undefined,
+  open: (details: DayDetails) => void,
+) {
+  return h("section.chat-section", [
+    sectionTitle("День", "day"),
+    day?.ok
+      ? dayView(day.value, open)
+      : day
+        ? day.status === 404
+          ? h("p.chat-section-empty.muted", "Утренней сводки ещё не было.")
+          : alert(day.message)
+        : h("p.muted", { attrs: { role: "status" } }, "Загрузка…"),
   ]);
 }
