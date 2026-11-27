@@ -23,12 +23,10 @@ export const alert = (text: string) =>
   h("p.feedback.error", { attrs: { role: "alert" } }, text);
 export function response(
   remote:
-    | Model["inbox"]
     | Model["entities"]
     | Model["detail"]
     | Model["tags"]
-    | NonNullable<Model["source"]>["result"]
-    | NonNullable<Model["preview"]>["result"],
+    | NonNullable<Model["source"]>["result"],
   retry?: () => void,
 ): VNode {
   if (remote && "ok" in remote && !remote.ok)

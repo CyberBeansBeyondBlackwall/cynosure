@@ -1,0 +1,391 @@
+import { h, type VNode } from "snabbdom";
+import type {
+  ChatAnswer,
+  ChatBody,
+  ChatDraft,
+  ChatEntityId,
+  DecisionPage,
+  DoneWithoutYou,
+  EntityProfile,
+  TextPart,
+} from "../generated/api";
+import { button } from "./ui";
+
+export type OpenProfile = (id: ChatEntityId, label: string) => void;
+export const plain = (parts: TextPart[]) =>
+  parts.map((p) => (p.kind === "text" ? p.text : p.label)).join("");
+export const rich = (parts: TextPart[], open: OpenProfile) =>
+  parts.map((p) =>
+    p.kind === "text"
+      ? p.text
+      : h(
+          "button.chat-inline",
+          {
+            attrs: { type: "button" },
+            on: { click: () => open(p.id, p.label) },
+          },
+          p.label,
+        ),
+  );
+
+const outcomes = {
+  approved: "✓ Одобрено",
+  rejected: "✕ Отклонено",
+  revising: "На доработке",
+  closed: "Закрыто",
+};
+export type CardActions = {
+  profile: OpenProfile;
+  select: (id: string) => void;
+  discuss: (page: DecisionPage) => void;
+  decide: (page: DecisionPage, answer: ChatAnswer | "undo") => void;
+  blocked: (page: DecisionPage) => boolean;
+};
+function draft(d: ChatDraft, open: OpenProfile) {
+  return h("div.chat-draft", [
+    h("small", rich(d.caption, open)),
+    h("div", d.text),
+  ]);
+}
+function decision(page: DecisionPage, active: boolean, a: CardActions) {
+  const { card, state } = page;
+  return h(
+    "div.chat-card",
+    {
+      key: page.id,
+      attrs: {
+        "data-state": state,
+        "data-page": page.id,
+        inert: !active,
+        "aria-hidden": !active,
+      },
+    },
+    [
+      h("div.chat-question", [
+        h("h3", rich(card.question, a.profile)),
+        ...(card.extra?.length
+          ? [h("p.muted", rich(card.extra, a.profile))]
+          : []),
+        ...(card.draft ? [draft(card.draft, a.profile)] : []),
+        ...page.previous_drafts.map((d) =>
+          h("div.chat-previous", [
+            h("small", "Предыдущий черновик"),
+            draft(d, a.profile),
+          ]),
+        ),
+      ]),
+      h(
+        "div.chat-answer",
+        state === "pending"
+          ? [
+              h(
+                "button.primary",
+                {
+                  attrs: {
+                    type: "button",
+                    disabled: a.blocked(page),
+                    title: card.yes_label,
+                  },
+                  on: { click: () => a.decide(page, "yes") },
+                },
+                "Да",
+              ),
+              button("Обсудить", () => a.discuss(page)),
+              h(
+                "button",
+                {
+                  attrs: {
+                    type: "button",
+                    disabled: a.blocked(page),
+                    title: card.no_label,
+                  },
+                  on: { click: () => a.decide(page, "no") },
+                },
+                "Нет",
+              ),
+            ]
+          : [
+              h("span", outcomes[state]),
+              ...(page.undoable
+                ? [
+                    button(
+                      "отменить",
+                      () => a.decide(page, "undo"),
+                      a.blocked(page),
+                    ),
+                  ]
+                : []),
+            ],
+      ),
+    ],
+  );
+}
+
+export function decisionDeck(
+  pages: DecisionPage[],
+  selected: string | undefined,
+  a: CardActions,
+) {
+  const index = Math.max(
+    0,
+    pages.findIndex((p) => p.id === selected),
+  );
+  const go = (i: number) => {
+    const page = pages[i];
+    if (page) a.select(page.id);
+  };
+  const arrow = (label: string, glyph: string, i: number) =>
+    h(
+      "button",
+      {
+        attrs: { type: "button", "aria-label": label, disabled: !pages[i] },
+        on: { click: () => go(i) },
+      },
+      glyph,
+    );
+  return h("div.chat-deck", [
+    ...(pages.length > 1
+      ? [
+          h("nav.chat-pager", { attrs: { "aria-label": "Страницы решений" } }, [
+            arrow("Предыдущее", "‹", index - 1),
+            h(
+              "span.chat-dots",
+              pages.map((p, i) =>
+                h("span", {
+                  key: p.id,
+                  attrs: {
+                    "data-state": p.state,
+                    "aria-current": i === index ? "true" : false,
+                    title: plain(p.card.question),
+                  },
+                }),
+              ),
+            ),
+            arrow("Следующее", "›", index + 1),
+          ]),
+        ]
+      : []),
+    h(
+      "div.chat-viewport",
+      {
+        attrs: { "data-index": index },
+        hook: {
+          insert: ({ elm }) => {
+            swipe(elm as HTMLElement, (delta) => {
+              // Read the current order from the patched track, not the insertion render.
+              const next = (elm as HTMLElement).querySelectorAll<HTMLElement>(
+                ".chat-card",
+              )[Number((elm as HTMLElement).dataset.index) + delta];
+              if (next?.dataset.page) a.select(next.dataset.page);
+            });
+          },
+        },
+      },
+      [
+        h(
+          "div.chat-track",
+          { style: { transform: `translateX(${-100 * index}%)` } },
+          pages.map((p, i) => decision(p, i === index, a)),
+        ),
+      ],
+    ),
+  ]);
+}
+
+function swipe(view: HTMLElement, go: (delta: number) => void) {
+  let gesture:
+    | {
+        id: number;
+        x: number;
+        y: number;
+        t: number;
+        dx: number;
+        dragging: boolean;
+      }
+    | undefined;
+  let blockClick = false;
+  const track = () => view.firstElementChild as HTMLElement;
+  view.addEventListener("pointerdown", (e) => {
+    if (!e.isPrimary || e.button !== 0) return;
+    blockClick = false;
+    gesture = {
+      id: e.pointerId,
+      x: e.clientX,
+      y: e.clientY,
+      t: e.timeStamp,
+      dx: 0,
+      dragging: false,
+    };
+  });
+  view.addEventListener("pointermove", (e) => {
+    if (!gesture || e.pointerId !== gesture.id) return;
+    const dx = e.clientX - gesture.x;
+    const dy = e.clientY - gesture.y;
+    if (!gesture.dragging) {
+      if (Math.max(Math.abs(dx), Math.abs(dy)) < 10) return;
+      if (Math.abs(dy) > Math.abs(dx)) {
+        gesture = undefined;
+        return;
+      }
+      view.setPointerCapture(e.pointerId);
+      gesture.dragging = true;
+      track().classList.add("dragging");
+    }
+    const i = Number(view.dataset.index);
+    const edge = dx > 0 ? i === 0 : i === track().childElementCount - 1;
+    gesture.dx = edge ? dx * 0.25 : dx;
+    track().style.transform = `translateX(calc(${-i * 100}% + ${gesture.dx}px))`;
+  });
+  function end(e: PointerEvent) {
+    if (!gesture || e.pointerId !== gesture.id) return;
+    const g = gesture;
+    gesture = undefined;
+    if (!g.dragging) return;
+    blockClick = true;
+    track().classList.remove("dragging");
+    if (
+      e.type === "pointerup" &&
+      (Math.abs(g.dx) > 70 ||
+        Math.abs(g.dx) / Math.max(1, e.timeStamp - g.t) > 0.5)
+    )
+      go(g.dx < 0 ? 1 : -1);
+    track().style.transform = `translateX(${-100 * Number(view.dataset.index)}%)`;
+  }
+  view.addEventListener("pointerup", end);
+  view.addEventListener("pointercancel", end);
+  view.addEventListener("lostpointercapture", (e) => {
+    // Transferring implicit touch capture from a child also bubbles this event.
+    if (e.target === view) end(e);
+  });
+  view.addEventListener(
+    "click",
+    (e) => {
+      if (blockClick && e.detail !== 0) {
+        e.stopPropagation();
+        e.preventDefault();
+        blockClick = false;
+      }
+    },
+    true,
+  );
+}
+
+export const sectionTitle = (text: string, attention?: "pending" | "review") =>
+  h(
+    "h2.chat-section-title",
+    { attrs: { "data-attention": attention ?? "" } },
+    text,
+  );
+export function doneRow(
+  item: DoneWithoutYou,
+  key: number,
+  open: () => void,
+  profile: OpenProfile,
+) {
+  // An entity link must remain independently operable inside the row.
+  return h(
+    "div.chat-done",
+    {
+      key,
+      on: {
+        click: (e: MouseEvent) => {
+          if (!(e.target as Element).closest("button")) open();
+        },
+      },
+    },
+    [
+      button("✓", open),
+      h("div", [
+        h("div", rich(item.action, profile)),
+        h("small.muted", rich(item.reason, profile)),
+      ]),
+    ],
+  );
+}
+export function dayView(body: Extract<ChatBody, { kind: "morning" }>) {
+  const format = new Intl.DateTimeFormat("ru", {
+    timeZone: body.time_zone,
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  return h(
+    "ul.chat-day",
+    { attrs: { "aria-label": body.date } },
+    body.day.map((item, i) =>
+      h("li", { key: i, attrs: { "data-kind": item.kind } }, [
+        h(
+          "time",
+          { attrs: { datetime: item.start } },
+          `${format.format(new Date(item.start))}–${format.format(new Date(item.end))}`,
+        ),
+        h("span", item.kind === "meeting" ? item.title : "Свободно"),
+      ]),
+    ),
+  );
+}
+
+export function profileDetails(profile: EntityProfile): VNode[] {
+  return [
+    ...(profile.role ? [h("p.muted", profile.role.text)] : []),
+    ...(profile.facts.length
+      ? [
+          sectionTitle("Что известно"),
+          h(
+            "ul",
+            profile.facts.map((f) => h("li", f.text)),
+          ),
+        ]
+      : []),
+    ...(profile.related.length
+      ? [
+          sectionTitle("Связано"),
+          h(
+            "ul",
+            profile.related.map((r) =>
+              h("li", { key: r.id }, [
+                h("div", r.title.text),
+                h(
+                  "small.muted",
+                  [r.due?.text, r.status?.text, r.waiting?.text]
+                    .filter(Boolean)
+                    .join(" · "),
+                ),
+              ]),
+            ),
+          ),
+        ]
+      : []),
+    ...(profile.related_truncated
+      ? [h("p.muted", "Показана часть связанных записей.")]
+      : []),
+  ];
+}
+
+// Interim addition while the producer's generated union is landing. A changed
+// generated Contact shape will fail at the typed call in the body renderer.
+type ContactShape = {
+  kind: "contact";
+  name: string;
+  telegram: string | null;
+  phone: string | null;
+  email: string | null;
+};
+type GeneratedContact = Extract<ChatBody, { kind: "contact" }>;
+export type Contact = [GeneratedContact] extends [never]
+  ? ContactShape
+  : GeneratedContact;
+export function contactView(c: ContactShape) {
+  return h("div.chat-contact", [
+    h("h3", c.name),
+    h(
+      "dl",
+      (
+        [
+          ["Telegram", c.telegram],
+          ["Телефон", c.phone],
+          ["Почта", c.email],
+        ] as const
+      ).flatMap(([key, val]) => (val ? [h("dt", key), h("dd", val)] : [])),
+    ),
+  ]);
+}

@@ -1,12 +1,8 @@
 import type {
   ApiError,
-  Choice,
-  Decision,
   EntityDetail,
   EntityPage,
-  Inbox,
   Source,
-  SynonymPreview,
   Tag,
   TagPage,
 } from "../generated/api";
@@ -22,9 +18,9 @@ export const failure = (status: number, message: string): Result<never> => ({
 
 // Only the same-origin Rust app produces these DTOs. Dynamic JSON values stay
 // JSON throughout rendering; no response is ever inserted as HTML.
-async function request<T>(
+export async function request<T>(
   path: string,
-  body?: Decision | SynonymPreview,
+  body?: object,
 ): Promise<Result<T>> {
   try {
     const r = await fetch(path, {
@@ -48,7 +44,7 @@ async function request<T>(
   }
 }
 
-function get<T>(path: string, values: Record<string, string | null>) {
+export function get<T>(path: string, values: Record<string, string | null>) {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(values))
     if (value !== null && value !== "") params.set(key, value);
@@ -56,7 +52,6 @@ function get<T>(path: string, values: Record<string, string | null>) {
 }
 
 export const api = {
-  inbox: (after: string | null) => get<Inbox>("inbox", { after }),
   entities: (q: string, tag: string, after: string | null) =>
     get<EntityPage>("memory/entities", { q, tag, after }),
   entity: (id: string, after: string | null) =>
@@ -73,7 +68,4 @@ export const api = {
     } while (after !== null);
     return { ok: true, value: tags };
   },
-  decide: (decision: Decision) => request<void>("/api/decisions", decision),
-  preview: (preview: SynonymPreview) =>
-    request<Choice>("/api/decisions/synonym-preview", preview),
 };
