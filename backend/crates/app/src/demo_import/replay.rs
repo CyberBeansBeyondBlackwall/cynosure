@@ -13,6 +13,8 @@ pub struct ReleasedLetter {
     pub archive_id: String,
     pub received_at: OffsetDateTime,
     pub sequence: u64,
+    /// One-based position in the selected chronology (not the archive ID).
+    pub ordinal: usize,
 }
 
 /// One chronological intake per dedicated scoped DB. Do not use another mail
@@ -119,7 +121,7 @@ impl ReplayIntake {
     /// normal ingress before advancing. This is not the consumer's cursor.
     pub fn last_released(&self) -> Result<Option<ReleasedLetter>> {
         let (released, sequence) = self.progress()?;
-        Ok(sequence.map(|seq| self.letters[released - 1].receipt(seq)))
+        Ok(sequence.map(|seq| self.letters[released - 1].receipt(seq, released)))
     }
 
     pub(crate) fn matches_frontier(
@@ -174,7 +176,7 @@ impl ReplayIntake {
             return Err("mail replay cursor changed unexpectedly".into());
         }
         tx.commit()?;
-        Ok(Some(letter.receipt(sequence)))
+        Ok(Some(letter.receipt(sequence, released + 1)))
     }
 
     fn progress(&self) -> Result<(usize, Option<u64>)> {
@@ -193,11 +195,12 @@ impl ReplayIntake {
 }
 
 impl Letter {
-    fn receipt(&self, sequence: u64) -> ReleasedLetter {
+    fn receipt(&self, sequence: u64, ordinal: usize) -> ReleasedLetter {
         ReleasedLetter {
             archive_id: self.id.clone(),
             received_at: self.received_at,
             sequence,
+            ordinal,
         }
     }
 }

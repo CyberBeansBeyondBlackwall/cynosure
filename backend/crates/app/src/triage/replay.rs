@@ -19,13 +19,49 @@ use time::{
 };
 
 use crate::{
-    Result, UserHost, UserStorage,
+    MailDrainError, Result, UserHost, UserStorage,
     demo_import::{self, ReplayIntake},
     triage::ingest::recovery,
 };
 
 const DB_APPLICATION_ID: i32 = 0x43595250; // CYRP
 const DECISION_LIMIT: usize = 64;
+
+#[derive(Clone, Copy, Debug)]
+enum DrainBoundary {
+    PreviousFrontier,
+    PostRelease,
+}
+
+/// Neither the replay receipt nor the underlying adapter error is printable
+/// here: both can contain private data. Both boundaries have a durable receipt.
+struct ReplayDrainError {
+    boundary: DrainBoundary,
+    ordinal: usize,
+    drain: MailDrainError,
+}
+
+impl std::fmt::Display for ReplayDrainError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "mail replay stopped before the next release: boundary={:?} ordinal={} release_committed=true {}",
+            self.boundary, self.ordinal, self.drain
+        )
+    }
+}
+
+impl std::fmt::Debug for ReplayDrainError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
+}
+
+impl std::error::Error for ReplayDrainError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.drain)
+    }
+}
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct Report {
@@ -79,10 +115,12 @@ pub async fn run(
     }
     let host = UserHost::open_replay_ingestion(&storage, model, max_steps, &intake)
         .map_err(|_| "cannot open mail ingestion host")?;
-    if last.is_some() {
-        host.drain_mail().await.map_err(
-            |_| "previous replay delivery did not drain; stopped before the next release",
-        )?;
+    if let Some(receipt) = &last {
+        host.drain_mail().await.map_err(|drain| ReplayDrainError {
+            boundary: DrainBoundary::PreviousFrontier,
+            ordinal: receipt.ordinal,
+            drain,
+        })?;
     }
 
     let mut letters_released = 0;
@@ -91,13 +129,15 @@ pub async fn run(
         .map_err(|_| "cannot read replay progress")?
     {
         clock.set(at);
-        intake
+        let receipt = intake
             .release_next()
             .map_err(|_| "could not commit next replay delivery")?
             .ok_or("replay cursor reached an unexpected end")?;
-        host.drain_mail()
-            .await
-            .map_err(|_| "replay delivery did not drain; stopped before the next release (local research reason codes in mail_ingestion_diagnostics_v1 when available)")?;
+        host.drain_mail().await.map_err(|drain| ReplayDrainError {
+            boundary: DrainBoundary::PostRelease,
+            ordinal: receipt.ordinal,
+            drain,
+        })?;
         letters_released += 1;
     }
 

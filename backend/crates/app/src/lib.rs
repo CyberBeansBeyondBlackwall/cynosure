@@ -30,7 +30,7 @@ pub mod workflow_try;
 
 pub use host::{
     AttachMailRepeat, DemoClock, MailDecisionEvidence, MailDecisionOrigin, MailDecisionRef,
-    NoModel, UserHost, UserStorage,
+    MailDrainError, MailDrainKind, MailDrainStage, NoModel, UserHost, UserStorage,
 };
 pub use web::{MockUser, WebConfig, router};
 

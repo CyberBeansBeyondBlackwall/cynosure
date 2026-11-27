@@ -1,7 +1,9 @@
 mod mail_decisions;
+mod mail_drain;
 pub use mail_decisions::{
     AttachMailRepeat, MailDecisionEvidence, MailDecisionOrigin, MailDecisionRef,
 };
+pub use mail_drain::{MailDrainError, MailDrainKind, MailDrainStage};
 
 use std::{
     collections::BTreeMap,
@@ -742,38 +744,12 @@ impl UserHost {
                     if retry
                         .as_ref()
                         .is_some_and(|(original, _, _)| original == &run) => {}
-                Status::Failed { .. } if strict => return Err(
-                    "mail ingestion failed; inspect the local checkpoint before advancing replay"
-                        .into(),
-                ),
+                Status::Failed { .. } if strict => return Err(mail_drain::TerminalMailRun.into()),
                 Status::Failed { .. } => (),
                 _ => active.push(run),
             }
         }
         Ok(active)
-    }
-
-    /// Drain normal mail runs to completion or a human hold without scheduling
-    /// unrelated work. Replay must own the only driver for this database.
-    pub async fn drain_mail(&self) -> Result<()> {
-        if self.ingestion.is_none() {
-            return Err("observed ingestion is not installed".into());
-        }
-        for _ in 0..128 {
-            let active = self.active_mail(true).await?;
-            if active.is_empty() {
-                if self.next_mail().await?.is_none() {
-                    crate::chat::sync(self).await?;
-                    return Ok(());
-                }
-            } else {
-                for run in active {
-                    self.poll_run(&run).await?;
-                }
-            }
-            self.dispatch_triage().await?;
-        }
-        Err("mail did not settle within the local drain budget".into())
     }
 
     pub(crate) async fn poll_run(

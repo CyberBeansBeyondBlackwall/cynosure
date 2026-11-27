@@ -956,3 +956,155 @@ async fn frontier_recovery_is_opt_in_and_resumes_one_reserved_run() -> Result<()
     assert_eq!(second.query_row("SELECT count(*) FROM mail_ingestion_attempt_v1 WHERE source='demo:inbox.csv:b' AND status='failed'", [], |r| r.get::<_, u32>(0))?, 2);
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replay_reports_chat_failure_and_resumes_the_pending_hold_once() -> Result<()> {
+    use crate::{MailDrainError, MailDrainKind, MailDrainStage, triage::replay::run};
+    use cynosure_contract::think::ThinkRequest;
+    use cynosure_llm_client::{ModelStep, Step, StepFuture, ToolMode, ToolTurn};
+    use rusqlite::Connection;
+    use std::{error::Error as _, path::PathBuf, sync::Mutex};
+
+    struct Model {
+        db: PathBuf,
+        letters: Mutex<Vec<String>>,
+    }
+
+    fn projections(db: &Connection) -> rusqlite::Result<i64> {
+        db.query_row(
+            "SELECT count(*) FROM chat_publication WHERE source LIKE 'decision/%'",
+            [],
+            |r| r.get(0),
+        )
+    }
+
+    const PRIVATE_ERROR: &str = "synthetic private diagnostic payload";
+    const FRONTIER_ID: &str = "synthetic-private-frontier-id";
+    impl ModelStep for Model {
+        fn step<'a>(
+            &'a self,
+            request: &'a ThinkRequest,
+            _: &'a [ToolTurn],
+            _: ToolMode,
+        ) -> StepFuture<'a> {
+            Box::pin(async move {
+                let Value::Record(event) = &request.inputs["event"] else {
+                    panic!("event record")
+                };
+                let Value::Text(id) = &event["id"] else {
+                    panic!("mail id")
+                };
+                self.letters.lock().unwrap().push(id.clone());
+                let hold = id == FRONTIER_ID;
+                let db = Connection::open(&self.db).unwrap();
+                if hold {
+                    // Install the fault before the plan is accepted, but trigger
+                    // it only on the later decision projection write.
+                    db.execute_batch(&format!(
+                        "CREATE TRIGGER stop_projection BEFORE INSERT ON chat_publication
+                         WHEN NEW.source LIKE 'decision/%'
+                         BEGIN SELECT RAISE(ABORT, '{PRIVATE_ERROR}'); END;"
+                    ))
+                    .unwrap();
+                } else if id == "middle" {
+                    assert_eq!(projections(&db).unwrap(), 1);
+                }
+                Ok(Step::Final(Value::Record(
+                    [
+                        ("summary".into(), text("Synthetic request")),
+                        ("links".into(), Value::List(vec![])),
+                        (
+                            "intent".into(),
+                            Value::Record(
+                                [
+                                    (
+                                        "kind".into(),
+                                        text(if hold { "decision" } else { "record" }),
+                                    ),
+                                    (
+                                        "message".into(),
+                                        text(if hold {
+                                            "Approve a synthetic request?"
+                                        } else {
+                                            ""
+                                        }),
+                                    ),
+                                    ("reference".into(), Value::Optional(None)),
+                                ]
+                                .into(),
+                            ),
+                        ),
+                    ]
+                    .into(),
+                )))
+            })
+        }
+    }
+
+    fs::create_dir_all("tmp")?;
+    let dir = tempfile::tempdir_in("tmp")?;
+    let archive = dir.path().join("synthetic.zip");
+    let db = dir.path().join("synthetic.sqlite");
+    // Make the held letter second, so the diagnostic ordinal cannot be
+    // confused with this invocation's number of successfully drained letters.
+    let csv = REPLAY_MAIL
+        .replace("2031-", "2026-")
+        .replace("b,2026-", &format!("{FRONTIER_ID},2026-"));
+    replay_archive(&archive, Some(&csv));
+    let model = Arc::new(Model {
+        db: db.clone(),
+        letters: Mutex::default(),
+    });
+
+    for boundary in ["PostRelease", "PreviousFrontier"] {
+        let error = run(&archive, &db, model.clone(), 3).await.unwrap_err();
+        let expected = format!(
+            "mail replay stopped before the next release: boundary={boundary} ordinal=2 release_committed=true stage=ChatSync kind=DatabaseConstraint"
+        );
+        assert_eq!(error.to_string(), expected);
+        assert_eq!(format!("{error:?}"), expected);
+        let drain = error
+            .source()
+            .unwrap()
+            .downcast_ref::<MailDrainError>()
+            .unwrap();
+        assert_eq!(drain.stage, MailDrainStage::ChatSync);
+        assert_eq!(drain.kind, MailDrainKind::DatabaseConstraint);
+        assert!(drain.source().is_none());
+        assert!(!expected.contains(PRIVATE_ERROR));
+        assert!(!expected.contains(FRONTIER_ID));
+
+        let conn = Connection::open(&db)?;
+        let count = |query| conn.query_row(query, [], |r| r.get::<_, i64>(0));
+        assert_eq!(count("SELECT released FROM demo_mail_replay_v1")?, 2);
+        assert_eq!(
+            count("SELECT count(*) FROM messages WHERE plugin='mail' AND direction='inbound'")?,
+            2
+        );
+        assert_eq!(
+            count("SELECT count(*) FROM mail_ingestion_v1 WHERE status='applied'")?,
+            2
+        );
+        assert_eq!(
+            count("SELECT count(*) FROM mail_ingestion_attempt_v1 WHERE status='accepted'")?,
+            2
+        );
+        assert_eq!(projections(&conn)?, 0);
+        assert_eq!(&*model.letters.lock().unwrap(), &["a", FRONTIER_ID]);
+    }
+
+    let conn = Connection::open(&db)?;
+    conn.execute_batch("DROP TRIGGER stop_projection")?;
+    for expected_new in [2, 0] {
+        let report = run(&archive, &db, model.clone(), 3).await?;
+        assert!(report.resumed);
+        assert_eq!(report.letters_released, expected_new);
+        assert_eq!(report.open_mail_authorities, 1);
+        assert_eq!(projections(&conn)?, 1);
+        assert_eq!(
+            &*model.letters.lock().unwrap(),
+            &["a", FRONTIER_ID, "middle", "end"]
+        );
+    }
+    Ok(())
+}
