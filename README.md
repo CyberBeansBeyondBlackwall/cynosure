@@ -214,6 +214,65 @@ The local browser server exposes a durable typed chat API alongside the
 existing Inbox. See [the chat API contract](docs/chat-api.md) for pagination,
 streaming, decisions, producer inputs, and downstream integration points.
 
+## Telegram notifications (opt-in)
+
+The web server never starts the Telegram worker. `just run-telegram` starts a
+separate worker for one already initialized user database. It sends only the
+short text a flow explicitly marks as a notification on a new chat message,
+plus a link to that message (and its page, if present). Replies, reads, edits,
+and decisions do not send anything by themselves. Keep notification text safe
+to display in Telegram; chat contents and drafts are not included automatically.
+
+For local verification, run `just test`. The Telegram tests use disposable
+synthetic databases and a loopback HTTP mock; they need no bot or network
+access outside the machine. To run the real worker, set these environment
+variables in its process (not in command-line arguments or a committed file):
+
+| Variable | Value |
+| --- | --- |
+| `CYNOSURE_TELEGRAM_ENABLED` | `1` to enable sending explicitly |
+| `CYNOSURE_TELEGRAM_DB` | Absolute path to the same initialized SQLite database the web host serves for this user |
+| `CYNOSURE_TELEGRAM_WEB_ORIGIN` | Bare HTTPS origin reachable by the recipient, with no path, query, fragment, or credentials |
+| `CYNOSURE_TELEGRAM_CHAT_ID` | Operator-approved numeric Telegram chat destination |
+| `CYNOSURE_TELEGRAM_BOT_TOKEN` | Bot token, injected privately into the environment |
+
+Run one worker per user database. Keep its configured origin and recipient
+paired with that database across restarts; outstanding notifications use the
+current configuration. First startup skips existing history. Later startups
+resume the independent Telegram cursor, including creations while the worker
+was stopped. To stop sending, stop the worker and remove its enable flag.
+
+**Delivery limits.** Telegram `sendMessage` has no idempotency key. The worker
+commits its position before attempting a send so a restart cannot retry an
+ambiguous request. A crash, timeout, rejection, or rate limit can therefore
+lose a notification; the original remains in web chat. The worker exits with
+a sanitized diagnostic on any failed attempt and resumes with subsequent
+events on restart. Do not rewind the cursor to recover a missed notification.
+A successful Bot API reply is not a receipt that the recipient saw it. The
+cursor guarantee assumes the same SQLite database is resumed, not restored
+from an older backup.
+
+### Test bot checklist
+
+Do not run a real send unless the operator has provided the test bot token,
+a sanctioned recipient, and an already accessible HTTPS origin serving the
+synthetic test user's chat UI. Do not expose the local mock-user server or use
+an imported customer database for this check.
+
+1. Open the test bot conversation as the approved recipient and press **Start**
+   if this is a private chat. Inject the variables above for the synthetic
+   database, start `just run-telegram`, and wait for `Telegram worker ready`.
+2. With the web tab closed, trigger a fresh synthetic urgent-decision flow that
+   explicitly supplies notification text and targets its card. Confirm that
+   exactly one Telegram message arrives with just the summary and link.
+3. Tap the link on the recipient device. Confirm the web UI opens the matching
+   message and decision page, not just the chat landing screen. A deep link
+   does not grant access; authenticate normally if the deployment requires it.
+4. Mark the message read or update the decision, publish a synthetic message
+   without notification opt-in, and restart the worker on the same database.
+   Confirm none of those actions re-sends the notice. Stop the worker and
+   remove the opt-in and token from the environment after the check.
+
 ## Entity profile API
 
 Chat uses its existing `TextPart` for inline entity links. See the

@@ -66,3 +66,7 @@ serve-web-ask-demo opt_in db entity zone port case: build-web
 # Replay a morning digest offline on a private, already imported database.
 serve-morning-digest opt_in db zone cron configure_at replay_at port draft="": build-web
     cargo run --manifest-path backend/Cargo.toml --locked -p cynosure-app --example morning_digest -- {{quote(opt_in)}} {{quote(db)}} {{quote(zone)}} {{quote(cron)}} {{quote(configure_at)}} {{quote(replay_at)}} {{quote(port)}} {{ if draft == "" { "" } else { quote(draft) } }}
+
+# Standalone opt-in worker; configuration is read only from the environment.
+run-telegram:
+    cargo run --manifest-path backend/Cargo.toml --locked -p cynosure-app --example telegram_notifications
