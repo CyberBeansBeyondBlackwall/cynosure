@@ -53,7 +53,7 @@ test("chat decisions use the real owners, preserve replies, refresh a stale tab,
     "aria-current",
     "page",
   );
-  await page.getByRole("button", { name: "2 решения ↑" }).click();
+  await page.getByRole("button", { name: "2 решения" }).click();
   await block(tag.message).getByRole("button", { name: "Обсудить" }).click();
   await expect(page.locator(".chat-reply")).toContainText("Добавить метку");
   await page.getByRole("textbox", { name: "Сообщение" }).fill("Да");
@@ -65,13 +65,13 @@ test("chat decisions use the real owners, preserve replies, refresh a stale tab,
   await block(tag.message)
     .getByRole("button", { name: "Да", exact: true })
     .click();
-  await expect(block(tag.message).getByText("✓ Одобрено")).toBeVisible();
+  await expect(block(tag.message).getByText("Одобрено")).toBeVisible();
   await stale
     .locator(`[data-page="${tag.page}"]`)
     .getByRole("button", { name: "Нет", exact: true })
     .click();
   await expect(stale.getByRole("alert")).toHaveText("Карточка уже изменилась.");
-  await expect(stale.getByText("✓ Одобрено")).toBeVisible();
+  await expect(stale.getByText("Одобрено")).toBeVisible();
   await expect(
     stale.getByRole("button", { name: "отменить", exact: true }),
   ).toHaveCount(0);
@@ -113,10 +113,15 @@ test("chat decisions use the real owners, preserve replies, refresh a stale tab,
     "data-state",
     "approved",
   );
-  await expect(page.getByRole("button", { name: /решени.* ↑/ })).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: /^[0-9]+ решени/ }),
+  ).toHaveCount(0);
   await expect(
     live.getByRole("button", { name: "изменить", exact: true }),
   ).toBeVisible();
+  await expect(
+    live.getByRole("button", { name: "изменить", exact: true }),
+  ).toHaveCSS("clip-path", /^polygon/);
   await expect(card.locator(".chat-outcome")).toContainText("Выполню в 12:01");
   const held = (await state()).decision;
   expect(held?.change_until).toBe(Date.parse("2026-12-08T12:01:00+03:00"));

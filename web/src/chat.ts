@@ -37,6 +37,8 @@ import {
   unread,
 } from "./chat-data";
 import { type DayDetails, dayView } from "./chat-day";
+import { chatIcon } from "./chat-icon";
+import { sheetDrag } from "./chat-sheet";
 import {
   activeLabel,
   overflowNote,
@@ -402,6 +404,7 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
     const modal = document.querySelector<HTMLDialogElement>(".chat-sheet");
     if (modal && !modal.open) modal.showModal();
   }
+  const dragSheet = sheetDrag(requestDismiss);
   function requestDismiss() {
     if (sheet?.kind === "offer") void saveRule("ask");
     else if (!ruleBusy) dismiss();
@@ -709,33 +712,66 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
     return h(
       "dialog.chat-sheet",
       {
-        attrs: { "aria-labelledby": "chat-sheet-title" },
+        attrs: {
+          "aria-labelledby": "chat-sheet-title",
+          "data-tall": !["decision-edit", "offer", "edit-rule"].includes(
+            open.kind,
+          ),
+        },
         on: {
           cancel: (e: Event) => {
             e.preventDefault();
             requestDismiss();
           },
           click: (e: MouseEvent) => {
-            if (e.target === e.currentTarget) requestDismiss();
+            if (e.target !== e.currentTarget) return;
+            const rect = (
+              e.currentTarget as HTMLElement
+            ).getBoundingClientRect();
+            if (
+              e.clientY < rect.top ||
+              e.clientY >= rect.bottom ||
+              e.clientX < rect.left ||
+              e.clientX >= rect.right
+            )
+              requestDismiss();
           },
         },
       },
       [
         h("div.chat-sheet-content", [
-          h("div.chat-sheet-handle", { attrs: { "aria-hidden": "true" } }),
-          h("div.chat-sheet-head", [
-            h("h2#chat-sheet-title", title),
-            sheetParents.length
-              ? button(
-                  `‹ ${sheetParents.at(-1)?.kind === "todo-lists" ? "Списки" : "Назад"}`,
-                  () => {
-                    sheet = sheetParents.pop() ?? null;
-                    render();
-                  },
-                )
-              : button("Закрыть", requestDismiss, ruleBusy),
+          h("div.chat-sheet-chrome", [
+            h("div.chat-sheet-handle", {
+              attrs: { "aria-hidden": "true" },
+              on: dragSheet,
+            }),
+            ...(sheetParents.length
+              ? [
+                  button(
+                    [
+                      chatIcon("left"),
+                      h(
+                        "span",
+                        sheetParents.at(-1)?.kind === "todo-lists"
+                          ? "Списки"
+                          : "Назад",
+                      ),
+                    ],
+                    () => {
+                      sheet = sheetParents.pop() ?? null;
+                      render();
+                      document.getElementById("chat-sheet-title")?.focus();
+                    },
+                  ),
+                ]
+              : []),
+            h(
+              "h2#chat-sheet-title",
+              { attrs: { tabindex: -1, autofocus: true } },
+              title,
+            ),
           ]),
-          ...content,
+          h("div.chat-sheet-body", { key: open.kind }, content),
         ]),
       ],
     );
@@ -1022,7 +1058,13 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
                   h(
                     "div.chat-pending",
                     { attrs: { "data-section": "decision" } },
-                    [button(pendingLabel(count), jumpPending, !firstPending())],
+                    [
+                      button(
+                        [h("span", pendingLabel(count)), chatIcon("up")],
+                        jumpPending,
+                        !firstPending(),
+                      ),
+                    ],
                   ),
                 ]
               : []),
@@ -1031,7 +1073,12 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
                   h(
                     "div.chat-pending.chat-todo-chip",
                     { attrs: { "data-section": "task" } },
-                    [button(activeLabel(todos.active), jumpTodo)],
+                    [
+                      button(
+                        [h("span", activeLabel(todos.active)), chatIcon("up")],
+                        jumpTodo,
+                      ),
+                    ],
                   ),
                 ]
               : []),
@@ -1046,47 +1093,49 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
                   ]),
                 ]
               : []),
-            ...(!reply && input.startsWith("/")
-              ? [
-                  h(
-                    "div.chat-views",
-                    views
-                      .filter(([command]) => command.startsWith(input))
-                      .map(([command, desc]) =>
-                        button(
-                          `${command} · ${desc}`,
-                          () => void submit(command),
-                          sending || !ready,
+            h("div.chat-composer-field", [
+              ...(!reply && input.startsWith("/")
+                ? [
+                    h(
+                      "div.chat-views",
+                      views
+                        .filter(([command]) => command.startsWith(input))
+                        .map(([command, desc]) =>
+                          button(
+                            [h("strong", command), h("span", desc)],
+                            () => void submit(command),
+                            sending || !ready,
+                          ),
                         ),
-                      ),
-                  ),
-                ]
-              : []),
-            h("div.chat-input", [
-              h("input", {
-                attrs: {
-                  placeholder: "Сообщение или /",
-                  "aria-label": "Сообщение",
-                  readonly: sending,
-                },
-                on: {
-                  input: (e: Event) => {
-                    input = (e.target as HTMLInputElement).value;
-                    render();
-                  },
-                },
-              }),
-              h(
-                "button.primary",
-                {
+                    ),
+                  ]
+                : []),
+              h("div.chat-input", [
+                h("input", {
                   attrs: {
-                    type: "submit",
-                    "aria-label": "Отправить",
-                    disabled: sending || !ready || !input.trim(),
+                    placeholder: "Сообщение или /",
+                    "aria-label": "Сообщение",
+                    readonly: sending,
                   },
-                },
-                "↑",
-              ),
+                  on: {
+                    input: (e: Event) => {
+                      input = (e.target as HTMLInputElement).value;
+                      render();
+                    },
+                  },
+                }),
+                h(
+                  "button.primary",
+                  {
+                    attrs: {
+                      type: "submit",
+                      "aria-label": "Отправить",
+                      disabled: sending || !ready || !input.trim(),
+                    },
+                  },
+                  [chatIcon("up")],
+                ),
+              ]),
             ]),
           ],
         ),

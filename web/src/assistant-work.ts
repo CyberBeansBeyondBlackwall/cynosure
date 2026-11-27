@@ -8,6 +8,7 @@ import type {
 } from "../generated/api";
 import { get, type Result, request } from "./api";
 import { rich, sectionTitle } from "./chat-cards";
+import { chatIcon } from "./chat-icon";
 import { alert, button } from "./ui";
 import "./assistant-work.css";
 
@@ -76,7 +77,9 @@ export function workView(
         subtitle(title),
         ...rows.map((row) =>
           h("div.work-row", { key: row.id }, [
-            h("span.work-mark", { attrs: { "aria-hidden": "true" } }, "✓"),
+            h("span.work-mark", { attrs: { "aria-hidden": "true" } }, [
+              chatIcon("check"),
+            ]),
             h("div", [
               row.mail
                 ? h("div", [

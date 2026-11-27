@@ -6,16 +6,30 @@ import { entityHref, value } from "./model";
 export type Send = (message: Message) => void;
 type Json = SlotEntry["value"] | undefined;
 export const button = (
-  text: string,
+  text: string | VNode[],
   click: () => void,
   disabled = false,
   primary = false,
 ) =>
-  h(
-    "button",
-    { attrs: { type: "button", disabled }, class: { primary }, on: { click } },
-    text,
-  );
+  typeof text === "string"
+    ? h(
+        "button",
+        {
+          attrs: { type: "button", disabled },
+          class: { primary },
+          on: { click },
+        },
+        text,
+      )
+    : h(
+        "button",
+        {
+          attrs: { type: "button", disabled },
+          class: { primary },
+          on: { click },
+        },
+        text,
+      );
 export const linkEntity = (id: string, label = id) =>
   h("a", { attrs: { href: entityHref(id) } }, label);
 export const muted = (text: string) => h("p.muted", text);

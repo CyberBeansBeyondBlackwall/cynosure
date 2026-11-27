@@ -87,7 +87,7 @@ for (const theme of ["dark", "light"] as const) {
     await expect(section.locator(".work-plan .work-mark")).toHaveText("14:50");
     await expect(section.getByRole("button", { name: person.name })).toHaveCSS(
       "text-decoration-style",
-      "dotted",
+      "dashed",
     );
     await expect(
       section.getByRole("button", { name: "Срок поставки" }),
@@ -104,7 +104,16 @@ for (const theme of ["dark", "light"] as const) {
     await expect(
       dialog.getByRole("button", { name: "Открыть сценарий" }),
     ).toBeHidden();
+    const frame = await dialog.boundingBox();
+    const handle = dialog.locator(".chat-sheet-handle");
+    const handleTop = (await handle.boundingBox())?.y;
     await dialog.locator("summary").click();
+    expect(await dialog.boundingBox()).toEqual(frame);
+    expect((await handle.boundingBox())?.y).toBe(handleTop);
+    await expect(dialog.locator(".chat-sheet-body")).toHaveCSS(
+      "overflow-y",
+      "auto",
+    );
     await expect(
       dialog.getByRole("button", { name: "Изменить", exact: true }),
     ).toBeVisible();

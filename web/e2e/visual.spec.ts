@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import type { ChatHistory } from "../generated/api";
 
 test("phone starts with local Oswald in both scripts and remembers the selected theme", async ({
   page,
@@ -68,7 +69,7 @@ test("phone starts with local Oswald in both scripts and remembers the selected 
     }
   }
   await switcher.focus();
-  await expect(switcher).toHaveCSS("outline-color", "rgb(255, 137, 148)");
+  await expect(switcher).toHaveCSS("outline-color", "rgb(255, 172, 180)");
   await page.keyboard.press("Space");
   await expect(switcher).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator("html")).toHaveCSS("color-scheme", "light");
@@ -80,3 +81,93 @@ test("phone starts with local Oswald in both scripts and remembers the selected 
   await page.reload();
   await expect(page.locator("html")).toHaveCSS("color-scheme", "dark");
 });
+
+for (const theme of ["dark", "light"] as const) {
+  test(`square containers, attached slash menu and sheet gestures in ${theme}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.route(/\/api\/chat\?/, async (route) => {
+      const response = await route.fetch();
+      const history: ChatHistory = await response.json();
+      // This fixture is independent of decision mutations in the real-backend tests.
+      for (const { body } of history.messages) {
+        if (body.kind !== "morning" && body.kind !== "decisions") continue;
+        for (const page of body.pages) {
+          if (page.card.draft) {
+            page.state = "pending";
+            page.editable = true;
+          }
+        }
+      }
+      await route.fulfill({ response, json: history });
+    });
+    await page.goto("/");
+    if (theme === "light")
+      await page.getByRole("button", { name: "Светлая тема" }).click();
+    const composer = page.getByRole("textbox", { name: "Сообщение" });
+    const send = page.getByRole("button", { name: "Отправить" });
+    await composer.fill("/раб");
+    await expect(send).toBeEnabled();
+    await expect(send).toHaveCSS("clip-path", /^polygon/);
+    await expect(send.locator("svg path")).toHaveAttribute(
+      "stroke-linecap",
+      "square",
+    );
+    const menu = page.locator(".chat-views");
+    const field = page.locator(".chat-input");
+    const command = menu.getByRole("button", { name: /^\/работа/ });
+    await expect(command.locator("strong")).toHaveText("/работа");
+    expect(await command.locator("span").textContent()).toBeTruthy();
+    const [menuBox, fieldBox] = await Promise.all([
+      menu.boundingBox(),
+      field.boundingBox(),
+    ]);
+    if (!menuBox || !fieldBox)
+      throw new Error("Menu or input has no layout box");
+    expect(menuBox.y + menuBox.height).toBe(fieldBox.y);
+    expect(menuBox.width).toBe(fieldBox.width);
+    await expect(menu).toHaveCSS("border-radius", "0px");
+    await expect(field).toHaveCSS("border-radius", "0px");
+    await page.keyboard.press("Tab");
+    await expect(send).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Shift+Tab");
+    await expect(command).toBeFocused();
+    await expect(command).toHaveCSS("outline-style", "solid");
+    await composer.fill("");
+    const edit = page.getByRole("button", { name: "редактировать" }).first();
+    const dialog = page.getByRole("dialog");
+    const open = async () => {
+      await edit.click();
+      await expect(dialog).toBeVisible();
+      await expect(dialog).toHaveCSS("border-radius", "0px");
+      await expect(dialog.getByRole("button", { name: "Закрыть" })).toHaveCount(
+        0,
+      );
+    };
+    await open();
+    await page.mouse.click(5, 40);
+    await expect(dialog).toHaveCount(0);
+    await open();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(edit).toBeFocused();
+    await open();
+    const handle = await dialog.locator(".chat-sheet-handle").boundingBox();
+    if (!handle) throw new Error("Sheet handle has no layout box");
+    const x = handle.x + handle.width / 2;
+    const y = handle.y + handle.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x, y + 12);
+    await page.mouse.up();
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toHaveCSS("transform", "none");
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x, y + 140, { steps: 8 });
+    await page.mouse.up();
+    await expect(dialog).toHaveCount(0);
+  });
+}

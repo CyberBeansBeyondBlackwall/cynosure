@@ -7,7 +7,7 @@
   margin-block: 8px;
 }
 .todo-label {
-  font: 500 0.76rem var(--display);
+  font: 500 12px var(--display);
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--muted);
@@ -28,7 +28,7 @@
 .todo-why {
   display: block;
   color: var(--muted);
-  font-size: 0.8rem;
+  font-size: 13px;
 }
 button.todo-box {
   flex: none;
@@ -38,8 +38,8 @@ button.todo-box {
   margin-top: 2px;
   padding: 0;
   line-height: 1;
-  border: 1px solid var(--muted);
-  border-radius: 2px;
+  border: 1px solid var(--control-line);
+  border-radius: 0;
   background: transparent;
   color: inherit;
 }
@@ -53,9 +53,6 @@ button.todo-box {
   border-color: transparent;
   color: var(--paper);
 }
-.todo-row:not([data-state="open"]) .todo-text {
-  color: var(--muted);
-}
 .todo-row[data-state="dropped"] .todo-text {
   text-decoration: line-through;
 }
@@ -65,8 +62,11 @@ button.todo-drop {
   color: var(--muted);
   border: 0;
   padding: 0 4px;
-  font-size: 1.15rem;
+  font-size: 15px;
   line-height: 1;
+}
+button.todo-drop:hover:not(:disabled) {
+  background: var(--sunk);
 }
 button.todo-link {
   color: inherit;
@@ -82,7 +82,7 @@ button.todo-person {
 }
 .todo-lists-summary {
   color: var(--muted);
-  font-size: 0.8rem;
+  font-size: 13px;
   margin-block: 6px 0;
 }
 .chat-todo-chip {
