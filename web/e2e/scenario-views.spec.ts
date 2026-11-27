@@ -123,4 +123,11 @@ test("approved JSON, offscreen attention receipt and new revert survive reload",
   await input.fill("/решения");
   await input.press("Enter");
   await expect(page.getByText("Нет решений.", { exact: true })).toBeVisible();
+  const day = page.waitForResponse((r) => r.url().includes("/api/chat/day"));
+  await input.fill("/де");
+  await page.getByRole("menuitem", { name: /^\/день/ }).click();
+  await day;
+  await expect(
+    page.locator(".chat-message").last().getByRole("heading", { name: "День" }),
+  ).toBeVisible();
 });

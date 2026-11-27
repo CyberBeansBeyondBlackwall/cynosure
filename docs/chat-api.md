@@ -156,5 +156,5 @@ approval and restore, rechecks the exact snapshot, and records a new activation.
 Reverting first enable disables the scenario. No run pin or approval gate is changed.
 
 `/решения` and `/сценарии` create linked service replies rendered in chat as live
-views. `/день` is not registered here: `calendar-groups` supplies the day result
-and renderer and should add its command to the same composer list once both exist.
+views. `/задачи`, `/списки` and `/день` come from `todo::command`; the «День» reply
+is drawn from `GET /api/chat/day`, see `entity-sheets.md`.
