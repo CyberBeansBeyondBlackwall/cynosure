@@ -477,3 +477,46 @@ fn unavailable_slot_and_changed_registration_fail_closed() {
 
 #[path = "support/slots.rs"]
 mod slots;
+
+#[test]
+fn tag_branch_selects_the_named_route_in_the_live_executor() {
+    use cynosure_flow_executor::checker::{Registry, check_json};
+    for (tag, payload, target) in [
+        ("continue", None, "next"),
+        ("review", Some(Box::new(text("synthetic"))), "inspect"),
+    ] {
+        let h = Harness::default();
+        let (exec, _) = h.wire(vec![]);
+        let id = RunId(format!("tag-{tag}"));
+        let checked = check_json(
+            r#"{
+          "trigger":{"kind":"manual"},"entry":"branch",
+          "nodes":{
+            "branch":{"kind":"tag_branch","variants":{"continue":null,"review":{"kind":"text"}}},
+            "inspect":{"kind":"timer","delay":{"amount":1,"unit":"milliseconds"}},
+            "next":{"kind":"timer","delay":{"amount":1,"unit":"milliseconds"}}
+          },
+          "control_edges":{
+            "continue":{"from":"branch","to":"next","route":{"tag":"continue"}},
+            "review":{"from":"branch","to":"inspect","route":{"tag":"review"}}
+          },"data_edges":[]
+        }"#,
+            &Registry::default(),
+        )
+        .unwrap();
+        let input = Value::Sum {
+            variant: tag.into(),
+            payload,
+        };
+        assert_eq!(
+            run(exec.start(
+                id.clone(),
+                checked.flow,
+                Start::Manual(Bindings::from([("condition".into(), input)]))
+            ))
+            .unwrap(),
+            ready_at("branch")
+        );
+        assert_eq!(poll(&exec, &id), ready_at(target));
+    }
+}

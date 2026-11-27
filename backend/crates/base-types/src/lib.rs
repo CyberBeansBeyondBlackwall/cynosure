@@ -4,7 +4,9 @@
 
 mod compatibility;
 mod components;
+mod schedule;
 mod slots;
+pub use schedule::{ScheduleCron, parse_schedule_cron, timer_delay_ms};
 
 pub use compatibility::{edge_is_compatible, value_matches_type};
 pub use components::{ComponentCatalog, ComponentError};

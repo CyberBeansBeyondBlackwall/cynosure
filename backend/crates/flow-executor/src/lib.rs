@@ -1,5 +1,7 @@
 #![doc = include_str!("../README.md")]
 
+pub mod checker;
+mod graph;
 mod plan;
 mod slots;
 mod state;
@@ -468,6 +470,15 @@ impl Executor {
                     _ => return Err(invalid("branch condition must be Bool")),
                 };
                 state.complete(route, Bindings::new())?;
+            }
+            Node::TagBranch { variants } => {
+                let Some(Value::Sum { variant, .. }) = inputs.get("condition") else {
+                    return Err(invalid("tag branch condition must be a sum"));
+                };
+                if !variants.contains_key(variant) {
+                    return Err(invalid("unknown tag branch variant"));
+                }
+                state.complete(ControlRoute::Tag(variant.clone()), Bindings::new())?;
             }
             Node::Timer { delay } => {
                 let deadline_ms = self

@@ -65,3 +65,96 @@ commits, even though only one transition wins. A crash can also repeat a model
 call using the same invocation. Plugins should deduplicate effects using the
 invocation reference; this crate does not guarantee exactly-once effects.
 Checkpoint contents are private, with no migration or compaction API.
+
+## Static admission for authored workflows
+
+Call the pure checker before accepting a draft into history, trying it, or
+showing it for enablement. It does not perform I/O or grant permission to run.
+This layer adds authoring policy to the structural checks shared with the live
+planner. Existing built-in flows still use `Executor::validate_flow`/`start`;
+those calls do **not** replace authoring admission.
+
+```rust
+use cynosure_flow_executor::checker::{Registry, check_flow, check_json};
+
+let document = r#"{
+  "trigger": {"kind": "manual"}, "entry": "choose",
+  "nodes": {
+    "choose": {"kind": "tag_branch", "variants": {"finish": null, "wait": {"kind": "text"}}},
+    "done": {"kind": "timer", "delay": {"amount": 0, "unit": "seconds"}},
+    "pause": {"kind": "timer", "delay": {"amount": 1, "unit": "seconds"}}
+  },
+  "control_edges": {
+    "finish": {"from": "choose", "to": "done", "route": {"tag": "finish"}},
+    "wait": {"from": "choose", "to": "pause", "route": {"tag": "wait"}}
+  },
+  "data_edges": []
+}"#;
+let registry = Registry::default(); // core-only graph; no plugin capabilities
+let checked = check_json(document, &registry).unwrap();
+assert!(checked.nodes["done"].terminal);
+assert!(checked.nodes["choose"].inputs.contains_key("condition"));
+let checked_again = check_flow(checked.flow, &registry).unwrap();
+assert_eq!(checked_again.nodes.len(), 3);
+```
+
+`check_json(&str, &Registry)` is the entry point for raw author input. It
+rejects duplicate and unknown fields and noncanonical representations; parsing
+into a permissive `Flow` first would throw away that evidence. It accepts at
+most 256 KiB and one JSON document; both functions limit graphs to 256 nodes
+and 2,048 edges of each kind. `check_flow(Flow, &Registry)` is for already
+constructed typed data. Success returns a serializable `CheckedFlow`: the graph,
+per-node port schemas, approval and wait information, terminal flags, plugin
+trigger payload schema (manual starts use the entry node's input ports), and
+slot checks that must wait for real data. `tag_branch` selects by tag; it
+neither extracts payloads nor coerces them. A Bool `branch` still uses the
+string routes `"true"` and `"false"`.
+
+Failure returns the first deterministic `Diagnostic`, not a list of cascading
+errors. Its `pointer` is an RFC 6901 JSON Pointer (empty for the document root).
+For a missing enum route it points to the branch node, since no missing edge
+exists to point to. For example, removing the `wait` edge from the graph above
+returns `code: "missing_routes"`, `node: "choose"`, `field: "control_edges"`,
+`pointer: "/nodes/choose"`, a message naming the missing route, and a repair hint.
+Use `code` in consumers rather than parsing message prose.
+
+### What the host must supply
+
+- Build `Registry.plugins` and `Registry.components` from the same trusted
+  installation the executor will use. Key `plugins` by plugin ID. For each
+  capability that may be used by authors, insert a `Capability` keyed by its
+  exact `NodeKey` into `Registry.capabilities`. An installed plugin that has
+  not been reviewed for authoring is not implicitly allowed. Populate the
+  metadata from handler behavior, not from the model, user request, node
+  labels, or the flow document. Treat any capability that *could* affect money
+  or budgets, personnel, customer commitments, or mail to leadership as
+  protected. Protected capabilities require trusted `CapabilityApproval::Required`
+  and `approval_supported: true`. That requires a host that freezes and presents
+  the actual invocation, not a branch that says it was approved. The author
+  can request extra approval on a supported capability, not remove registered
+  approval or compensate for missing protected policy. Core slot writes have
+  no reviewed authoring policy and are rejected.
+- Set `wait` only when the handler cannot continue without a real interruptible
+  human reply, event or positive timer. An ordinary async plugin call or model
+  call is not a wait. The core also recognizes its own event waits, positive
+  timers and per-invocation approval gates. Every structural cycle must cross
+  a wait, and every node must have a control path to a terminal. Neither
+  guarantee predicts that a human or event will respond or that a branch will
+  ever choose its exit.
+- Optionally supply `slot_facts` for the exact candidate graph. Each entry must
+  be a complete slot snapshot valid for **all** possible entity references from
+  the indicated manual port, event trigger, or node output; never reuse a fact
+  across a graph edit or infer one from a sample. With no such fact, the
+  checker verifies the nominal type, slot command support and selector, and
+  returns `deferred_slot_checks` rather than asserting existence or uniqueness.
+  The executor still resolves and checks each concrete entity on invocation.
+
+Write consumers should check the raw candidate before committing. Try should
+check the selected version against current trusted metadata, supply and validate
+actual event or manual values, and isolate effectful handlers independently.
+Propose should render the checked graph and bind any enablement to the exact
+reviewed revision; `CheckedFlow` is not an approval receipt. Recheck against
+current metadata on admission to execution. The checker does not install a
+schedule or route events, predict future cron occurrences, guarantee provider
+schema support, validate live handler/approver availability, or replace the
+runtime's per-invocation validation and approval.

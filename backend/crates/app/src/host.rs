@@ -237,20 +237,9 @@ impl Semantics for HostSemantics {
         now_ms: i64,
         delay: &DurationValue,
     ) -> std::result::Result<i64, String> {
-        let scale = match delay.unit.as_str() {
-            "milliseconds" => 1,
-            "seconds" => 1_000,
-            "minutes" => 60_000,
-            "hours" => 3_600_000,
-            _ => return Err("unsupported timer unit".into()),
-        };
-        delay
-            .amount
-            .as_i64()
-            .filter(|n| *n >= 0)
-            .and_then(|n| n.checked_mul(scale))
-            .and_then(|ms| now_ms.checked_add(ms))
-            .ok_or_else(|| "invalid timer delay".into())
+        cynosure_base_types::timer_delay_ms(delay)?
+            .checked_add(now_ms)
+            .ok_or_else(|| "timer deadline overflow".into())
     }
 
     fn freeze_for_approval(

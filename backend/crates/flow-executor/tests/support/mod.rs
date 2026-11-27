@@ -267,6 +267,7 @@ impl Semantics for Domain {
             {
                 Ok(())
             }
+            (Type::Sum(_), _) if cynosure_base_types::value_matches_type(value, schema) => Ok(()),
             _ => Err("unsupported or wrong value".into()),
         }
     }

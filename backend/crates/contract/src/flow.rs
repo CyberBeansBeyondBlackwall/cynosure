@@ -51,6 +51,11 @@ pub enum Node {
     SlotWrite { spec: SlotWriteSpec },
     /// Reads a Bool from `condition` and selects a true or false control edge.
     Branch,
+    /// Selects the named route for the tag of a closed sum on `condition`.
+    /// Payloads are not unpacked; normal data edges may still carry the sum.
+    TagBranch {
+        variants: BTreeMap<String, Option<crate::types::Type>>,
+    },
     /// Waits for a matching registered event and emits it on `event`.
     WaitForEvent { plugin: PluginId, event: EventName },
     /// Waits for at least this duration; the executor persists the deadline.
@@ -78,7 +83,8 @@ pub struct SlotNameOverride {
 
 /// Advances control after a node completes successfully; carries no values.
 /// Each route may select at most one outgoing edge for a node. Branch nodes
-/// require both true and false routes; other nodes use next or terminate.
+/// require both true and false routes; tag branches require one route per tag.
+/// Other nodes use next or terminate.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ControlEdge {
     pub from: NodeId,
@@ -86,12 +92,13 @@ pub struct ControlEdge {
     pub route: ControlRoute,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ControlRoute {
     Next,
     True,
     False,
+    Tag(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

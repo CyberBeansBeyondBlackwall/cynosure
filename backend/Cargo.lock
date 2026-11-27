@@ -284,7 +284,6 @@ dependencies = [
  "axum",
  "chrono",
  "chrono-tz",
- "croner",
  "csv",
  "cynosure-base-types",
  "cynosure-contract",
@@ -311,6 +310,7 @@ dependencies = [
 name = "cynosure-base-types"
 version = "0.1.0"
 dependencies = [
+ "croner",
  "cynosure-contract",
  "time",
 ]
@@ -329,9 +329,12 @@ dependencies = [
 name = "cynosure-flow-executor"
 version = "0.1.0"
 dependencies = [
+ "chrono-tz",
+ "cynosure-base-types",
  "cynosure-contract",
  "serde",
  "serde_json",
+ "serde_path_to_error",
 ]
 
 [[package]]

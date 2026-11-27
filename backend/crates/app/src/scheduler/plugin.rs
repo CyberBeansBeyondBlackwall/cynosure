@@ -7,10 +7,7 @@ use std::{
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use chrono_tz::Tz;
-use croner::{
-    Cron,
-    parser::{CronParser, Seconds, Year},
-};
+use cynosure_base_types::{ScheduleCron as Cron, parse_schedule_cron as parse};
 use cynosure_contract::{
     approval::CapabilityApproval,
     channel::NodeOutcome,
@@ -153,18 +150,6 @@ impl Scheduler {
         })
         .await?
     }
-}
-
-fn parse(expression: &str) -> std::result::Result<Cron, String> {
-    if expression.len() > 256 || expression.split_whitespace().count() != 5 {
-        return Err("expected a five-field cron expression of at most 256 bytes".into());
-    }
-    CronParser::builder()
-        .seconds(Seconds::Disallowed)
-        .year(Year::Disallowed)
-        .build()
-        .parse(expression)
-        .map_err(|e| format!("invalid cron expression: {e}"))
 }
 
 fn utc(ms: i64) -> std::result::Result<DateTime<Utc>, String> {
