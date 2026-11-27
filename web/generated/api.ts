@@ -75,7 +75,8 @@ export type ScenarioState = { enabled: boolean, graph: ScenarioGraph | null, };
 export type ScenarioGraph = { trigger: string, entry: number, steps: Array<ScenarioStep>, };
 export type ScenarioStep = { kind: string,
 /**
- * A short display line derived from the node's structure only.
+ * The node's title in the user's words when the author gave one,
+ * otherwise a short line derived from the node's structure only.
  */
 text: string | null,
 /**

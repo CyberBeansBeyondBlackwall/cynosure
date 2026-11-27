@@ -87,6 +87,7 @@ pub fn flow() -> Flow {
             },
             on: None,
         }],
+        titles: Default::default(),
     }
 }
 

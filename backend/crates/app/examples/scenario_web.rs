@@ -68,11 +68,11 @@ async fn main() -> cynosure_app::Result<()> {
     let document = serde_json::json!({
         "trigger": {"kind":"manual"}, "entry":"choose",
         "nodes": {
-            "choose":{"kind":"think","spec":{"task":"Synthetic private prompt","inputs":{},"response":{"kind":"bool"}}},
-            "check":{"kind":"branch"},
-            "classify":{"kind":"think","spec":{"task":"Synthetic classification prompt","inputs":{},"response":{"kind":"sum","data":{"confirm":null,"wait":null}}}},
+            "choose":{"kind":"think","spec":{"task":"Synthetic private prompt","inputs":{},"response":{"kind":"bool"}},"title":"Смотрю, ответил ли клиент"},
+            "check":{"kind":"branch","title":"Клиент ответил?"},
+            "classify":{"kind":"think","spec":{"task":"Synthetic classification prompt","inputs":{},"response":{"kind":"sum","data":{"confirm":null,"wait":null}}},"title":"Понимаю, согласен ли он"},
             "category":{"kind":"tag_branch","variants":{"confirm":null,"wait":null}},
-            "confirm":{"kind":"plugin","node":{"plugin":"fixture","name":"confirm"},"add_approval":false},
+            "confirm":{"kind":"plugin","node":{"plugin":"fixture","name":"confirm"},"add_approval":false,"title":"Подтверждаю клиенту срок"},
             "wait":{"kind":"timer","delay":{"amount":60,"unit":"seconds"}}
         },
         "control_edges": {

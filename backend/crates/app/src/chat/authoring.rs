@@ -7,6 +7,8 @@ use cynosure_contract::{
     think::{Think, ThinkRequest, ThinkSpec},
     types::{Bindings, Type, Value},
 };
+use std::collections::BTreeMap;
+
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
 
@@ -26,12 +28,13 @@ const TASK: &str = r#"Propose a standing inbound-mail notification rule in the u
 
 Operations:
 - {"op":"workflow_write","filter":{"field":"position","equals":"exact directory title"}} selects the single requested job title in directory_positions. Copy its title (the request may inflect or translate it). Only use a title whose has_unique_mailbox is true. The host resolves the current holder to a pinned sender mailbox and requires matching replay evidence. If the title is unclear, absent, shared or unconfirmed, ask for an explicit sender mailbox rather than guessing. Do not narrow group or affiliation requests to one job title.
-- {"op":"workflow_write","filter":{"field":"from_email","equals":"mailbox explicitly stated in the current user message"}} is for direct mailbox requests only, including answers to clarifications. Do not guess addresses. Both selectors use case-insensitive exact matching, ignoring outer whitespace. The host compiles and checks mail.received -> match -> branch -> web.notify (or no action).
+- {"op":"workflow_write","filter":{"field":"from_email","equals":"mailbox explicitly stated in the current user message"}} is for direct mailbox requests only, including answers to clarifications. Do not guess addresses. Both selectors use case-insensitive exact matching, ignoring outer whitespace. The host compiles and checks mail.received -> match -> matched -> route -> notify (or ignore).
+- Each workflow_write also takes "titles": a short Russian title for every compiled step, in the user's words, the way the step reads in the scenario graph, e.g. «Напоминаю владельцу». Use the keys match (e.g. «Смотрю, от кого письмо»), matched (e.g. «Письмо со склада?»), route, notify (e.g. «Показываю письмо в чате») and ignore. Plain text, one line, at most 60 characters, no markup or links. A diagnostic at /nodes/<step>/title names the title to fix.
 - {"op":"workflow_try"} simulates the latest checked write on bounded past mail, using no provider or live transports. Understand the counts; if they reveal a mistaken filter, fix and retry. An explicitly requested mailbox can have zero matches; for a position, unconfirmed replay evidence means clarify instead.
 - {"op":"workflow_propose"} requests a human approval card only for the latest checked write with a successful same-version trial. It stops this turn; never write a separate confirmation or try to approve it.
 - {"op":"workflow_git_log"} or {"op":"workflow_git_show"} inspect only the rule identified by the quoted chat link, if available. For an explicit request to undo a correction, {"op":"workflow_git_revert"} drafts the preceding attributed revision, if there is one. Trial and propose that draft as usual. For an initial rule with no prior revision, direct the user to disable it in profile; never disable it yourself. A correction without an attributable link must ask for the earlier message, not create a duplicate.
 
-Examples: 'Always show a chat notification as soon as the warehouse manager emails' -> workflow_write with position 'Warehouse Manager' if that title is listed with a unique mailbox, then workflow_try and workflow_propose. 'Notify me here every time ops@example.invalid writes' -> the same sequence with from_email 'ops@example.invalid'. 'Let me know when management writes' with no clear role -> ask which role/person. 'Did the logistics lead send anything today?' -> ordinary text, not a rule."#;
+Examples: 'Always show a chat notification as soon as the warehouse manager emails' -> workflow_write with position 'Warehouse Manager' (and titles) if that title is listed with a unique mailbox, then workflow_try and workflow_propose. 'Notify me here every time ops@example.invalid writes' -> the same sequence with from_email 'ops@example.invalid'. 'Let me know when management writes' with no clear role -> ask which role/person. 'Did the logistics lead send anything today?' -> ordinary text, not a rule."#;
 
 const MAX_TURNS: usize = 8;
 const MAX_ARGUMENT: usize = 2048;
@@ -43,7 +46,11 @@ const NOT_SAVED: &str =
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Tool {
     #[serde(rename = "workflow_write")]
-    Write { filter: Selector },
+    Write {
+        filter: Selector,
+        #[serde(default)]
+        titles: BTreeMap<String, String>,
+    },
     #[serde(rename = "workflow_try")]
     Try {},
     #[serde(rename = "workflow_propose")]
@@ -223,7 +230,7 @@ struct Turn<'a> {
 impl Turn<'_> {
     async fn call(&mut self, tool: Tool) -> Result<Option<Json>> {
         let receipt = match tool {
-            Tool::Write { filter } => self.select(filter)?,
+            Tool::Write { filter, titles } => self.select(filter, titles)?,
             Tool::Try {} => self.try_saved().await?,
             Tool::Propose {} => {
                 let (Some(version), Some(trial)) = (&self.version, &self.trial) else {
@@ -283,7 +290,7 @@ impl Turn<'_> {
         Ok(Some(receipt))
     }
 
-    fn select(&mut self, selector: Selector) -> Result<Json> {
+    fn select(&mut self, selector: Selector, titles: BTreeMap<String, String>) -> Result<Json> {
         self.version = None;
         self.trial = None;
         match selector {
@@ -293,7 +300,7 @@ impl Turn<'_> {
                         "directory title does not identify one confirmed mailbox; ask for clarification",
                     ));
                 };
-                let filter = Filter::from_email(mailbox.into());
+                let filter = Filter::from_email(mailbox.into()).with_titles(titles);
                 if !self.replay.iter().any(|event| filter.matches(event)) {
                     return Ok(error(
                         "directory mailbox has no matching historical mail; ask for clarification",
@@ -318,7 +325,7 @@ impl Turn<'_> {
                         "from_email requires a bare mailbox explicitly supplied in the current user message",
                     ));
                 };
-                self.write(Filter::from_email(address))
+                self.write(Filter::from_email(address).with_titles(titles))
             }
         }
     }

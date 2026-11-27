@@ -78,6 +78,7 @@ pub(super) fn flow() -> Flow {
         .collect(),
         control_edges: Default::default(),
         data_edges: vec![],
+        titles: Default::default(),
     };
     for (from, to, route) in [
         ("prepare", "extract", Next),

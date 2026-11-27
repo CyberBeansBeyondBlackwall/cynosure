@@ -123,7 +123,10 @@ per-node port schemas, approval and wait information, terminal flags, plugin
 trigger payload schema (manual starts use the entry node's input ports), and
 slot checks that must wait for real data. `tag_branch` selects by tag; it
 neither extracts payloads nor coerces them. A Bool `branch` still uses the
-string routes `"true"` and `"false"`.
+string routes `"true"` and `"false"`. Any node may carry an optional `title`, a
+short step name in the user's words for the scenario graph; when present it must
+be one non-empty plain line of at most 60 characters without markup or links
+(`invalid_title`). Titles never change what runs.
 
 Failure returns the first deterministic `Diagnostic`, not a list of cascading
 errors. Its `pointer` is an RFC 6901 JSON Pointer (empty for the document root).

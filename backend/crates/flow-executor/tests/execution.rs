@@ -186,6 +186,7 @@ fn required_send() -> (Flow, Vec<PluginRegistration>) {
         )]),
         control_edges: BTreeMap::new(),
         data_edges: vec![],
+        titles: Default::default(),
     };
     (flow, vec![mail])
 }
@@ -318,6 +319,7 @@ fn timer_and_event_survive_restart_and_keep_independent_cursors() {
             },
         )]),
         data_edges: vec![],
+        titles: Default::default(),
     };
     run(exec.start(id.clone(), flow, Start::Schedule)).unwrap();
     assert_eq!(
@@ -387,6 +389,7 @@ fn validation_precedes_effects_and_wrong_think_output_does_not_advance() {
         )]),
         control_edges: BTreeMap::new(),
         data_edges: vec![],
+        titles: Default::default(),
     };
     assert!(
         run(exec.start(

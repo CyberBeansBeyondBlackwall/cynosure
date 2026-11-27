@@ -627,3 +627,49 @@ fn slot_selectors_use_nominal_catalog_and_check_known_arrivals() {
     w["nodes"]["start"]["spec"]["value_schema"] = json!({"kind":"text"});
     pass(&w, &registry);
 }
+
+#[test]
+fn node_titles_are_optional_plain_short_lines() {
+    let registry = Registry::default();
+    let base = graph(json!({"start":timer(1)}), json!({}), json!([]));
+    let mut titled = base.clone();
+    titled["nodes"]["start"]["title"] = json!("Жду минуту");
+    pass(&titled, &registry);
+    let flow = check_json(&titled.to_string(), &registry).unwrap().flow;
+    assert_eq!(flow.titles["start"], "Жду минуту");
+    assert_eq!(serde_json::to_value(&flow).unwrap(), titled);
+    assert_eq!(parse(base.clone()).titles.len(), 0);
+    for bad in [
+        "  ",
+        "Жду\nминуту",
+        "<b>Жду</b>",
+        "**Жду**",
+        "[Жду](https://example.invalid)",
+        &"Жду ".repeat(20),
+    ] {
+        let mut v = base.clone();
+        v["nodes"]["start"]["title"] = json!(bad);
+        fail(
+            &v,
+            &registry,
+            Code::InvalidTitle,
+            Some("start"),
+            "/nodes/start/title",
+        );
+    }
+    let mut v = base.clone();
+    v["nodes"]["start"]["title"] = json!(1);
+    fail(
+        &v,
+        &registry,
+        Code::Schema,
+        Some("start"),
+        "/nodes/start/title",
+    );
+    let mut flow = parse(base);
+    flow.titles.insert("missing".into(), "Жду".into());
+    assert_eq!(
+        check_flow(flow, &registry).unwrap_err().code,
+        Code::UnknownNode
+    );
+}

@@ -95,8 +95,14 @@ test("approved JSON, offscreen attention receipt and new revert survive reload",
     ),
   ).toHaveCount(1);
   await expect(
-    graph.getByText(/^↺ снова → «Решаю: да или нет»$/),
+    graph.getByText(/^↺ снова → «Смотрю, ответил ли клиент»$/),
   ).toBeVisible();
+  // Titled steps read in the user's words; untitled ones keep generic text.
+  await expect(
+    graph.getByText("Подтверждаю клиенту срок", { exact: true }),
+  ).toBeVisible();
+  await expect(graph.getByText("Какой вариант?", { exact: true })).toBeVisible();
+  await expect(graph.getByText("fixture · confirm")).toHaveCount(0);
   await expect(graph.getByText(/^↪ дальше → «/)).toBeVisible();
   await expect(graph.getByText(/Synthetic .* prompt/)).toHaveCount(0);
   expect(

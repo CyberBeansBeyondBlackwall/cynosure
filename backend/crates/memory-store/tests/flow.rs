@@ -80,6 +80,7 @@ fn executor_retries_same_persisted_activation_after_checkpoint_failure() {
         .into(),
         control_edges: BTreeMap::new(),
         data_edges: vec![],
+        titles: Default::default(),
     };
     let unwired = make_executor();
     assert!(unwired.validate_flow(flow.clone()).is_err());

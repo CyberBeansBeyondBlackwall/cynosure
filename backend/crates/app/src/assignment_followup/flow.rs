@@ -319,6 +319,7 @@ pub(super) fn followup() -> Flow {
         nodes,
         control_edges,
         data_edges,
+        titles: Default::default(),
     }
 }
 

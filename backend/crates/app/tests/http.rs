@@ -231,6 +231,7 @@ async fn pending_approval_survives_restart_then_http_resumes_run() {
             .into(),
             control_edges: Default::default(),
             data_edges: vec![],
+            titles: Default::default(),
         },
         Start::Manual(
             [(
@@ -492,6 +493,7 @@ async fn ask_replies_survive_restart_and_resolve_only_the_exact_widget() {
                 .into(),
                 control_edges: Default::default(),
                 data_edges: vec![],
+                titles: Default::default(),
             },
             Start::Manual(
                 [(
@@ -679,6 +681,7 @@ async fn chat_replays_typed_flow_publication_and_receipts_across_restart() {
                     on: None,
                 })
                 .collect(),
+            titles: Default::default(),
         },
         Start::Manual(Default::default()),
     )
@@ -884,6 +887,7 @@ async fn chat_draft_yes_does_not_release_separate_exact_approval() {
                     on: None,
                 })
                 .collect(),
+            titles: Default::default(),
         },
         Start::Manual(Default::default()),
     )

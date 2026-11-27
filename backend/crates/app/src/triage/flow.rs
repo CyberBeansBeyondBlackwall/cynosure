@@ -80,6 +80,7 @@ pub(crate) fn configured_flow(profiled: bool) -> Flow {
         .into(),
         control_edges: Default::default(),
         data_edges: vec![],
+        titles: Default::default(),
     };
     for (from, to) in [
         ("unpack", "sender"),

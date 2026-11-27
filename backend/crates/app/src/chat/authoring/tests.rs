@@ -16,6 +16,8 @@ const OWNER: &str = "fixture-owner";
 const WRITE: &str = r#"{"op":"workflow_write","filter":{"field":"from_email","equals":"warehouse@example.invalid"}}"#;
 const WRITE_POSITION: &str =
     r#"{"op":"workflow_write","filter":{"field":"position","equals":" rEVIEWER "}}"#;
+const WRITE_POSITION_MARKUP: &str = r#"{"op":"workflow_write","filter":{"field":"position","equals":" rEVIEWER "},"titles":{"notify":"<b>Показываю</b>"}}"#;
+const WRITE_POSITION_TITLED: &str = r#"{"op":"workflow_write","filter":{"field":"position","equals":" rEVIEWER "},"titles":{"match":"Смотрю, от кого письмо","notify":"Показываю письмо в чате"}}"#;
 const TRY: &str = r#"{"op":"workflow_try"}"#;
 const PROPOSE: &str = r#"{"op":"workflow_propose"}"#;
 
@@ -181,7 +183,8 @@ async fn checked_trial_and_exact_yes_are_required_for_matching_mail() -> Result<
             r#"{"op":"workflow_write","filter":{"field":"sender_role","equals":"  "}}"#,
             "",
         ),
-        ("tool", WRITE_POSITION, "not allowed"),
+        ("tool", WRITE_POSITION_MARKUP, "not allowed"),
+        ("tool", WRITE_POSITION_TITLED, "/nodes/notify/title"),
         ("tool", PROPOSE, "checked"),
         ("tool", TRY, "successful trial"),
         ("tool", PROPOSE, "\"proposed_actions\":1"),
@@ -242,6 +245,9 @@ async fn checked_trial_and_exact_yes_are_required_for_matching_mail() -> Result<
         .chat
         .authored_turn_target(OWNER, link, i64::MAX)?
         .unwrap();
+    // The author's step titles reach the approved document for the graph.
+    let titled: cynosure_contract::flow::Flow = serde_json::from_str(&reviewed.snapshot.document)?;
+    assert_eq!(titled.titles["notify"], "Показываю письмо в чате");
     assert!(host.decide_workflow(OWNER, decision(link, 1)).await?);
     assert_eq!(
         host.workflow_rules(OWNER)?[0].version,

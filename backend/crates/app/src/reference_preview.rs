@@ -117,6 +117,7 @@ async fn start_review(host: &UserHost, id: RunId, draft: MessageDraft) -> Result
         .into(),
         control_edges: Default::default(),
         data_edges: vec![],
+        titles: Default::default(),
     };
     host.start(
         id,

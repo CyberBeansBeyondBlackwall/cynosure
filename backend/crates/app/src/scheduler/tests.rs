@@ -53,6 +53,7 @@ fn one_node(trigger: Trigger, node: Node) -> Flow {
         nodes: [("entry".into(), node)].into(),
         control_edges: BTreeMap::new(),
         data_edges: vec![],
+        titles: Default::default(),
     }
 }
 

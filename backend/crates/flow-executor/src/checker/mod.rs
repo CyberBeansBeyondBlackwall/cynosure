@@ -100,6 +100,8 @@ pub enum Code {
     Unreachable,
     NoTerminalPath,
     WaitFreeCycle,
+    /// A node title is blank, multi-line, too long or contains markup.
+    InvalidTitle,
 }
 
 /// The first actionable error, in deterministic order. Pointer is RFC 6901
@@ -132,6 +134,45 @@ pub(crate) fn at(
         message: message.into().into_boxed_str(),
         hint: None,
     }
+}
+
+// Titles are shown to the user as is, so they must be plain short text.
+fn check_titles(flow: &Flow) -> Result<(), Diagnostic> {
+    for (id, title) in &flow.titles {
+        if !flow.nodes.contains_key(id) {
+            return Err(node_at(
+                Code::UnknownNode,
+                id,
+                &["title"],
+                "a title names a node that is not in the flow",
+            ));
+        }
+        let text = title.trim();
+        let problem = if text.is_empty() {
+            "expected a non-empty title"
+        } else if title.chars().any(char::is_control) {
+            "expected a single-line title"
+        } else if text.chars().count() > MAX_TITLE_CHARS {
+            "expected at most 60 characters"
+        } else if markup(text) {
+            "expected plain text without markup or links"
+        } else {
+            continue;
+        };
+        let mut err = node_at(Code::InvalidTitle, id, &["title"], problem);
+        err.hint = Some(
+            "Name the step in a few plain words in the user's language, e.g. «Напоминаю владельцу»."
+                .into(),
+        );
+        return Err(err);
+    }
+    Ok(())
+}
+
+fn markup(text: &str) -> bool {
+    text.contains(['<', '>', '`', '*', '_', '#', '[', ']', '|'])
+        || text.contains("://")
+        || text.starts_with(['-', '+'])
 }
 
 pub(crate) fn node_at(
@@ -178,6 +219,8 @@ pub struct CheckedFlow {
 }
 
 const MAX_NODES: usize = 256;
+/// A title is one short phone line in the scenario graph.
+const MAX_TITLE_CHARS: usize = 60;
 const MAX_EDGES: usize = 2048;
 
 /// Check typed in-memory flow data. Use `check_json` for untrusted documents;
@@ -197,6 +240,7 @@ pub fn check_flow(flow: Flow, registry: &Registry) -> Result<CheckedFlow, Diagno
             ));
         }
     }
+    check_titles(&flow)?;
     let mut plan = Plan {
         flow,
         catalog: BTreeMap::new(),

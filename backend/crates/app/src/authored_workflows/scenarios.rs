@@ -41,7 +41,8 @@ pub struct ScenarioGraph {
 #[derive(Serialize, TS)]
 pub struct ScenarioStep {
     pub kind: String,
-    /// A short display line derived from the node's structure only.
+    /// The node's title in the user's words when the author gave one,
+    /// otherwise a short line derived from the node's structure only.
     pub text: Option<String>,
     /// The mandatory approval category, when the action belongs to one.
     pub protected: Option<String>,
@@ -95,10 +96,11 @@ fn graph(checked: CheckedFlow, prior: Option<&Flow>) -> ScenarioGraph {
                 let (kind, text) = describe(node, overview.approval_required);
                 ScenarioStep {
                     kind: kind.into(),
-                    text,
+                    text: flow.titles.get(id).cloned().or(text),
                     protected: overview.effect.and_then(category).map(Into::into),
                     changed: prior.is_some_and(|old| {
                         old.nodes.get(id) != Some(node)
+                            || old.titles.get(id) != flow.titles.get(id)
                             || !old
                                 .data_edges
                                 .iter()
@@ -261,11 +263,11 @@ mod tests {
         serde_json::json!({
             "trigger": {"kind":"manual"}, "entry":"choose",
             "nodes": {
-                "choose":{"kind":"think","spec":{"task":"Synthetic private prompt","inputs":{},"response":{"kind":"bool"}}},
-                "check":{"kind":"branch"},
-                "classify":{"kind":"think","spec":{"task":"Synthetic prompt","inputs":{},"response":{"kind":"sum","data":{"confirm":null,"wait":null}}}},
+                "choose":{"kind":"think","spec":{"task":"Synthetic private prompt","inputs":{},"response":{"kind":"bool"}},"title":"Смотрю, ответил ли клиент"},
+                "check":{"kind":"branch","title":"Клиент ответил?"},
+                "classify":{"kind":"think","spec":{"task":"Synthetic prompt","inputs":{},"response":{"kind":"sum","data":{"confirm":null,"wait":null}}},"title":"Понимаю, согласен ли он"},
                 "category":{"kind":"tag_branch","variants":{"confirm":null,"wait":null}},
-                "confirm":{"kind":"plugin","node":{"plugin":"fixture","name":"confirm"},"add_approval":false},
+                "confirm":{"kind":"plugin","node":{"plugin":"fixture","name":"confirm"},"add_approval":false,"title":"Подтверждаю клиенту срок"},
                 "wait":{"kind":"timer","delay":{"amount":delay,"unit":"minutes"}}
             },
             "control_edges": {
@@ -295,14 +297,16 @@ mod tests {
                 .position(|s| s.text.as_deref() == Some(text))
                 .unwrap_or_else(|| panic!("missing step {text}"))
         };
-        let choose = step("Решаю: да или нет");
+        let choose = step("Смотрю, ответил ли клиент");
+        // Untitled steps keep the generic structural text.
+        step("Какой вариант?");
         let wait = step("2 минуты");
         assert_eq!(shown.entry as usize, choose);
         assert_eq!(shown.trigger, "По запросу");
         // The cycle stays an edge back to the start; the layout draws it as ↺.
         assert_eq!(shown.steps[wait].kind, "Пауза");
         assert_eq!(shown.steps[wait].routes[0].to as usize, choose);
-        let confirm = &shown.steps[step("fixture · confirm")];
+        let confirm = &shown.steps[step("Подтверждаю клиенту срок")];
         assert_eq!(confirm.kind, "Ваше решение");
         assert_eq!(
             confirm.protected.as_deref(),

@@ -803,6 +803,7 @@ mod tests {
                     .into(),
                     control_edges: Default::default(),
                     data_edges: vec![],
+                    titles: Default::default(),
                 },
                 Start::Manual([("entity".into(), Value::EntityRef(entity.clone()))].into()),
             )

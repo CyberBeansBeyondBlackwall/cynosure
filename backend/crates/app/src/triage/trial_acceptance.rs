@@ -51,6 +51,7 @@ fn fixture() -> (Flow, Registry) {
         .into(),
         control_edges: Default::default(),
         data_edges: vec![],
+        titles: Default::default(),
     };
     super::flow::control(&mut flow, "classify", "needs-review", ControlRoute::Next);
     super::flow::data(&mut flow, "classify", "result", "needs-review", "condition");

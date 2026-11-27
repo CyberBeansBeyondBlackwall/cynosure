@@ -137,6 +137,7 @@ pub(crate) async fn create_event_schedule(
         .into(),
         control_edges: Default::default(),
         data_edges: vec![],
+        titles: Default::default(),
     };
     let status = host
         .start(

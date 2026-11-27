@@ -1,5 +1,5 @@
 //! Versioned, deterministic steps for checked inbound-mail notification graphs.
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use cynosure_contract::{
     ContractFuture,
@@ -20,6 +20,10 @@ const IGNORE: &str = "cynosure/mail-notify/v1/ignore";
 pub(crate) struct Filter {
     field: Field,
     equals: String,
+    /// The author's step titles by node ID, shown in the scenario graph. The
+    /// workflow checker validates them; they never change what runs.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    titles: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -45,7 +49,13 @@ impl Filter {
         Self {
             field: Field::FromEmail,
             equals,
+            titles: BTreeMap::new(),
         }
+    }
+
+    pub(crate) fn with_titles(mut self, titles: BTreeMap<String, String>) -> Self {
+        self.titles = titles;
+        self
     }
 
     pub(crate) fn matches(&self, event: &Value) -> bool {
@@ -146,6 +156,7 @@ impl Filter {
                 data("matched", "route", "condition"),
                 data("match", "notify", "message"),
             ],
+            titles: self.titles.clone(),
         })
     }
 

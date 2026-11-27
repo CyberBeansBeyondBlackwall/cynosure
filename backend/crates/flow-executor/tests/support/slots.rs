@@ -35,6 +35,7 @@ fn one(node: Node) -> Flow {
         nodes: BTreeMap::from([("entry".into(), node)]),
         control_edges: BTreeMap::new(),
         data_edges: vec![],
+        titles: Default::default(),
     }
 }
 

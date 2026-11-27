@@ -18,12 +18,79 @@ pub type NodeId = String;
 pub type ControlEdgeId = String;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "FlowDocument", into = "FlowDocument")]
 pub struct Flow {
     pub trigger: Trigger,
     pub entry: NodeId,
     pub nodes: BTreeMap<NodeId, Node>,
+    /// Optional short display titles in the user's words, such as
+    /// «Напоминаю владельцу». In JSON each one is the `title` of its node.
+    /// They never change what runs.
+    pub titles: BTreeMap<NodeId, String>,
     pub control_edges: BTreeMap<ControlEdgeId, ControlEdge>,
     pub data_edges: Vec<DataEdge>,
+}
+
+/// The JSON shape of [`Flow`]: a title is written on its node.
+#[derive(Serialize, Deserialize)]
+struct FlowDocument {
+    trigger: Trigger,
+    entry: NodeId,
+    nodes: BTreeMap<NodeId, TitledNode>,
+    control_edges: BTreeMap<ControlEdgeId, ControlEdge>,
+    data_edges: Vec<DataEdge>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct TitledNode {
+    #[serde(flatten)]
+    node: Node,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+}
+
+impl From<FlowDocument> for Flow {
+    fn from(document: FlowDocument) -> Self {
+        let mut titles = BTreeMap::new();
+        let nodes = document
+            .nodes
+            .into_iter()
+            .map(|(id, titled)| {
+                if let Some(title) = titled.title {
+                    titles.insert(id.clone(), title);
+                }
+                (id, titled.node)
+            })
+            .collect();
+        Self {
+            trigger: document.trigger,
+            entry: document.entry,
+            nodes,
+            titles,
+            control_edges: document.control_edges,
+            data_edges: document.data_edges,
+        }
+    }
+}
+
+impl From<Flow> for FlowDocument {
+    fn from(mut flow: Flow) -> Self {
+        let nodes = flow
+            .nodes
+            .into_iter()
+            .map(|(id, node)| {
+                let title = flow.titles.remove(&id);
+                (id, TitledNode { node, title })
+            })
+            .collect();
+        Self {
+            trigger: flow.trigger,
+            entry: flow.entry,
+            nodes,
+            control_edges: flow.control_edges,
+            data_edges: flow.data_edges,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

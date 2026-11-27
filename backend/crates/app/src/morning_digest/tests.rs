@@ -260,6 +260,7 @@ fn manual(key: NodeKey) -> Flow {
         .into(),
         control_edges: Default::default(),
         data_edges: vec![],
+        titles: Default::default(),
     }
 }
 

@@ -366,6 +366,7 @@ async fn typed_approve_value_without_browser_reply_cannot_move() -> Result<()> {
             nodes: [("move".into(), node)].into(),
             control_edges: Default::default(),
             data_edges: vec![],
+            titles: Default::default(),
         },
         Start::Manual(
             [

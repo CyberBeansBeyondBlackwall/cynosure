@@ -204,6 +204,7 @@ async fn main() -> Result<()> {
                 on: None,
             })
             .collect(),
+            titles: Default::default(),
         },
         Start::Manual(Bindings::new()),
     )

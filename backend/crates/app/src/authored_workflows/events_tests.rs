@@ -134,6 +134,7 @@ fn flow(plugin: &str, event: &str, schema: Type, message: &str) -> Flow {
             },
             on: None,
         }],
+        titles: Default::default(),
     }
 }
 

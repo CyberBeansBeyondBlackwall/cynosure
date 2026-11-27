@@ -86,5 +86,6 @@ pub(super) fn flow() -> Flow {
             on: None,
         })
         .collect(),
+        titles: Default::default(),
     }
 }
