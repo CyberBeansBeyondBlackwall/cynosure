@@ -7,12 +7,12 @@ use std::{
 };
 
 use cynosure_contract::chat::{
-    ChatAnswer, ChatBody, ChatDecision, ChatPageRevision, ChatSend, TextPart,
+    ChatAnswer, ChatDecision, ChatNotification, ChatPageRevision, ChatSend, TextPart,
 };
 use cynosure_llm_client::ChatGptThink;
 
 use super::*;
-use crate::{DemoClock, UserStorage, demo_import};
+use crate::{DemoClock, UserStorage, chat::ChatStore, demo_import};
 
 /// Executed by the local acceptance example, never by the served app.
 pub async fn accept_chat_mail_workflow(
@@ -102,22 +102,18 @@ pub async fn accept_chat_mail_workflow(
     if let Some(extra) = &page.card.extra {
         println!("{}", plain_text(extra));
     }
-    let notices = || -> Result<usize> {
-        Ok(host
-            .chat
-            .history(None, 16)?
-            .messages
-            .into_iter()
-            .filter(|m| matches!(m.body, ChatBody::Service { .. }))
-            .count())
-    };
+    // The scratch host only receives the selected events. Start after setup
+    // and consume each replay's new journal entries before injecting the next.
+    let mut cursor = history.cursor.parse()?;
     inbox
         .publish_event(mail::RECEIVED.into(), None, target.clone())
         .await?;
     for _ in 0..8 {
         host.drive_once().await;
     }
-    if notices()? != 0 || !host.workflow_rules(actor)?.is_empty() {
+    if !new_notifications(&host.chat, &mut cursor)?.is_empty()
+        || !host.workflow_rules(actor)?.is_empty()
+    {
         return Err("unexpected activation or notification before approval".into());
     }
     print!("Type YES to approve this exact card and replay the two selected events: ");
@@ -153,7 +149,7 @@ pub async fn accept_chat_mail_workflow(
     for _ in 0..8 {
         host.drive_once().await;
     }
-    if notices()? != 0 {
+    if !new_notifications(&host.chat, &mut cursor)?.is_empty() {
         return Err("nonmatching event produced a notification".into());
     }
     inbox
@@ -162,13 +158,33 @@ pub async fn accept_chat_mail_workflow(
     for _ in 0..8 {
         host.drive_once().await;
     }
-    if notices()? != 1 {
+    if new_notifications(&host.chat, &mut cursor)?.len() != 1 {
         return Err("expected exactly one matching notification".into());
     }
     println!(
         "PASS: no pre-approval or nonmatching notification; one matching notification after approval."
     );
     Ok(())
+}
+
+pub(super) fn new_notifications(
+    chat: &ChatStore,
+    cursor: &mut i64,
+) -> Result<Vec<ChatNotification>> {
+    let mut notifications = Vec::new();
+    loop {
+        let changes = chat.changes(*cursor, 128)?;
+        let Some(last) = changes.last() else {
+            return Ok(notifications);
+        };
+        *cursor = last.sequence.parse()?;
+        notifications.extend(
+            changes
+                .into_iter()
+                .filter(|change| change.created)
+                .filter_map(|change| change.notification),
+        );
+    }
 }
 
 fn plain_text(parts: &[TextPart]) -> String {

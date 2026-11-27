@@ -9,7 +9,7 @@ use cynosure_contract::{
     chat::{ChatAnswer, ChatBody, ChatDecision, ChatPageRevision, ChatSend, DecisionState, plain},
 };
 
-use super::*;
+use super::{evaluation::new_notifications, *};
 use crate::{DemoClock, NoModel, UserStorage, chat::step_replies};
 
 const OWNER: &str = "fixture-owner";
@@ -149,22 +149,6 @@ fn mail_value(address: &str, role: &str, subject: &str) -> Value {
             .collect(),
     )
 }
-fn notices(host: &UserHost) -> Result<Vec<String>> {
-    Ok(host
-        .chat
-        .history(None, 100)?
-        .messages
-        .into_iter()
-        .filter_map(|m| match m.body {
-            ChatBody::Service { text } | ChatBody::Assistant { text } => {
-                serde_json::to_string(&text).ok()
-            }
-            _ => None,
-        })
-        .filter(|s| s.contains("Новое письмо от"))
-        .collect())
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn checked_trial_and_exact_yes_are_required_for_matching_mail() -> Result<()> {
     let (dir, storage) = setup()?;
@@ -219,6 +203,25 @@ async fn checked_trial_and_exact_yes_are_required_for_matching_mail() -> Result<
             .await
             .is_err()
     );
+    host.chat.publish(
+        "stale-notification",
+        host.clock.now_ms(),
+        ChatBody::Assistant {
+            text: plain("stale notification"),
+        },
+        Some("stale notification".into()),
+        &[],
+    )?;
+    let mut cursor = host.chat.history(None, 0)?.cursor.parse()?;
+    host.chat.publish(
+        "ordinary-chat",
+        host.clock.now_ms(),
+        ChatBody::Assistant {
+            text: plain("Новое письмо от: ordinary chat, not a notification"),
+        },
+        None,
+        &[],
+    )?;
     mail.publish_event(
         "received".into(),
         None,
@@ -228,7 +231,7 @@ async fn checked_trial_and_exact_yes_are_required_for_matching_mail() -> Result<
     for _ in 0..7 {
         host.drive_once().await;
     }
-    assert!(notices(&host)?.is_empty());
+    assert!(new_notifications(&host.chat, &mut cursor)?.is_empty());
     let reviewed = host
         .chat
         .authored_turn_target(OWNER, link, i64::MAX)?
@@ -243,21 +246,32 @@ async fn checked_trial_and_exact_yes_are_required_for_matching_mail() -> Result<
             .await
             .is_err()
     );
-    for (address, role, subject) in [
-        ("other@example.invalid", "Reviewer", "live miss"),
-        (" TESTER@EXAMPLE.INVALID ", "Owner", "live match"),
-    ] {
-        mail.publish_event("received".into(), None, mail_value(address, role, subject))
-            .await?;
-    }
+    mail.publish_event(
+        "received".into(),
+        None,
+        mail_value("other@example.invalid", "Reviewer", "live miss"),
+    )
+    .await?;
     for _ in 0..8 {
         host.drive_once().await;
     }
-    let [notice]: [String; 1] = notices(&host)?
-        .try_into()
-        .expect("exactly one matching live notice");
-    assert!(notice.contains("live match"));
-    assert!(!notice.contains("private mail body"));
+    assert!(new_notifications(&host.chat, &mut cursor)?.is_empty());
+    mail.publish_event(
+        "received".into(),
+        None,
+        mail_value(" TESTER@EXAMPLE.INVALID ", "Owner", "live match"),
+    )
+    .await?;
+    for _ in 0..8 {
+        host.drive_once().await;
+    }
+    let [notice]: [cynosure_contract::chat::ChatNotification; 1] =
+        new_notifications(&host.chat, &mut cursor)?
+            .try_into()
+            .expect("exactly one matching live notice");
+    assert!(notice.text.contains("live match"));
+    assert!(!notice.text.contains("private mail body"));
+    assert!(new_notifications(&host.chat, &mut cursor)?.is_empty());
     Ok(())
 }
 
