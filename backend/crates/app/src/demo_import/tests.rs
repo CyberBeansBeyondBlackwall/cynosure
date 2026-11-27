@@ -609,11 +609,23 @@ async fn chronological_ingestion_bootstraps_drains_and_resumes() -> Result<()> {
     let db = temp.path().join("mail.sqlite");
     replay_archive(&archive, Some(&REPLAY_MAIL.replace("2031-", "2026-")));
     let model = Arc::new(Model::default());
-    let report = crate::triage::replay::run(&archive, &db, model.clone(), 3).await?;
+    let report =
+        crate::triage::replay::run_with_repeat_visibility(&archive, &db, model.clone(), 3, true)
+            .await?;
+    let visibility = report.repeat_visibility.as_ref().unwrap();
+    assert_eq!(visibility.len(), 4);
+    assert!(
+        visibility
+            .iter()
+            .all(|row| row.outcome == crate::triage::replay::VisibilityOutcome::Other)
+    );
     assert_eq!(report.letters_released, 4);
     assert!(!report.resumed);
     assert_eq!(&*model.0.lock().unwrap(), &["a", "b", "middle", "end"]);
-    let report = crate::triage::replay::run(&archive, &db, model.clone(), 3).await?;
+    let report =
+        crate::triage::replay::run_with_repeat_visibility(&archive, &db, model.clone(), 3, true)
+            .await?;
+    assert_eq!(report.repeat_visibility, Some(vec![]));
     assert_eq!(report.letters_released, 0);
     assert!(report.resumed);
     assert_eq!(model.0.lock().unwrap().len(), 4);
@@ -1173,6 +1185,11 @@ async fn chronological_ingestion_settles_past_long_shared_reply_history() -> Res
     let resumed = crate::triage::replay::run(&archive, &db, model.clone(), 3).await?;
     assert!(resumed.resumed);
     assert_eq!(resumed.letters_released, 0);
+    assert!(
+        serde_json::to_value(&resumed)?
+            .get("repeat_visibility")
+            .is_none()
+    );
     assert_eq!(model.0.load(Ordering::Relaxed), LETTERS);
     let conn = rusqlite::Connection::open(db)?;
     let applied: i64 = conn.query_row(

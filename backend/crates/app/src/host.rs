@@ -352,6 +352,7 @@ struct IngestionConfig<'a> {
     model: IngestionModel,
     max_steps: u32,
     intake: Option<&'a crate::demo_import::ReplayIntake>,
+    diagnose_repeat_visibility: bool,
 }
 
 impl UserHost {
@@ -398,6 +399,7 @@ impl UserHost {
                 model,
                 max_steps,
                 intake: None,
+                diagnose_repeat_visibility: false,
             },
         )
     }
@@ -407,6 +409,7 @@ impl UserHost {
         model: IngestionModel,
         max_steps: u32,
         intake: &crate::demo_import::ReplayIntake,
+        diagnose_repeat_visibility: bool,
     ) -> Result<Arc<Self>> {
         Self::open_ingestion_config(
             storage,
@@ -414,6 +417,7 @@ impl UserHost {
                 model,
                 max_steps,
                 intake: Some(intake),
+                diagnose_repeat_visibility,
             },
         )
     }
@@ -548,7 +552,10 @@ impl UserHost {
         let ingestion = ingestion
             .map(
                 |IngestionConfig {
-                     model, max_steps, ..
+                     model,
+                     max_steps,
+                     diagnose_repeat_visibility,
+                     ..
                  }| {
                     triage::ingest::Ingestion::open(
                         &mut channels,
@@ -556,6 +563,7 @@ impl UserHost {
                         model,
                         reader.clone(),
                         max_steps,
+                        diagnose_repeat_visibility,
                     )
                 },
             )

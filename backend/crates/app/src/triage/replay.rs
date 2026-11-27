@@ -21,11 +21,12 @@ use time::{
 use crate::{
     MailDrainError, Result, UserHost, UserStorage,
     demo_import::{self, ReplayIntake},
-    triage::ingest::recovery,
+    triage::ingest::{recovery, visibility},
 };
 
 const DB_APPLICATION_ID: i32 = 0x43595250; // CYRP
 const DECISION_LIMIT: usize = 64;
+pub use visibility::{RepeatVisibility, VisibilityOutcome};
 
 #[derive(Clone, Copy, Debug)]
 enum DrainBoundary {
@@ -74,6 +75,9 @@ pub struct Report {
     pub open_mail_authorities: usize,
     /// Repeats attached to the listed open authorities only.
     pub repeats_on_listed_authorities: u64,
+    /// Freshly researched deliveries in this invocation, in analysis order. No backfill.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repeat_visibility: Option<Vec<RepeatVisibility>>,
 }
 
 /// Replay December 7–9, 2026 inclusive (Moscow civil dates). Use the same
@@ -85,6 +89,17 @@ pub async fn run(
     db: &Path,
     model: Arc<dyn ModelStep>,
     max_steps: u32,
+) -> Result<Report> {
+    run_with_repeat_visibility(archive, db, model, max_steps, false).await
+}
+
+/// Opt in to counts and outcomes only; no authority IDs, text, or stored trace.
+pub async fn run_with_repeat_visibility(
+    archive: &Path,
+    db: &Path,
+    model: Arc<dyn ModelStep>,
+    max_steps: u32,
+    diagnose_repeat_visibility: bool,
 ) -> Result<Report> {
     let db = std::path::absolute(db)?;
     prepare_db(&db)
@@ -113,8 +128,14 @@ pub async fn run(
     if let Some(receipt) = &last {
         clock.set(receipt.received_at);
     }
-    let host = UserHost::open_replay_ingestion(&storage, model, max_steps, &intake)
-        .map_err(|_| "cannot open mail ingestion host")?;
+    let host = UserHost::open_replay_ingestion(
+        &storage,
+        model,
+        max_steps,
+        &intake,
+        diagnose_repeat_visibility,
+    )
+    .map_err(|_| "cannot open mail ingestion host")?;
     if let Some(receipt) = &last {
         host.drain_mail().await.map_err(|drain| ReplayDrainError {
             boundary: DrainBoundary::PreviousFrontier,
@@ -169,7 +190,7 @@ pub async fn retry_frontier(
         .filter(|r| r.archive_id == expected_id)
         .ok_or("requested letter is not the replay frontier")?;
     clock.set(receipt.received_at);
-    let host = UserHost::open_replay_ingestion(&storage, model, max_steps, &intake)
+    let host = UserHost::open_replay_ingestion(&storage, model, max_steps, &intake, false)
         .map_err(|_| "cannot open mail ingestion host")?;
     recovery::retry(&host, &intake, expected_id).await?;
     report(&host, 0, true).await
@@ -181,6 +202,7 @@ async fn report(host: &UserHost, letters_released: usize, resumed: bool) -> Resu
         .await
         .map_err(|_| "cannot summarize outstanding mail authorities")?;
     Ok(Report {
+        repeat_visibility: visibility::read_report(host).await?,
         letters_released,
         resumed,
         open_mail_authorities: decisions.len(),

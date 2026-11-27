@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use cynosure_app::Result;
 
-const REPLAY_USAGE: &str = "Usage: replay_email_ingestion --live-chatgpt ARCHIVE --db PATH [--retry-frontier ARCHIVE_ID]\nRetry only the named failed original; on success run again without the retry flag to continue.";
+const REPLAY_USAGE: &str = "Usage: replay_email_ingestion --live-chatgpt ARCHIVE --db PATH [--repeat-visibility | --retry-frontier ARCHIVE_ID]\n--repeat-visibility adds redacted counts and outcomes for newly researched deliveries only.\nRetry only the named failed original; on success run again without the retry flag to continue.";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -20,8 +20,10 @@ async fn main() -> Result<()> {
         return Err(REPLAY_USAGE.into());
     }
     let db = args.next().ok_or(REPLAY_USAGE)?;
-    let retry = match args.next().as_deref() {
-        None => None,
+    let option = args.next();
+    let repeat_visibility = option.as_deref() == Some("--repeat-visibility");
+    let retry = match option.as_deref() {
+        None | Some("--repeat-visibility") => None,
         Some("--retry-frontier") => Some(
             args.next()
                 .filter(|id| !id.trim().is_empty())
@@ -49,11 +51,12 @@ async fn main() -> Result<()> {
         )
         .await?
     } else {
-        replay::run(
+        replay::run_with_repeat_visibility(
             archive.as_ref(),
             db.as_ref(),
             Arc::new(model),
             REPLAY_MAX_STEPS,
+            repeat_visibility,
         )
         .await?
     };

@@ -95,6 +95,7 @@ impl Letter {
 #[derive(Clone)]
 enum Reply {
     Decision(&'static str),
+    DecisionWithoutLookup(&'static str),
     JoinObserved,
     JoinUnobserved(String),
     JoinAfterApproval,
@@ -152,7 +153,10 @@ impl ModelStep for Script {
                         id: letter.source(),
                     },
                 }];
-                if !matches!(reply, Reply::JoinUnobserved(_)) {
+                if !matches!(
+                    reply,
+                    Reply::JoinUnobserved(_) | Reply::DecisionWithoutLookup(_)
+                ) {
                     calls.push(ToolCall {
                         id: "decisions".into(),
                         tool: MemoryTool::FindOpenMailDecisions {
@@ -170,7 +174,10 @@ impl ModelStep for Script {
             };
             assert_eq!(turn[0].output["ok"], true);
             assert_eq!(turn[0].output["result"], letter.body);
-            let candidates = if matches!(reply, Reply::JoinUnobserved(_)) {
+            let candidates = if matches!(
+                reply,
+                Reply::JoinUnobserved(_) | Reply::DecisionWithoutLookup(_)
+            ) {
                 assert_eq!(turn.len(), 1);
                 &[][..]
             } else {
@@ -201,6 +208,7 @@ impl ModelStep for Script {
                     }
                     ("decision", question, None)
                 }
+                Reply::DecisionWithoutLookup(question) => ("decision", question, None),
                 Reply::JoinUnobserved(reference) => ("join", "Same terms", Some(reference)),
                 Reply::JoinObserved | Reply::JoinAfterApproval => {
                     let [candidate] = candidates else {
@@ -381,21 +389,33 @@ async fn repeats_join_one_frozen_card_and_changed_terms_open_another() -> Result
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn identical_text_is_evidence_not_authority_to_join() -> Result<()> {
-    for (letter, reply, expected_question) in [
+    use super::visibility::{RepeatVisibility, VisibilityOutcome::*};
+    for (letter, reply, expected_question, observed, outcome) in [
         // Same request and scope. The script explicitly identifies the observed authority.
-        (SAME_BODY, Reply::JoinObserved, None),
+        (SAME_BODY, Reply::JoinObserved, None, 1, JoinedObservedRef),
         // Same delivery evidence, but the script proposes a different action instead.
         // This reproduces a split even with a successful lookup, not why a model split.
         (
             SAME_BODY,
             Reply::Decision("Approve paying the $120 deposit now?"),
             Some("Approve paying the $120 deposit now?"),
+            1,
+            SeparateApprovalPending,
+        ),
+        (
+            SAME_BODY,
+            Reply::DecisionWithoutLookup("Approve paying the $120 deposit now?"),
+            Some("Approve paying the $120 deposit now?"),
+            0,
+            SeparateApprovalPending,
         ),
         // Same words, independent requester and budget. Not evidence of the same obligation.
         (
             OTHER_REQUESTER,
             Reply::Decision("Approve $120 against Events' budget?"),
             Some("Approve $120 against Events' budget?"),
+            1,
+            SeparateApprovalPending,
         ),
     ] {
         let (_dir, storage) = storage()?;
@@ -403,7 +423,14 @@ async fn identical_text_is_evidence_not_authority_to_join() -> Result<()> {
             (ORIGINAL, Reply::Decision(ORIGINAL_QUESTION)),
             (letter, reply),
         ]);
-        let host = UserHost::open_ingestion(&storage, model.clone(), 2)?;
+        let mut host = UserHost::open_ingestion(&storage, model.clone(), 2)?;
+        assert!(super::visibility::read_report(&host).await?.is_none());
+        Arc::get_mut(&mut host)
+            .unwrap()
+            .ingestion
+            .as_mut()
+            .unwrap()
+            .visibility = Some(Mutex::default());
         let original_run = deliver(&host, &storage, ORIGINAL).await?;
         let original = host.list_mail_decisions(2).await?.pop().unwrap();
         let original_page = host.chat.pending_pages()?.pop().unwrap();
@@ -422,6 +449,34 @@ async fn identical_text_is_evidence_not_authority_to_join() -> Result<()> {
         let retained_page = pages.iter().find(|p| p.id == original_page.id).unwrap();
         assert_eq!(retained_page.card, original_page.card);
         assert_eq!(retained_page.revision, original_page.revision);
+
+        let visibility = super::visibility::read_report(&host).await?.unwrap();
+        assert_eq!(
+            visibility,
+            [
+                RepeatVisibility {
+                    prior_live_refs: 0,
+                    lookup_refs: 0,
+                    successful_lookup_pages: 1,
+                    returned_prior_refs: 0,
+                    outcome: SeparateApprovalPending
+                },
+                RepeatVisibility {
+                    prior_live_refs: 1,
+                    lookup_refs: 1,
+                    successful_lookup_pages: observed,
+                    returned_prior_refs: observed,
+                    outcome
+                },
+            ]
+        );
+        assert_eq!(
+            serde_json::to_value(&visibility[0])?,
+            serde_json::json!({
+                "prior_live_refs": 0, "lookup_refs": 0, "successful_lookup_pages": 1,
+                "returned_prior_refs": 0, "outcome": "separate_approval_pending"
+            })
+        );
 
         if let Some(question) = expected_question {
             assert_eq!(decisions.len(), 2);

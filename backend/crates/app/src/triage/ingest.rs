@@ -1,6 +1,7 @@
 //! Observed per-letter research, run by a trusted plugin in the mail executor.
 mod effects;
 pub(crate) mod recovery;
+pub(super) mod visibility;
 pub(super) use effects::register_component;
 
 use std::{
@@ -105,6 +106,7 @@ pub(crate) struct Ingestion {
     endpoint: PluginEndpoint,
     think: MemoryThink,
     db: Mutex<Connection>,
+    pub(super) visibility: Option<Mutex<Vec<visibility::Observation>>>,
     recovery_permit: Mutex<Option<RunId>>,
 }
 
@@ -149,6 +151,7 @@ impl Ingestion {
         model: Arc<dyn ModelStep>,
         reader: MemoryReader,
         steps: u32,
+        diagnose_repeat_visibility: bool,
     ) -> Result<Self> {
         let endpoint = channels.register(
             PluginRegistration {
@@ -182,6 +185,7 @@ impl Ingestion {
         );",
         )?;
         Ok(Self {
+            visibility: diagnose_repeat_visibility.then(Mutex::default),
             recovery_permit: Mutex::default(),
             endpoint,
             think: MemoryThink::open(model, reader, steps)?,
@@ -303,6 +307,7 @@ impl Ingestion {
             )?;
             return Ok(failed(&reason));
         }
+        let mut visibility = None;
         let plan = if let Some(saved) = saved {
             serde_json::from_str(&saved)?
         } else {
@@ -315,6 +320,7 @@ impl Ingestion {
                 .into_iter()
                 .flatten()
                 .collect::<Vec<_>>();
+            let lookup_refs = lookup.len();
             let attempt = {
                 let mut db = self.db.lock().expect("mail ingestion db");
                 let tx = db.transaction()?;
@@ -393,6 +399,17 @@ impl Ingestion {
                     },
                 )
                 .await;
+            if self.visibility.is_some()
+                && let Some(plan) = &checked
+            {
+                visibility = Some(visibility::Observation::new(
+                    cmd.invocation().run.clone(),
+                    decisions.len(),
+                    lookup_refs,
+                    &observed.evidence,
+                    &plan.intent,
+                ));
+            }
             let elapsed = elapsed_ms(start.elapsed());
             let turns = observed
                 .turns
@@ -471,6 +488,12 @@ impl Ingestion {
                 "UPDATE mail_ingestion_v1 SET status='applied' WHERE source=?1",
                 [source],
             )?;
+        }
+        if let (Some(buffer), Some(observation)) = (&self.visibility, visibility) {
+            buffer
+                .lock()
+                .expect("replay visibility buffer")
+                .push(observation);
         }
         Ok(match plan.intent {
             Intent::Join { .. } => outcome(event, "joined", "", false),
