@@ -11,6 +11,8 @@ CREATE INDEX IF NOT EXISTS chat_event_id ON chat_event(id,seq DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS chat_creation ON chat_event(id) WHERE position=seq;
 CREATE VIEW IF NOT EXISTS chat_current AS
     SELECT e.* FROM chat_event e WHERE e.seq=(SELECT MAX(seq) FROM chat_event WHERE id=e.id);
+-- Server-built Assistant Work evidence as shown at the time of the command.
+CREATE TABLE IF NOT EXISTS chat_assistant_work (message TEXT PRIMARY KEY NOT NULL, report TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS chat_publication (source TEXT PRIMARY KEY, message TEXT NOT NULL UNIQUE);
 CREATE TABLE IF NOT EXISTS chat_binding (page TEXT PRIMARY KEY, message TEXT NOT NULL, source TEXT NOT NULL UNIQUE, reversal INTEGER);
 -- Each move leaves a page-specific address, effective at the new morning's creation.

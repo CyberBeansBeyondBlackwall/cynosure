@@ -77,11 +77,15 @@ const instant = (m: ChatMessage) => new Date(Number(m.at_ms));
 export function mountChat(paint: (v: VNode, profile: VNode) => void) {
   const log = chatLog();
   const selected = new Map<string, string>();
-  const workReports = new Map<string, Result<AssistantWork>>();
-  const workTurns: { key: number; result: Result<AssistantWork> }[] = [];
-  async function loadWork(id: string) {
-    workReports.set(id, await workApi.report(id));
+  const workReports = new Map<string, Result<AssistantWork> | undefined>();
+  async function loadWork(id: string, saved = false) {
+    workReports.set(id, undefined);
+    const report = await (saved ? workApi.savedReport(id) : workApi.report(id));
+    if (!active) return;
+    const follow = saved && atEnd();
+    workReports.set(id, report);
     render();
+    if (follow) end();
   }
   async function openWork(next: WorkSheet) {
     show(next);
@@ -369,22 +373,6 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
     }
     error = null;
     sending = true;
-    if (text === "/работа" && !reply) {
-      render();
-      const result = await workApi.report(null);
-      if (!active) return;
-      sending = false;
-      if (!result.ok) error = result.message;
-      else {
-        workTurns.push({ key: workTurns.length, result });
-        input = "";
-        const field = composer();
-        if (field) field.value = "";
-      }
-      render();
-      end();
-      return;
-    }
     const respondingTo = reply;
     if (!reply && (text === "/задачи" || text === "/списки"))
       void refreshTodos();
@@ -788,6 +776,10 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
       command === "/списки" &&
       body.kind === "service" &&
       plain(body.text) === "Списки";
+    const workCommand =
+      command === "/работа" &&
+      body.kind === "service" &&
+      plain(body.text) === "Работа ассистента";
     const deck = () =>
       decisionDeck(pages(message.body), selected.get(id), {
         profile,
@@ -883,12 +875,21 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
         sectionTitle("Списки", "task"),
         ...todoLists(todos, todoActions(id)),
       ]);
-    const linked = todoCommand || listCommand ? null : message.reply_to;
+    if (workCommand)
+      content = workView(
+        workReports.get(id),
+        profile,
+        openWork,
+        () => void loadWork(id, true),
+      );
+    const linked =
+      todoCommand || listCommand || workCommand ? null : message.reply_to;
     const widget =
       body.kind === "morning" ||
       body.kind === "decisions" ||
       todoCommand ||
-      listCommand;
+      listCommand ||
+      workCommand;
     return h(
       "article.chat-message",
       {
@@ -901,8 +902,12 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
         class: { "chat-user": isUser, "chat-service": isService && !widget },
         hook: {
           insert: () => {
-            if (body.kind === "service") void loadRuleLinks(message.id);
-            if (body.kind === "morning") void loadWork(message.id);
+            if (body.kind === "service" && !workCommand) void loadRuleLinks(id);
+            if (body.kind === "morning" || workCommand)
+              void loadWork(id, workCommand);
+          },
+          postpatch: () => {
+            if (workCommand && !workReports.has(id)) void loadWork(id, true);
           },
         },
       },
@@ -969,20 +974,6 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
         rows.push(h("div.chat-date", { key: `date-${m.id}` }, day));
       }
       rows.push(messageView(m));
-    }
-    for (const turn of workTurns) {
-      rows.push(
-        h(
-          "article.chat-message.chat-user",
-          { key: `work-command-${turn.key}` },
-          [h("div.chat-bubble", "/работа")],
-        ),
-        h("article.chat-message", { key: `work-result-${turn.key}` }, [
-          h("div.chat-bubble.chat-widget", [
-            workView(turn.result, profile, openWork, () => {}),
-          ]),
-        ]),
-      );
     }
     const count = log.pendingCount;
     paint(

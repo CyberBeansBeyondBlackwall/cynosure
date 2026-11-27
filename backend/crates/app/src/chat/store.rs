@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior::Immediate, pa
 use uuid::Uuid;
 
 use super::Authority;
-use crate::Result;
+use crate::{Result, assistant_work::AssistantWork};
 
 /// One journal per provisioned user database. The latest version of each
 /// message is projected from its journal; nothing restores from process state.
@@ -127,6 +127,60 @@ impl ChatStore {
             }
             Ok(Some(user))
         })
+    }
+
+    /// Like the to-do commands, this is a linked service reply rather than
+    /// a turn for the model. The typed report commits with both chat rows.
+    pub(crate) fn send_assistant_work(
+        &self,
+        at: i64,
+        text: String,
+        report: AssistantWork,
+    ) -> Result<ChatMessage> {
+        self.write(|db| {
+            let user = insert(
+                db,
+                at,
+                ChatBody::User {
+                    text,
+                    read_by_assistant: true,
+                    reaction: None,
+                },
+                None,
+                None,
+            )?;
+            let result = insert(
+                db,
+                at,
+                ChatBody::Service {
+                    text: plain("Работа ассистента"),
+                },
+                Some(ChatLink {
+                    message: user.id,
+                    page: None,
+                }),
+                None,
+            )?;
+            db.execute(
+                "INSERT INTO chat_assistant_work (message, report) VALUES (?1, ?2)",
+                params![result.id.0.to_string(), serde_json::to_string(&report)?],
+            )?;
+            Ok(user)
+        })
+    }
+
+    pub(crate) fn assistant_work(&self, id: MessageId) -> Result<Option<AssistantWork>> {
+        let db = self.0.lock().expect("chat database lock");
+        let report: Option<String> = db
+            .query_row(
+                "SELECT report FROM chat_assistant_work WHERE message=?1",
+                [id.0.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(report
+            .map(|report| serde_json::from_str(&report))
+            .transpose()?)
     }
 
     pub(crate) fn read(&self, id: MessageId) -> Result<Option<ChatMessage>> {

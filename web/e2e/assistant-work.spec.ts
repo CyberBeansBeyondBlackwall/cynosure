@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import type { AssistantWork, ChatHistory } from "../generated/api";
 
 for (const theme of ["dark", "light"] as const) {
-  test(`work report links, shutter and plan at 390×844 in ${theme}`, async ({
+  test(`synthetic work report links, bulk groups and plan at 390×844 in ${theme}`, async ({
     page,
   }) => {
     const text = (value: string) => [{ kind: "text" as const, text: value }];
@@ -130,13 +130,54 @@ for (const theme of ["dark", "light"] as const) {
       dialog.getByRole("heading", { name: scenario.title }),
     ).toBeVisible();
     await page.keyboard.press("Escape");
-    const composer = page.locator(".chat-compose input");
-    await composer.fill("/работа");
-    await composer.press("Enter");
-    await expect(section).toHaveCount(2);
-    await expect(section.last().getByText("14:50")).toBeVisible();
     expect(
       await page.locator(".chat-thread").evaluate((el) => el.scrollWidth),
     ).toBe(390);
   });
 }
+
+// No intercepted routes: exercise POST, chat event replay, history and saved report.
+test("one durable Assistant Work widget per /работа in the thread", async ({
+  page,
+}) => {
+  await page.goto("/");
+  const composer = page.locator(".chat-compose input");
+  await expect(composer).toBeEnabled();
+  const results = page.locator(
+    "article:not(:has(.chat-morning)) .assistant-work",
+  );
+  const commands = page
+    .locator("article.chat-user .chat-text")
+    .getByText("/работа", { exact: true });
+  const before = await results.count();
+  const beforeCommands = await commands.count();
+  const saved = [];
+  for (let n = 1; n <= 2; n++) {
+    await composer.fill("/работа");
+    await composer.press("Enter");
+    await expect(commands).toHaveCount(beforeCommands + n);
+    await expect(results).toHaveCount(before + n);
+    const widget = results.last();
+    await expect(widget.getByText("Сделаю сегодня")).toBeVisible();
+    const row = widget.locator("xpath=ancestor::article");
+    const id = await row.getAttribute("data-message");
+    expect(id).toBeTruthy();
+    await expect(
+      row
+        .locator("xpath=preceding-sibling::article[1]")
+        .getByText("/работа", { exact: true }),
+    ).toBeVisible();
+    saved.push({ id, text: await widget.innerText() });
+  }
+  expect(saved[0]?.id).not.toBe(saved[1]?.id);
+  await page.reload();
+  await expect(commands).toHaveCount(beforeCommands + 2);
+  await expect(results).toHaveCount(before + 2);
+  for (const { id, text } of saved) {
+    const widget = page.locator(`#chat-${id} .assistant-work`);
+    await expect(widget).toHaveText(text, { useInnerText: true });
+    await expect(widget.getByRole("button", { name: /отменить/i })).toHaveCount(
+      0,
+    );
+  }
+});

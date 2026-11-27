@@ -25,21 +25,21 @@ pub enum WorkEvidence {
     Archive { category: String },
 }
 
-#[derive(Debug, Serialize, TS)]
+#[derive(Debug, Serialize, Deserialize, TS)]
 pub struct WorkScenario {
     pub title: String,
     pub rule_revision: Option<String>,
     pub local_reminder: bool,
 }
 
-#[derive(Debug, Serialize, TS)]
+#[derive(Debug, Serialize, Deserialize, TS)]
 pub struct WorkMail {
     pub person: WorkPerson,
     pub subject: String,
     pub source: String,
 }
 
-#[derive(Debug, Serialize, TS)]
+#[derive(Debug, Serialize, Deserialize, TS)]
 pub struct WorkReceipt {
     pub id: String,
     pub action: ChatText,
@@ -48,13 +48,13 @@ pub struct WorkReceipt {
     pub scenario: WorkScenario,
 }
 
-#[derive(Debug, Serialize, TS)]
+#[derive(Debug, Serialize, Deserialize, TS)]
 pub struct WorkStatus {
     pub person: WorkPerson,
     pub action: ChatText,
 }
 
-#[derive(Debug, Serialize, TS)]
+#[derive(Debug, Serialize, Deserialize, TS)]
 pub struct WorkRun {
     pub id: String,
     pub at: String,
@@ -63,7 +63,7 @@ pub struct WorkRun {
     pub scenario: WorkScenario,
 }
 
-#[derive(Debug, PartialEq, Serialize, TS)]
+#[derive(Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkRunState {
     Planned,
@@ -71,7 +71,7 @@ pub enum WorkRunState {
     Triggered,
 }
 
-#[derive(Debug, Serialize, TS)]
+#[derive(Debug, Serialize, Deserialize, TS)]
 pub struct AssistantWork {
     pub time_zone: String,
     pub mail: Vec<WorkReceipt>,
@@ -192,7 +192,7 @@ pub(crate) async fn report(
     Ok(work)
 }
 
-#[derive(Debug, Serialize, TS)]
+#[derive(Debug, Serialize, Deserialize, TS)]
 pub struct WorkConversation {
     pub sender: String,
     pub received: String,

@@ -112,6 +112,17 @@ pub(super) async fn send(
         return Err(WebError::bad_request());
     }
     let at = user.host.clock.now_ms();
+    if send.reply_to.is_none() && send.text.trim() == "/работа" {
+        let report = super::assistant_work::build_report(&user, None, at).await?;
+        return blocking(move || {
+            user.host
+                .chat
+                .send_assistant_work(at, send.text, report)
+                .map(|message| (StatusCode::CREATED, Json(message)))
+                .map_err(WebError::internal)
+        })
+        .await;
+    }
     blocking(move || {
         user.host
             .chat

@@ -8,7 +8,7 @@ use serde::Deserialize;
 
 use crate::assistant_work::{self, AssistantWork, WorkConversation};
 
-use super::{SelectedUser, WebError, WebResult, blocking};
+use super::{MockUser, SelectedUser, WebError, WebResult, blocking};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -21,9 +21,19 @@ pub(super) async fn report(
     query: Result<Query<WorkQuery>, QueryRejection>,
 ) -> WebResult<Json<AssistantWork>> {
     let Query(query) = query?;
-    let now = DateTime::<Utc>::from_timestamp_millis(user.host.clock.now_ms())
+    build_report(&user, query.morning, user.host.clock.now_ms())
+        .await
+        .map(Json)
+}
+
+pub(super) async fn build_report(
+    user: &MockUser,
+    morning: Option<MessageId>,
+    at: i64,
+) -> WebResult<AssistantWork> {
+    let now = DateTime::<Utc>::from_timestamp_millis(at)
         .ok_or_else(|| WebError::internal("invalid clock"))?;
-    let (zone, date, through) = if let Some(id) = query.morning {
+    let (zone, date, through) = if let Some(id) = morning {
         let host = user.host.clone();
         let message = blocking(move || {
             host.chat
@@ -62,8 +72,22 @@ pub(super) async fn report(
         .map(|at| at.to_utc());
     assistant_work::report(&user.host, zone, date, after, through)
         .await
-        .map(Json)
         .map_err(WebError::internal)
+}
+
+pub(super) async fn saved_report(
+    SelectedUser(user): SelectedUser,
+    Path(message): Path<MessageId>,
+) -> WebResult<Json<AssistantWork>> {
+    blocking(move || {
+        user.host
+            .chat
+            .assistant_work(message)
+            .map_err(WebError::internal)?
+            .map(Json)
+            .ok_or_else(WebError::missing)
+    })
+    .await
 }
 
 pub(super) async fn conversation(

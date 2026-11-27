@@ -12,8 +12,12 @@ import { alert, button } from "./ui";
 import "./assistant-work.css";
 
 export const workApi = {
-  report: (morning: string | null) =>
+  report: (morning: string) =>
     get<AssistantWork>("assistant-work", { morning }),
+  savedReport: (id: string) =>
+    request<AssistantWork>(
+      `/api/assistant-work/messages/${encodeURIComponent(id)}`,
+    ),
   conversation: (source: string) =>
     request<WorkConversation>(
       `/api/assistant-work/conversation/${encodeURIComponent(source)}`,
