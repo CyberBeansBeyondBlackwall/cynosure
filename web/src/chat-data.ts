@@ -17,6 +17,8 @@ import type {
 } from "../generated/api";
 import { get, request } from "./api";
 
+type RequestOptions = Parameters<typeof request>[2];
+
 export const chatApi = {
   automation: () => get<AutomationRule | null>("chat/automation", {}),
   workflowRules: () => get<WorkflowRule[]>("workflows/rules", {}),
@@ -28,19 +30,25 @@ export const chatApi = {
     request<AutomationRule>("/api/chat/automation", input),
   ruleLinks: (id: string) =>
     get<number[]>(`chat/automation/links/${encodeURIComponent(id)}`, {}),
-  history: (before: string | null) => get<ChatHistory>("chat", { before }),
-  message: (link: ChatLink) =>
-    get<ChatMessage>(`chat/messages/${encodeURIComponent(link.message)}`, {
-      page: link.page,
-    }),
+  history: (before: string | null, options?: RequestOptions) =>
+    get<ChatHistory>("chat", { before }, options),
+  message: (link: ChatLink, options?: RequestOptions) =>
+    get<ChatMessage>(
+      `chat/messages/${encodeURIComponent(link.message)}`,
+      {
+        page: link.page,
+      },
+      options,
+    ),
   read: (id: string) =>
     request<ChatMessage>(
       `/api/chat/messages/${encodeURIComponent(id)}/read`,
       {},
     ),
-  send: (input: ChatSend) => request<ChatMessage>("/api/chat", input),
-  decide: (input: ChatDecision) =>
-    request<unknown>("/api/chat/decisions", input),
+  send: (input: ChatSend, options?: RequestOptions) =>
+    request<ChatMessage>("/api/chat", input, options),
+  decide: (input: ChatDecision, options?: RequestOptions) =>
+    request<unknown>("/api/chat/decisions", input, options),
   revise: (input: ChatDecisionRevision) =>
     request<unknown>("/api/chat/decisions/revise", input),
   undo: (input: ChatPageRevision) =>

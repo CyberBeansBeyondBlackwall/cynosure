@@ -41,6 +41,7 @@ export type CardActions = {
   edit: (page: DecisionPage) => void;
   when: (ms: number) => string;
   blocked: (page: DecisionPage) => boolean;
+  status: (page: DecisionPage) => string | undefined;
 };
 function draft(d: ChatDraft, open: OpenProfile, edit?: VNode, edited = false) {
   return h("div.chat-draft", [
@@ -109,6 +110,15 @@ function decision(page: DecisionPage, active: boolean, a: CardActions) {
                     )
                   : undefined,
                 !!page.editable && page.previous_drafts.length > 0,
+              ),
+            ]
+          : []),
+        ...(a.status(page)
+          ? [
+              h(
+                "small.chat-queue-status",
+                { attrs: { role: "status" } },
+                a.status(page),
               ),
             ]
           : []),

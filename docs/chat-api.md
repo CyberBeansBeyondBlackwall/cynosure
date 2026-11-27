@@ -30,6 +30,25 @@ The history cursor and pending count describe the same committed journal
 snapshot. SSE carries the pending count after each change. The state of a card
 is the outcome of its **decision**, not a receipt for a downstream effect.
 
+## Offline writes
+
+After a first online chat load, the browser can queue messages (including
+card replies) and yes/no decisions. The per-account journal in browser
+storage holds up to 64 entries, including failed entries until dismissed.
+After a reload without connectivity, the service worker restores only the
+public app shell; chat history, new profiles and assistant responses require
+network access. This needs a secure context (HTTPS or loopback) and access
+to the public build assets without credentials.
+
+Chat history returns `X-Cynosure-Outbox-Scope`. Replay starts only after the
+current account has been verified; each replayed request asserts that scope.
+The server rejects a mismatch with `412` before applying a write. The scope
+is not authentication and cannot select a user. Message retries reuse their
+`X-Cynosure-Send-Id` UUID; SQLite records that key alongside the committed
+message and any linked service reply. A decision is never retried against a
+new revision. A `409` is displayed as unconfirmed and the browser fetches
+the current card. Queued writes are not delivery or execution receipts.
+
 ## Producers and readers
 
 `web.show` accepts data edges from any node, with `text` (list of text/entity

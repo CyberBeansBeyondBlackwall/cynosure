@@ -15,6 +15,7 @@ use axum::{
 use cynosure_contract::{chat::*, types::Value};
 use cynosure_flow_executor::{Error as FlowError, Status};
 use serde::Deserialize;
+use uuid::Uuid;
 
 use super::{SelectedUser, WebError, WebResult, blocking, event_after, inbox, page_limit};
 use crate::chat;
@@ -28,7 +29,7 @@ pub(super) struct HistoryQuery {
 pub(super) async fn history(
     SelectedUser(user): SelectedUser,
     query: Result<Query<HistoryQuery>, QueryRejection>,
-) -> WebResult<Json<ChatHistory>> {
+) -> WebResult<(HeaderMap, Json<ChatHistory>)> {
     let Query(query) = query?;
     let before = query
         .before
@@ -40,7 +41,15 @@ pub(super) async fn history(
         user.host
             .chat
             .history(before, limit)
-            .map(Json)
+            .map(|history| {
+                (
+                    HeaderMap::from_iter([(
+                        axum::http::HeaderName::from_static("x-cynosure-outbox-scope"),
+                        user.outbox_scope,
+                    )]),
+                    Json(history),
+                )
+            })
             .map_err(WebError::internal)
     })
     .await
@@ -105,19 +114,32 @@ pub(super) async fn events(
 
 pub(super) async fn send(
     SelectedUser(user): SelectedUser,
+    headers: HeaderMap,
     body: Result<Json<ChatSend>, JsonRejection>,
 ) -> WebResult<(StatusCode, Json<ChatMessage>)> {
     let Json(send) = body?;
     if send.text.trim().is_empty() || send.text.len() > 16 * 1024 {
         return Err(WebError::bad_request());
     }
+    let key = headers
+        .get("x-cynosure-send-id")
+        .map(|key| {
+            if !headers.contains_key("x-cynosure-outbox-scope") {
+                return Err(WebError::bad_request());
+            }
+            key.to_str()
+                .ok()
+                .and_then(|key| Uuid::parse_str(key).ok())
+                .ok_or_else(WebError::bad_request)
+        })
+        .transpose()?;
     let at = user.host.clock.now_ms();
     if send.reply_to.is_none() && send.text.trim() == "/работа" {
         let report = super::assistant_work::build_report(&user, None, at).await?;
         return blocking(move || {
             user.host
                 .chat
-                .send_assistant_work(at, send.text, report)
+                .send_assistant_work(at, send.text, report, key)
                 .map(|message| (StatusCode::CREATED, Json(message)))
                 .map_err(WebError::internal)
         })
@@ -126,7 +148,7 @@ pub(super) async fn send(
     blocking(move || {
         user.host
             .chat
-            .send(at, send)
+            .send_with_key(at, send, key)
             .map_err(WebError::internal)?
             .map(|m| (StatusCode::CREATED, Json(m)))
             .ok_or_else(WebError::missing)

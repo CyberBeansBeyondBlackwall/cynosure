@@ -98,7 +98,19 @@ impl ChatStore {
     }
 
     pub(crate) fn send(&self, at: i64, send: ChatSend) -> Result<Option<ChatMessage>> {
+        self.send_with_key(at, send, None)
+    }
+
+    pub(crate) fn send_with_key(
+        &self,
+        at: i64,
+        send: ChatSend,
+        key: Option<Uuid>,
+    ) -> Result<Option<ChatMessage>> {
         self.write(|db| {
+            if let Some(message) = sent(db, key)? {
+                return Ok(Some(message));
+            }
             if let Some(target) = send.reply_to
                 && lookup(db, follow_page(db, target, i64::MAX)?)?.is_none()
             {
@@ -127,6 +139,7 @@ impl ChatStore {
                     None,
                 )?;
             }
+            remember_send(db, key, user.id)?;
             Ok(Some(user))
         })
     }
@@ -138,8 +151,12 @@ impl ChatStore {
         at: i64,
         text: String,
         report: AssistantWork,
+        key: Option<Uuid>,
     ) -> Result<ChatMessage> {
         self.write(|db| {
+            if let Some(message) = sent(db, key)? {
+                return Ok(message);
+            }
             let user = insert(
                 db,
                 at,
@@ -167,6 +184,7 @@ impl ChatStore {
                 "INSERT INTO chat_assistant_work (message, report) VALUES (?1, ?2)",
                 params![result.id.0.to_string(), serde_json::to_string(&report)?],
             )?;
+            remember_send(db, key, user.id)?;
             Ok(user)
         })
     }
@@ -745,6 +763,38 @@ fn reversal_at(db: &Connection, id: PageId) -> Result<Option<i64>> {
         )
         .optional()?
         .flatten())
+}
+
+// Same transaction as the user message and any linked service reply.
+fn sent(db: &Connection, key: Option<Uuid>) -> Result<Option<ChatMessage>> {
+    let Some(key) = key else { return Ok(None) };
+    let message: Option<String> = db
+        .query_row(
+            "SELECT message FROM chat_send_receipt WHERE key=?1",
+            [key.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match message {
+        Some(id) => lookup(
+            db,
+            ChatLink {
+                message: MessageId(Uuid::parse_str(&id)?),
+                page: None,
+            },
+        ),
+        None => Ok(None),
+    }
+}
+
+fn remember_send(db: &Connection, key: Option<Uuid>, message: MessageId) -> Result<()> {
+    if let Some(key) = key {
+        db.execute(
+            "INSERT INTO chat_send_receipt (key,message) VALUES (?1,?2)",
+            params![key.to_string(), message.0.to_string()],
+        )?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

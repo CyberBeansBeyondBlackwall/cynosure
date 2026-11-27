@@ -8,7 +8,7 @@ import type {
 } from "../generated/api";
 
 export type Result<T> =
-  | { ok: true; value: T }
+  | { ok: true; value: T; headers?: Headers }
   | { ok: false; status: number; message: string };
 export const failure = (status: number, message: string): Result<never> => ({
   ok: false,
@@ -21,13 +21,16 @@ export const failure = (status: number, message: string): Result<never> => ({
 export async function request<T>(
   path: string,
   body?: object,
+  options?: Pick<RequestInit, "signal" | "headers">,
 ): Promise<Result<T>> {
   try {
     const r = await fetch(path, {
       cache: "no-store",
+      signal: options?.signal,
+      headers: options?.headers,
       ...(body && {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...options?.headers },
         body: JSON.stringify(body),
       }),
     });
@@ -38,17 +41,25 @@ export async function request<T>(
         typeof error?.error === "string" ? error.error : `HTTP ${r.status}`,
       );
     }
-    return { ok: true, value: r.status === 204 ? undefined : await r.json() };
+    return {
+      ok: true,
+      headers: r.headers,
+      value: r.status === 204 ? undefined : await r.json(),
+    };
   } catch {
     return failure(0, "Не удалось получить ответ от приложения.");
   }
 }
 
-export function get<T>(path: string, values: Record<string, string | null>) {
+export function get<T>(
+  path: string,
+  values: Record<string, string | null>,
+  options?: Parameters<typeof request>[2],
+) {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(values))
     if (value !== null && value !== "") params.set(key, value);
-  return request<T>(`/api/${path}?${params}`);
+  return request<T>(`/api/${path}?${params}`, undefined, options);
 }
 
 export const api = {

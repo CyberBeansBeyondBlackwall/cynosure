@@ -141,3 +141,7 @@ async function start() {
   navigate();
 }
 void start();
+
+// Best effort: registration failure must not prevent online use.
+if ("serviceWorker" in navigator)
+  void navigator.serviceWorker.register("/offline-worker.js").catch(() => {});

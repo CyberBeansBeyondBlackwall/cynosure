@@ -94,6 +94,7 @@ test("phone carousel retains its maximum height and selected page; older unread 
   const requests: ChatDecision[] = [];
   await page.route(/\/api\/chat\?/, (r) =>
     r.fulfill({
+      headers: { "x-cynosure-outbox-scope": "synthetic" },
       json: history(new URL(r.request().url()).searchParams.has("before")),
     }),
   );
@@ -274,7 +275,12 @@ test("dark morning digest is one surface and the day grid places typed calendar 
   };
   await page.setViewportSize({ width: 390, height: 844 });
   await page.emulateMedia({ colorScheme: "light" });
-  await page.route(/\/api\/chat\?/, (r) => r.fulfill({ json: history }));
+  await page.route(/\/api\/chat\?/, (r) =>
+    r.fulfill({
+      json: history,
+      headers: { "x-cynosure-outbox-scope": "synthetic" },
+    }),
+  );
   await page.route("**/api/chat/events?*", (r) =>
     r.fulfill({ contentType: "text/event-stream", body: ": idle\n\n" }),
   );

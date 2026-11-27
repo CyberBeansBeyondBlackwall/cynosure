@@ -35,9 +35,12 @@ impl Drop for Server {
 }
 impl Server {
     async fn start(host: Arc<UserHost>, assets: PathBuf) -> Self {
+        Self::start_as("synthetic-user", host, assets).await
+    }
+    async fn start_as(id: &str, host: Arc<UserHost>, assets: PathBuf) -> Self {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        let user = MockUser::new("synthetic-user".into(), host.clone());
+        let user = MockUser::new(id.into(), host.clone());
         Self {
             url,
             http: Client::builder().no_proxy().build().unwrap(),
@@ -137,6 +140,57 @@ fn storage(dir: &TempDir, db: &str) -> UserStorage {
 }
 fn open(storage: &UserStorage) -> Arc<UserHost> {
     UserHost::open(storage, Arc::new(NoModel), |_| Ok(())).unwrap()
+}
+
+#[tokio::test]
+async fn chat_send_retry_is_durable_and_outbox_writes_cannot_change_accounts() {
+    let dir = scratch();
+    let alice_db = storage(&dir, "alice.sqlite");
+    let scope_header = "x-cynosure-outbox-scope";
+    let key = uuid::Uuid::new_v4().to_string();
+    let send = |server: &Server, scope: &str| {
+        server
+            .http
+            .post(format!("{}/api/chat", server.url))
+            .header(scope_header, scope)
+            .header("x-cynosure-send-id", &key)
+            .json(&json!({"text": "/работа", "reply_to": null}))
+            .send()
+    };
+    let alice = Server::start_as("alice", open(&alice_db), dir.path().into()).await;
+    let scope = alice.get("/api/chat").await.headers()[scope_header]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let first = send(&alice, &scope).await.unwrap();
+    assert_eq!(first.status(), StatusCode::CREATED);
+    let first: serde_json::Value = first.json().await.unwrap();
+    drop(alice);
+    let alice = Server::start_as("alice", open(&alice_db), dir.path().into()).await;
+    let replay = send(&alice, &scope).await.unwrap();
+    assert_eq!(replay.status(), StatusCode::CREATED);
+    let replay: serde_json::Value = replay.json().await.unwrap();
+    assert_eq!(first["id"], replay["id"]);
+    let log: serde_json::Value = alice.get("/api/chat").await.json().await.unwrap();
+    // One user message plus the one assistant-work report, not a second turn.
+    assert_eq!(log["messages"].as_array().unwrap().len(), 2);
+
+    let bob = Server::start_as("bob", open(&storage(&dir, "bob.sqlite")), dir.path().into()).await;
+    assert_eq!(
+        send(&bob, &scope).await.unwrap().status(),
+        StatusCode::PRECONDITION_FAILED
+    );
+    let refused = bob
+        .http
+        .post(format!("{}/api/chat/decisions", bob.url))
+        .header(scope_header, &scope)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::PRECONDITION_FAILED);
+    let log: serde_json::Value = bob.get("/api/chat").await.json().await.unwrap();
+    assert!(log["messages"].as_array().unwrap().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

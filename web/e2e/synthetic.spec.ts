@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import type { ChatHistory } from "../generated/api";
+import type { ChatDecision, ChatHistory } from "../generated/api";
 import { href, pages } from "../src/chat-data";
 
 test.use({
@@ -8,6 +8,123 @@ test.use({
   hasTouch: true,
   timezoneId: "Europe/Moscow",
 });
+
+// These scenarios share a server. The offline cases must run before the
+// walkthrough approves the seeded card.
+const queued = "Отправится при подключении";
+const conflict = "Ответ не подтверждён: карточка уже изменилась.";
+
+async function history(page: Page): Promise<ChatHistory> {
+  const response = await page.request.get("/api/chat");
+  expect(response.ok()).toBeTruthy();
+  return response.json();
+}
+
+async function captureOffline(page: Page, theme: string, phase: string) {
+  const directory = process.env.CYNOSURE_OFFLINE_EVIDENCE;
+  if (directory)
+    await page.screenshot({ path: `${directory}/${theme}-${phase}.png` });
+}
+
+for (const theme of ["dark", "light"]) {
+  test(`offline reload and exact approval conflict (${theme})`, async ({
+    page,
+    context,
+  }) => {
+    const approval = async () =>
+      (await history(page)).messages
+        .flatMap((m) =>
+          pages(m.body)
+            .filter((p) => p.kind === "exact_approval")
+            .map((p) => ({ message: m.id, page: p.id, decision: p })),
+        )
+        .find((item) => item.decision.state === "pending");
+    await expect.poll(approval).toBeTruthy();
+    const original = await approval();
+    if (!original) throw new Error("Missing mandatory exact approval fixture");
+    const { message, page: id } = original;
+    const target = { message, page: id, revision: original.decision.revision };
+    const card = page.locator(`[data-page="${id}"]`);
+    await page.goto(href(target));
+    await expect(card).toHaveAttribute("data-state", "pending");
+    if (theme === "light") await page.locator("button.theme-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await expect
+      .poll(() => page.evaluate(() => !!navigator.serviceWorker.controller))
+      .toBe(true);
+
+    await context.setOffline(true);
+    const reply = `Обсуждение без сети (${theme})`;
+    const messageText = `Обычное сообщение без сети (${theme})`;
+    const send = async (text: string) => {
+      await page.getByRole("textbox", { name: "Сообщение" }).fill(text);
+      await page.getByRole("button", { name: "Отправить" }).click();
+    };
+    await card.getByRole("button", { name: "Обсудить" }).click();
+    await expect(page.locator(".chat-reply")).toBeVisible();
+    await send(reply);
+    await card.getByRole("button", { name: "Да", exact: true }).click();
+    await expect(card.getByText(queued)).toBeVisible();
+    await expect(card).toHaveAttribute("data-state", "pending");
+    await expect(card.locator(".chat-outcome")).toHaveCount(0);
+    await card.scrollIntoViewIfNeeded();
+    await captureOffline(page, theme, "queued");
+
+    const edited = `Текущая версия черновика (${theme})`;
+    // APIRequestContext is a second, online client; browser traffic is offline.
+    const revision = await page.request.post("/api/chat/decisions/revise", {
+      data: { target, action: "edit", text: edited },
+    });
+    expect(revision.ok(), await revision.text()).toBeTruthy();
+    expect((await approval())?.decision.revision).not.toBe(target.revision);
+    const nav = await page.reload();
+    expect(nav?.fromServiceWorker()).toBe(true);
+    await expect(page.getByText(reply, { exact: true })).toBeVisible();
+    await expect(page.locator(".chat-queued").getByText(queued)).toHaveCount(2);
+    await send(messageText);
+    await expect(page.locator(".chat-queued").getByText(queued)).toHaveCount(3);
+    await expect(page.getByText("доставлено", { exact: true })).toHaveCount(0);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await captureOffline(page, theme, "reloaded");
+
+    const writes: string[] = [];
+    let replayed: ChatDecision | undefined;
+    page.on("request", (request) => {
+      if (request.method() !== "POST") return;
+      const path = new URL(request.url()).pathname;
+      if (path === "/api/chat") writes.push(request.postDataJSON().text);
+      else if (path === "/api/chat/decisions") {
+        replayed = request.postDataJSON();
+        writes.push("decision");
+      }
+    });
+    const stale = page.waitForResponse(
+      (r) => r.url().endsWith("/api/chat/decisions") && r.status() === 409,
+    );
+    await context.setOffline(false);
+    await stale;
+    await expect(page.getByText(queued)).toHaveCount(0);
+    expect(writes).toEqual([reply, "decision", messageText]);
+    expect(replayed).toEqual({ target, answer: "yes" });
+    await expect(card.getByText(conflict)).toBeVisible();
+    await expect(card.locator(".chat-draft-text").first()).toHaveText(edited);
+    await expect(card).toHaveAttribute("data-state", "pending");
+    await expect(card.locator(".chat-outcome")).toHaveCount(0);
+    await card.scrollIntoViewIfNeeded();
+    await captureOffline(page, theme, "conflict");
+    const messages = (await history(page)).messages;
+    const users = messages.flatMap((m) =>
+      m.body.kind === "user" ? [{ text: m.body.text, reply: m.reply_to }] : [],
+    );
+    expect(users.filter((m) => m.text === reply)).toEqual([
+      { text: reply, reply: { message, page: id } },
+    ]);
+    expect(users.filter((m) => m.text === messageText)).toEqual([
+      { text: messageText, reply: null },
+    ]);
+    expect((await approval())?.decision.receipt).toBeUndefined();
+  });
+}
 
 async function capture(page: Page, card: Locator, phase: string) {
   const directory = process.env.CYNOSURE_RECEIPT_EVIDENCE;
@@ -49,10 +166,9 @@ test("chat decisions use the real owners, preserve replies, refresh a stale tab,
     stale.getByRole("heading", { name: "Добавить метку «Ночная смена»?" }),
   ).toBeVisible();
   await page.goto("/");
-  await expect(page.getByRole("link", { name: "Чат" })).toHaveAttribute(
-    "aria-current",
-    "page",
-  );
+  await expect(
+    page.getByRole("link", { name: "Чат", exact: true }),
+  ).toHaveAttribute("aria-current", "page");
   await page.getByRole("button", { name: "2 решения ↑" }).click();
   await block(tag.message).getByRole("button", { name: "Обсудить" }).click();
   await expect(page.locator(".chat-reply")).toContainText("Добавить метку");
@@ -60,7 +176,12 @@ test("chat decisions use the real owners, preserve replies, refresh a stale tab,
   await page.getByRole("button", { name: "Отправить" }).click();
   const quote = page.getByRole("link", { name: /↩ Добавить метку/ });
   await expect(quote).toHaveAttribute("href", href(tag));
-  await expect(page.getByText("доставлено", { exact: true })).toBeVisible();
+  await expect(
+    page
+      .getByRole("article")
+      .filter({ has: quote })
+      .getByText("доставлено", { exact: true }),
+  ).toBeVisible();
   await quote.click();
   await block(tag.message)
     .getByRole("button", { name: "Да", exact: true })
@@ -70,7 +191,9 @@ test("chat decisions use the real owners, preserve replies, refresh a stale tab,
     .locator(`[data-page="${tag.page}"]`)
     .getByRole("button", { name: "Нет", exact: true })
     .click();
-  await expect(stale.getByRole("alert")).toHaveText("Карточка уже изменилась.");
+  await expect(stale.locator(".chat-queue-status")).toHaveText(
+    "Ответ не подтверждён: карточка уже изменилась.",
+  );
   await expect(stale.getByText("✓ Одобрено")).toBeVisible();
   await expect(
     stale.getByRole("button", { name: "отменить", exact: true }),

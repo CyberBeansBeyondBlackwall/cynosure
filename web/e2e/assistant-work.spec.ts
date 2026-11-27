@@ -62,7 +62,12 @@ for (const theme of ["dark", "light"] as const) {
       ],
     };
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.route(/\/api\/chat\?/, (r) => r.fulfill({ json: history }));
+    await page.route(/\/api\/chat\?/, (r) =>
+      r.fulfill({
+        json: history,
+        headers: { "x-cynosure-outbox-scope": "synthetic" },
+      }),
+    );
     await page.route("**/api/chat/events?*", (r) =>
       r.fulfill({ contentType: "text/event-stream", body: ": idle\n\n" }),
     );

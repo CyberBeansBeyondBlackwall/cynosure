@@ -21,6 +21,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use sha2::{Digest, Sha256};
 use tower_http::{services::ServeDir, set_header::SetResponseHeaderLayer};
 
 use crate::{UserHost, api};
@@ -31,11 +32,14 @@ pub struct MockUser {
     id: String,
     host: Arc<UserHost>,
     time_zone: String,
+    outbox_scope: HeaderValue,
 }
 
 impl MockUser {
     pub fn new(id: String, host: Arc<UserHost>) -> Self {
+        let scope = Sha256::digest(format!("cynosure-outbox:{id}"));
         Self {
+            outbox_scope: HeaderValue::from_str(&format!("{scope:x}")).expect("hex header"),
             id,
             host,
             time_zone: "UTC".into(),
@@ -66,8 +70,20 @@ struct SelectedUser(MockUser);
 impl FromRequestParts<MockUser> for SelectedUser {
     type Rejection = WebError;
 
-    async fn from_request_parts(_: &mut Parts, state: &MockUser) -> Result<Self, Self::Rejection> {
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &MockUser,
+    ) -> Result<Self, Self::Rejection> {
         // Replace this resolver with authenticated account -> provisioned host.
+        // An outbox scope is an assertion about the selected account, never
+        // a credential or a selector. Check it in the authenticated request.
+        if parts
+            .headers
+            .get("x-cynosure-outbox-scope")
+            .is_some_and(|scope| scope != state.outbox_scope)
+        {
+            return Err(WebError(StatusCode::PRECONDITION_FAILED, "account changed"));
+        }
         Ok(Self(state.clone()))
     }
 }

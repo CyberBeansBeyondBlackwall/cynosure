@@ -51,6 +51,15 @@ import {
 } from "./chat-data";
 import { type DayDetails, dayView } from "./chat-day";
 import {
+  accountHeaders,
+  chatOutbox,
+  type Entry,
+  entryStatus,
+  rememberedScope,
+  rememberScope,
+  scopeHeader,
+} from "./chat-outbox";
+import {
   activeLabel,
   overflowNote,
   type TodoSheet,
@@ -269,6 +278,10 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
   let active = true;
   let offline = false;
   let ready = false;
+  let loading = false;
+  let scope: string | null = null;
+  let outbox: ReturnType<typeof chatOutbox> | undefined;
+  const interactiveOffers = new Set<string>();
   let backlogError: string | null = null;
   let error: string | null = null;
   let before: string | null = null;
@@ -315,7 +328,7 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
   }
   function watch() {
     observer?.disconnect();
-    if (!ready || !thread) return;
+    if (!ready || !thread || offline) return;
     observer = new IntersectionObserver(
       (entries) => {
         if (document.visibilityState !== "visible" || sheet) return;
@@ -358,6 +371,7 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
     });
     stream.addEventListener("open", () => {
       offline = false;
+      void outbox?.flush();
       render();
     });
     stream.addEventListener("error", () => {
@@ -365,35 +379,141 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
       render();
     });
   }
-  async function load() {
-    backlogError = null;
-    void refreshTodos();
-    render();
-    // The API has no unread or pending locator. Walk all keyset pages before
-    // choosing the initial anchor, including decisions far behind the tail.
-    do {
-      const result = await chatApi.history(before);
-      if (!active) return;
-      if (!result.ok) {
-        backlogError = result.message;
+  function useScope(next: string) {
+    if (scope === next && outbox) return;
+    outbox?.close();
+    scope = next;
+    outbox = chatOutbox(
+      next,
+      render,
+      () => ready,
+      deliver,
+      accountChanged,
+      (message) => {
+        error = message ?? "Не удалось сохранить очередь на этом устройстве.";
         render();
-        return;
+      },
+    );
+  }
+  function accountChanged() {
+    outbox?.close();
+    rememberScope(null);
+    // Drop all in-memory views before opening the current account.
+    location.reload();
+  }
+  async function deliver(entry: Entry) {
+    const through = log.cursor;
+    const headers = accountHeaders(scope ?? "");
+    const options = { headers, signal: AbortSignal.timeout(12_000) };
+    if (entry.kind === "message") {
+      const follow = atEnd();
+      const result = await chatApi.send(entry.body, {
+        ...options,
+        headers: { ...headers, "x-cynosure-send-id": entry.id },
+      });
+      if (active && result.ok) {
+        log.put(result.value, through);
+        render();
+        if (follow) end();
       }
-      log.history(result.value);
-      if (!stream) connect(result.value.cursor);
-      before = result.value.next_before;
-    } while (before !== null);
-    const target = entryLink && (await resolveLink(entryLink));
-    if (!active) return;
-    const first = log.ordered().find(unread);
-    ready = true;
-    if (target) jump(target);
-    else if (first) jump({ message: first.id, page: null });
-    else {
-      render();
-      end();
+      return result;
     }
-    watch();
+    const { target } = entry.body;
+    const link = { message: target.message, page: target.page };
+    const result = await chatApi.decide(entry.body, options);
+    if (!active) return result;
+    if (!result.ok) interactiveOffers.delete(target.page);
+    if (result.ok || result.status === 409) {
+      // Even on conflict, fetch the whole current message. The stable page
+      // may have moved; never substitute its new revision into this write.
+      const cursor = log.cursor;
+      const fresh = await chatApi.message(link, {
+        headers,
+        signal: AbortSignal.timeout(5000),
+      });
+      if (active && fresh.ok) log.put(fresh.value, cursor);
+    }
+    if (result.ok && interactiveOffers.delete(target.page))
+      void showOffer(link);
+    return result;
+  }
+  async function showOffer(link: ChatLink) {
+    const offer = await chatApi.offer(link);
+    if (active && !sheet && offer.ok && offer.value)
+      show({ kind: "offer", target: link });
+  }
+  async function load() {
+    if (loading || ready) return;
+    loading = true;
+    backlogError = null;
+    render();
+    try {
+      // Walk keyset pages before choosing the initial unread anchor.
+      do {
+        const result = await chatApi.history(before, {
+          headers: before && scope ? accountHeaders(scope) : {},
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (!active) return;
+        if (!result.ok) {
+          if (result.status === 412) accountChanged();
+          else if (result.status === 0) {
+            const previous = rememberedScope();
+            if (!scope && previous && !navigator.onLine) useScope(previous);
+            offline = true;
+            backlogError = "История чата доступна при подключении.";
+          } else {
+            rememberScope(null);
+            backlogError = result.message;
+          }
+          render();
+          if (navigator.onLine && result.status === 0) retryLoad();
+          return;
+        }
+        const verified = result.headers?.get(scopeHeader);
+        if (!verified) {
+          backlogError = "Не удалось подтвердить аккаунт чата.";
+          render();
+          return;
+        }
+        if (scope && scope !== verified) {
+          accountChanged();
+          return;
+        }
+        useScope(verified);
+        rememberScope(verified);
+        log.history(result.value);
+        if (!stream) connect(result.value.cursor);
+        before = result.value.next_before;
+      } while (before !== null);
+      offline = false;
+      void refreshTodos();
+      const target = entryLink && (await resolveLink(entryLink));
+      if (!active) return;
+      const first = log.ordered().find(unread);
+      ready = true;
+      if (target) jump(target);
+      else if (first) jump({ message: first.id, page: null });
+      else {
+        render();
+        end();
+      }
+      void outbox?.flush();
+    } finally {
+      loading = false;
+    }
+  }
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  function retryLoad() {
+    clearTimeout(retry);
+    retry = setTimeout(() => {
+      if (active && navigator.onLine) void load();
+    }, 3000);
+  }
+  function networkChanged() {
+    offline = !navigator.onLine;
+    render();
+    if (!offline) void load();
   }
   async function answer(
     message: ChatMessage,
@@ -409,6 +529,17 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
       page: page.id,
       revision: page.revision,
     };
+    if (answer === "yes" || answer === "no") {
+      if (!offline && navigator.onLine) interactiveOffers.add(page.id);
+      const saved = await outbox?.enqueue({
+        kind: "decision",
+        body: { target, answer },
+      });
+      if (!saved) interactiveOffers.delete(page.id);
+      deciding.delete(page.id);
+      render();
+      return;
+    }
     const revision: ChatDecisionRevision | null =
       answer === "reopen"
         ? { action: "reopen", target }
@@ -417,9 +548,7 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
           : null;
     const r = revision
       ? await chatApi.revise(revision)
-      : answer === "undo"
-        ? await chatApi.undo(target)
-        : await chatApi.decide({ target, answer: answer as ChatAnswer });
+      : await chatApi.undo(target);
     if (!active) return;
     const through = log.cursor;
     // Never infer a decision (or an external effect) from the POST. A stale
@@ -433,12 +562,6 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
     render();
     if (r.ok && typeof answer === "object" && sheet?.kind === "decision-edit")
       dismiss();
-    if (r.ok && (answer === "yes" || answer === "no")) {
-      const address = { message: target.message, page: target.page };
-      const offer = await chatApi.offer(address);
-      if (active && !sheet && offer.ok && offer.value)
-        show({ kind: "offer", target: address });
-    }
   }
   function discuss(link: ChatLink) {
     reply = link;
@@ -446,7 +569,7 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
     composer()?.focus({ preventScroll: true });
   }
   async function submit(text: string) {
-    if (!text || sending || !ready) return;
+    if (!text || sending || !outbox) return;
     if (text === "/ждут" && !reply) {
       input = "";
       const field = composer();
@@ -460,17 +583,17 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
     const respondingTo = reply;
     if (!reply && (text === "/задачи" || text === "/списки"))
       void refreshTodos();
-    const through = log.cursor;
     render();
-    const r = await chatApi.send({ text, reply_to: respondingTo });
+    const saved = await outbox.enqueue({
+      kind: "message",
+      body: { text, reply_to: respondingTo },
+    });
     if (!active) return;
     sending = false;
-    if (!r.ok) {
-      error = r.message;
+    if (!saved) {
       render();
       return;
     }
-    log.put(r.value, through);
     if (reply === respondingTo) reply = null;
     input = "";
     const field = composer();
@@ -937,7 +1060,24 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
         },
         discuss: (page) => discuss({ message: id, page: page.id }),
         decide: (page, selection) => void answer(message, page, selection),
-        blocked: (page) => deciding.has(page.id),
+        blocked: (page) =>
+          deciding.has(page.id) ||
+          !!outbox
+            ?.entries()
+            .some(
+              (e) =>
+                !e.failed &&
+                e.kind === "decision" &&
+                e.body.target.page === page.id,
+            ),
+        status: (page) =>
+          outbox
+            ?.entries()
+            .filter(
+              (e) => e.kind === "decision" && e.body.target.page === page.id,
+            )
+            .map(entryStatus)
+            .at(-1),
         when: (ms) =>
           message.body.kind === "morning"
             ? new Intl.DateTimeFormat("ru", {
@@ -1162,6 +1302,11 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
               ? [h("p.muted", "В чате пока нет сообщений.")]
               : []),
             ...rows,
+            ...(outbox?.entries() ?? [])
+              .filter(
+                (entry) => entry.kind === "message" || entry.failed || !ready,
+              )
+              .map(queuedRow),
           ],
         ),
         h(
@@ -1215,7 +1360,7 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
                         button(
                           `${command} · ${desc}`,
                           () => void submit(command),
-                          sending || !ready,
+                          sending || !outbox,
                         ),
                       ),
                   ),
@@ -1241,7 +1386,7 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
                   attrs: {
                     type: "submit",
                     "aria-label": "Отправить",
-                    disabled: sending || !ready || !input.trim(),
+                    disabled: sending || !outbox || !input.trim(),
                   },
                 },
                 "↑",
@@ -1263,10 +1408,47 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
     );
     watch();
   }
+  function queuedRow(entry: Entry) {
+    const target =
+      entry.kind === "decision" ? entry.body.target : entry.body.reply_to;
+    return h("div.chat-queued", { key: entry.id, attrs: { role: "status" } }, [
+      h(
+        "div",
+        entry.kind === "message"
+          ? entry.body.text
+          : `Ответ «${entry.body.answer === "yes" ? "Да" : "Нет"}»`,
+      ),
+      ...(target
+        ? [
+            button(
+              "↩ К карточке",
+              () => {
+                if (log.get(target.message)) jump(target);
+                else if (ready)
+                  void resolveLink(target).then((link) => {
+                    if (link) jump(link);
+                  });
+              },
+              !ready,
+            ),
+          ]
+        : []),
+      h("small", entryStatus(entry)),
+      ...(entry.failed
+        ? [button("Скрыть", () => void outbox?.dismiss(entry.id))]
+        : []),
+    ]);
+  }
+  window.addEventListener("online", networkChanged);
+  window.addEventListener("offline", networkChanged);
   document.addEventListener("visibilitychange", watch);
   void load();
   return () => {
     active = false;
+    clearTimeout(retry);
+    outbox?.close();
+    window.removeEventListener("online", networkChanged);
+    window.removeEventListener("offline", networkChanged);
     stream?.close();
     observer?.disconnect();
     document.removeEventListener("visibilitychange", watch);

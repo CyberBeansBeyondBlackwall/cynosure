@@ -94,3 +94,5 @@ CREATE TABLE IF NOT EXISTS chat_profile_notice (
     revision TEXT NOT NULL UNIQUE,
     section TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS chat_send_receipt (key TEXT PRIMARY KEY NOT NULL, message TEXT NOT NULL);
