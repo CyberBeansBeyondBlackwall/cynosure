@@ -70,3 +70,11 @@ serve-morning-digest opt_in db zone cron configure_at replay_at port draft="": b
 # Standalone opt-in worker; configuration is read only from the environment.
 run-telegram:
     cargo run --manifest-path backend/Cargo.toml --locked -p cynosure-app --example telegram_notifications
+
+# Stage a fresh private archive-backed morning, then serve it on loopback.
+serve-chat-reference archive scenario port="0": build-web
+    cargo run --manifest-path backend/Cargo.toml --locked -p cynosure-app --example chat_reference_preview -- --offline {{quote(archive)}} {{quote(scenario)}} {{quote(port)}}
+
+# Check the private morning and both decisions without starting a listener.
+check-chat-reference archive scenario:
+    cargo run --manifest-path backend/Cargo.toml --locked -p cynosure-app --example chat_reference_preview -- --check {{quote(archive)}} {{quote(scenario)}}

@@ -16,6 +16,7 @@ use cynosure_plugin_channels::{Channels, PluginEndpoint};
 use crate::{Result, UserHost, scheduler};
 
 pub(crate) use completed::already_recorded;
+pub(crate) use completed::between as completed_between;
 pub use completed::{CompletedEffect, RuleProvenance, record_completed_effect};
 pub use widget::{DigestDay, DigestMeeting, DigestOverdue};
 pub(crate) use widget::{WIDGET, latest, widget_registration};

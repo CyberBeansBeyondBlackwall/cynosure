@@ -173,6 +173,8 @@ Raw inbound mail is not the web approval inbox and has no browser endpoint.
 
 ## Synthetic browser walkthrough
 
+For an archive-backed composite morning, see [Private chat reference preview](docs/chat-reference-preview.md).
+
 Run `just serve-web-synthetic` and open its printed loopback URL. This fixture
 uses the real router, executor and memory store with a fresh synthetic SQLite
 database; it needs no login, model provider or imported archive.

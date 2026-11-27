@@ -95,7 +95,7 @@ pub(crate) async fn already_recorded(host: &UserHost, id: &str) -> Result<bool> 
     }
 }
 
-pub(super) async fn between(
+pub(crate) async fn between(
     journal: &dyn Journal,
     previous: Option<DateTime<Utc>>,
     at: DateTime<Utc>,

@@ -216,3 +216,12 @@ impl std::fmt::Display for WebError {
     }
 }
 impl std::error::Error for WebError {}
+
+// Exercise the same user decision ingress in the listener-free preview check.
+pub(crate) async fn check_chat_decision(
+    user: MockUser,
+    decision: cynosure_contract::chat::ChatDecision,
+) -> crate::Result<()> {
+    chat::decide(SelectedUser(user), Ok(Json(decision))).await?;
+    Ok(())
+}

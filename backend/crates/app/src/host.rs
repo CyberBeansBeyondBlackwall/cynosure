@@ -519,61 +519,66 @@ impl UserHost {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tick.tick().await;
-            if let Err(err) = crate::assignment_followup::flush_automation(self).await {
-                eprintln!("local automation receipt projection failed: {err}");
-            } else if let Err(err) = self.tick_scheduler().await {
-                eprintln!("scheduler: {err}");
-            }
-            if self.triage.is_some() && self.next_mail().await.is_err() {
-                eprintln!("could not start the next inbound mail run");
-            }
-            if let Some(meeting) = &self.meeting_protocol
-                && meeting.start_next(self).await.is_err()
-            {
-                eprintln!("meeting protocol trigger failed");
-            }
-            match self.executor.runs().await {
-                Ok(runs) => {
-                    for run in runs {
-                        // Semantics hooks can do blocking memory reads. Keep them
-                        // off the HTTP runtime worker lanes.
-                        if let Err(err) = self.poll_run(&run).await {
-                            if run.0.starts_with(triage::READER)
-                                || run.0.starts_with("meeting-protocol/")
-                            {
-                                eprintln!("local run poll failed: {}", run.0);
-                            } else {
-                                eprintln!("poll {}: {err}", run.0);
-                            }
-                        }
-                    }
-                }
-                Err(err) => eprintln!("list runs: {err}"),
-            }
-            if self.dispatch_triage().await.is_err() {
-                eprintln!("local triage dispatch failed");
-            }
-            if let Some(calendar) = &self.calendar
-                && calendar.dispatch(self).await.is_err()
-            {
-                eprintln!("local calendar dispatch failed");
-            }
-            if let Some(digest) = &self.digest
-                && let Err(err) = digest.dispatch(self).await
-            {
-                eprintln!("morning digest: {err}");
-            }
-            if let Some(meeting) = &self.meeting_protocol
-                && meeting.dispatch(self).await.is_err()
-            {
-                eprintln!("meeting protocol dispatch failed");
-            }
-            if let Err(err) = self.dispatch_web().await {
-                eprintln!("web dispatch: {err}");
-            }
+            self.drive_once().await;
             if let Err(err) = crate::chat::sync(self).await {
                 eprintln!("chat projection: {err}");
             }
+        }
+    }
+
+    // The local preview can stage producers before standalone chat reconciliation.
+    pub(crate) async fn drive_once(&self) {
+        if let Err(err) = crate::assignment_followup::flush_automation(self).await {
+            eprintln!("local automation receipt projection failed: {err}");
+        } else if let Err(err) = self.tick_scheduler().await {
+            eprintln!("scheduler: {err}");
+        }
+        if self.triage.is_some() && self.next_mail().await.is_err() {
+            eprintln!("could not start the next inbound mail run");
+        }
+        if let Some(meeting) = &self.meeting_protocol
+            && meeting.start_next(self).await.is_err()
+        {
+            eprintln!("meeting protocol trigger failed");
+        }
+        match self.executor.runs().await {
+            Ok(runs) => {
+                for run in runs {
+                    // Semantics hooks can do blocking memory reads. Keep them
+                    // off the HTTP runtime worker lanes.
+                    if let Err(err) = self.poll_run(&run).await {
+                        if run.0.starts_with(triage::READER)
+                            || run.0.starts_with("meeting-protocol/")
+                        {
+                            eprintln!("local run poll failed: {}", run.0);
+                        } else {
+                            eprintln!("poll {}: {err}", run.0);
+                        }
+                    }
+                }
+            }
+            Err(err) => eprintln!("list runs: {err}"),
+        }
+        if self.dispatch_triage().await.is_err() {
+            eprintln!("local triage dispatch failed");
+        }
+        if let Some(calendar) = &self.calendar
+            && calendar.dispatch(self).await.is_err()
+        {
+            eprintln!("local calendar dispatch failed");
+        }
+        if let Some(digest) = &self.digest
+            && let Err(err) = digest.dispatch(self).await
+        {
+            eprintln!("morning digest: {err}");
+        }
+        if let Some(meeting) = &self.meeting_protocol
+            && meeting.dispatch(self).await.is_err()
+        {
+            eprintln!("meeting protocol dispatch failed");
+        }
+        if let Err(err) = self.dispatch_web().await {
+            eprintln!("web dispatch: {err}");
         }
     }
 
