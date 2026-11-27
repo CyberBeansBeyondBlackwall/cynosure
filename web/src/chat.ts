@@ -14,7 +14,6 @@ import type { Result } from "./api";
 import {
   type Contact,
   contactView,
-  dayView,
   decisionDeck,
   doneRow,
   plain,
@@ -31,11 +30,13 @@ import {
   pendingLabel,
   unread,
 } from "./chat-data";
+import { type DayDetails, dayView } from "./chat-day";
 import { alert, button } from "./ui";
 
 type Sheet =
   | { kind: "entity"; label: string; data?: Result<EntityProfile> }
   | { kind: "action"; item: DoneWithoutYou; editable: boolean }
+  | { kind: "calendar"; details: DayDetails }
   | { kind: "assistant" }
   | { kind: "offer"; target: ChatLink }
   | { kind: "edit-rule" };
@@ -48,7 +49,7 @@ const localDay = new Intl.DateTimeFormat("ru", { dateStyle: "long" });
 const localTime = new Intl.DateTimeFormat("ru", { timeStyle: "short" });
 const instant = (m: ChatMessage) => new Date(Number(m.at_ms));
 
-export function mountChat(paint: (v: VNode) => void) {
+export function mountChat(paint: (v: VNode, profile: VNode) => void) {
   const log = chatLog();
   const selected = new Map<string, string>();
   const reading = new Set<string>();
@@ -86,11 +87,7 @@ export function mountChat(paint: (v: VNode) => void) {
   function jump(link: ChatLink) {
     if (link.page) selected.set(link.message, link.page);
     render();
-    const target = anchor(link.message);
-    (link.page
-      ? (target?.querySelector(".chat-deck") ?? target)
-      : target
-    )?.scrollIntoView({ block: "start" });
+    anchor(link.message)?.scrollIntoView({ block: "start" });
   }
   function firstPending() {
     for (const message of log.ordered()) {
@@ -371,6 +368,13 @@ export function mountChat(paint: (v: VNode) => void) {
               ]
             : [h("p.muted", { attrs: { role: "status" } }, "Загрузка…")];
         break;
+      case "calendar":
+        title = open.details.title;
+        content = [
+          h("p", open.details.interval),
+          h("p.muted", open.details.zone),
+        ];
+        break;
       case "action":
         title = plain(open.item.action);
         content = [
@@ -441,7 +445,12 @@ export function mountChat(paint: (v: VNode) => void) {
         } else content.push(h("p.muted", "Нет сохранённых правил."));
         break;
     }
-    if (ruleError && open.kind !== "entity" && open.kind !== "action")
+    if (
+      ruleError &&
+      (open.kind === "assistant" ||
+        open.kind === "offer" ||
+        open.kind === "edit-rule")
+    )
       content.push(alert(ruleError));
     return h(
       "dialog.chat-sheet",
@@ -459,6 +468,7 @@ export function mountChat(paint: (v: VNode) => void) {
       },
       [
         h("div.chat-sheet-content", [
+          h("div.chat-sheet-handle", { attrs: { "aria-hidden": "true" } }),
           h("div.chat-sheet-head", [
             h("h2#chat-sheet-title", title),
             button("Закрыть", requestDismiss, ruleBusy),
@@ -507,7 +517,9 @@ export function mountChat(paint: (v: VNode) => void) {
             ? "pending"
             : undefined,
         ),
-        deck(),
+        pages(message.body).length
+          ? deck()
+          : h("p.chat-section-empty.muted", "Нет решений."),
       ]);
     let content: VNode;
     switch (body.kind) {
@@ -516,32 +528,33 @@ export function mountChat(paint: (v: VNode) => void) {
         break;
       case "morning":
         content = h("div.chat-morning", [
-          ...(body.pages.length ? [decisionSection()] : []),
-          ...(body.done.length
-            ? [
-                h("div.chat-section", [
-                  sectionTitle(
-                    "Сделано без вас",
-                    unread(message) ? "review" : undefined,
+          decisionSection(),
+          h("div.chat-section", [
+            sectionTitle(
+              "Сделано без вас",
+              body.done.length && unread(message) ? "review" : undefined,
+            ),
+            ...(body.done.length
+              ? body.done.map((item, i) =>
+                  doneRow(
+                    item,
+                    i,
+                    () =>
+                      show({
+                        kind: "action",
+                        item,
+                        editable:
+                          ruleLinks.get(message.id)?.includes(i) ?? false,
+                      }),
+                    profile,
                   ),
-                  ...body.done.map((item, i) =>
-                    doneRow(
-                      item,
-                      i,
-                      () =>
-                        show({
-                          kind: "action",
-                          item,
-                          editable:
-                            ruleLinks.get(message.id)?.includes(i) ?? false,
-                        }),
-                      profile,
-                    ),
-                  ),
-                ]),
-              ]
-            : []),
-          h("div.chat-section", [sectionTitle("День"), dayView(body)]),
+                )
+              : [h("p.chat-section-empty.muted", "Нет выполненных действий.")]),
+          ]),
+          h("div.chat-section", [
+            sectionTitle("День"),
+            dayView(body, (details) => show({ kind: "calendar", details })),
+          ]),
         ]);
         break;
       case "assistant":
@@ -652,18 +665,6 @@ export function mountChat(paint: (v: VNode) => void) {
     const count = log.pendingCount;
     paint(
       h("main.chat", [
-        h("div.chat-bar", [
-          button("Профиль ассистента", () => openRule("assistant")),
-          ...(offline
-            ? [
-                h(
-                  "span.muted",
-                  { attrs: { role: "status" } },
-                  "Переподключение…",
-                ),
-              ]
-            : []),
-        ]),
         h(
           "div.chat-thread",
           {
@@ -705,7 +706,7 @@ export function mountChat(paint: (v: VNode) => void) {
             ...(error ? [alert(error)] : []),
             ...(ready && count
               ? [
-                  h("div", [
+                  h("div.chat-pending", [
                     button(pendingLabel(count), jumpPending, !firstPending()),
                   ]),
                 ]
@@ -740,7 +741,7 @@ export function mountChat(paint: (v: VNode) => void) {
             h("div.chat-input", [
               h("input", {
                 attrs: {
-                  placeholder: "Сообщение",
+                  placeholder: "Сообщение или /",
                   "aria-label": "Сообщение",
                   readonly: sending,
                 },
@@ -756,15 +757,25 @@ export function mountChat(paint: (v: VNode) => void) {
                 {
                   attrs: {
                     type: "submit",
+                    "aria-label": "Отправить",
                     disabled: sending || !ready || !input.trim(),
                   },
                 },
-                "Отправить",
+                "↑",
               ),
             ]),
           ],
         ),
         ...(sheet ? [sheetView(sheet)] : []),
+      ]),
+      h("div.chat-bar", [
+        h(
+          "span",
+          { attrs: { role: "status" } },
+          offline ? "Переподключение…" : ready ? "в сети" : "Подключение…",
+        ),
+        " · ",
+        button("правила", () => openRule("assistant")),
       ]),
     );
     watch();

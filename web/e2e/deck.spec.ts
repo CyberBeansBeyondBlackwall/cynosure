@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type {
+  ChatChange,
   ChatDecision,
   ChatHistory,
   ChatMessage,
@@ -96,7 +97,19 @@ test("phone carousel retains its maximum height and selected page; older unread 
       json: history(new URL(r.request().url()).searchParams.has("before")),
     }),
   );
-  await page.route("**/api/chat/events?*", (r) => r.abort());
+  let push: (change: ChatChange) => void = () => {};
+  const event = new Promise<ChatChange>((resolve) => {
+    push = resolve;
+  });
+  await page.route("**/api/chat/events?*", async (r) => {
+    if (new URL(r.request().url()).searchParams.get("after") !== "50")
+      return r.abort();
+    const change = await event;
+    return r.fulfill({
+      contentType: "text/event-stream",
+      body: `id: 51\nevent: chat\ndata: ${JSON.stringify(change)}\n\n`,
+    });
+  });
   await page.route(`**/api/chat/messages/${id}*`, (r) =>
     r.fulfill({ json: message }),
   );
@@ -172,6 +185,21 @@ test("phone carousel retains its maximum height and selected page; older unread 
   });
   await expect(visible()).toHaveAttribute("data-page", "p2");
   expect(await height()).toBe(max);
+  const previous = pages[0];
+  if (!previous) throw new Error("Missing first page");
+  previous.undoable = true;
+  push({
+    sequence: "51",
+    created: false,
+    notification: null,
+    pending_count: 1,
+    message,
+  });
+  await expect(
+    deck.locator('[data-page="p1"] button', { hasText: "отменить" }),
+  ).toHaveCount(1);
+  await expect(visible()).toHaveAttribute("data-page", "p2");
+  expect(await height()).toBe(max);
   await visible().getByRole("button", { name: "Нет", exact: true }).click();
   await expect(visible()).toHaveAttribute("data-state", "rejected");
   await expect(visible()).toHaveAttribute("data-page", "p2");
@@ -184,4 +212,135 @@ test("phone carousel retains its maximum height and selected page; older unread 
   await expect(
     dialog.getByRole("button", { name: /Отменить|Изменить/ }),
   ).toHaveCount(0);
+});
+
+test("dark morning digest is one surface and the day grid places typed calendar intervals", async ({
+  page,
+}) => {
+  const longTitle =
+    "Согласование требований к лабораторному оборудованию и графика поставок на следующий квартал";
+  const meeting = (title: string, from: string, to: string) => ({
+    kind: "meeting" as const,
+    title,
+    start: `2026-12-10T${from}:00Z`,
+    end: `2026-12-10T${to}:00Z`,
+  });
+  const history: ChatHistory = {
+    messages: [
+      row(1, {
+        kind: "morning",
+        date: "2026-12-10",
+        time_zone: "Asia/Kolkata",
+        pages: [pageCard(1), pageCard(2)].map((p, i) => ({
+          ...p,
+          card: {
+            ...p.card,
+            question:
+              i === 0
+                ? [
+                    text("Отправить материалы "),
+                    { kind: "entity", id: person, label: "лаборатории" },
+                    text("?"),
+                  ]
+                : [text("Подтвердить бронирование?")],
+            extra: [text("Материалы проверены · ответ ждут сегодня")],
+            draft: null,
+          },
+        })),
+        done: [
+          ["Собрал список заявок на поставку", "По утреннему расписанию"],
+          ["Отправил сводку по качеству", ""],
+          ["Записал сроки проверки", "По согласованному правилу"],
+        ].map(([action, reason]) => ({
+          action: [text(action ?? "")],
+          reason: [text(reason ?? "")],
+          rule: "Расписание",
+        })),
+        day: [
+          meeting("Синхронизация команды", "04:30", "05:30"),
+          meeting(longTitle, "05:00", "06:00"),
+          {
+            kind: "free",
+            start: "2026-12-10T06:00:00Z",
+            end: "2026-12-10T07:00:00Z",
+          },
+          meeting("Лаборатория", "07:00", "08:30"),
+          meeting("Приёмка", "10:00", "11:00"),
+        ],
+      }),
+    ],
+    pending_count: 2,
+    next_before: null,
+    cursor: "1",
+  };
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.route(/\/api\/chat\?/, (r) => r.fulfill({ json: history }));
+  await page.route("**/api/chat/events?*", (r) =>
+    r.fulfill({ contentType: "text/event-stream", body: ": idle\n\n" }),
+  );
+  await page.goto("/");
+  const widget = page.locator(".chat-widget");
+  await expect(widget).toHaveCount(1);
+  await expect(widget.locator("h2")).toHaveText([
+    "Решения",
+    "Сделано без вас",
+    "День",
+  ]);
+  await expect(widget.locator(".chat-deck")).toHaveCount(1);
+  await expect(page.locator("html")).toHaveCSS("color-scheme", "dark");
+  await expect(widget).toHaveCSS("background-color", "rgb(27, 28, 27)");
+  const form = page.locator(".chat-compose");
+  await form.getByRole("button", { name: "2 решения ↑" }).click();
+  await expect(
+    widget.getByRole("heading", { name: "Решения" }),
+  ).toBeInViewport();
+  await expect(
+    widget.getByRole("button", { name: "Следующее" }),
+  ).toBeInViewport();
+  const box = async (locator: ReturnType<typeof page.locator>) => {
+    const rect = await locator.boundingBox();
+    if (!rect) throw new Error("Missing layout box");
+    return rect;
+  };
+  const shell = await box(widget);
+  const discuss = await box(widget.getByRole("button", { name: "Обсудить" }));
+  expect(
+    Math.abs(discuss.x + discuss.width / 2 - shell.x - shell.width / 2),
+  ).toBeLessThan(1);
+  const grid = widget.getByRole("list", { name: /Asia\/Kolkata/ });
+  await expect(grid.getByRole("listitem")).toHaveCount(5);
+  const [first, second, gap, afterGap] = await Promise.all(
+    Array.from({ length: 4 }, (_, i) => box(grid.getByRole("listitem").nth(i))),
+  );
+  if (!first || !second || !gap || !afterGap)
+    throw new Error("Missing calendar boxes");
+  await expect(grid.getByText("10:00", { exact: true })).toBeVisible();
+  await expect(grid.getByText("10:30", { exact: true })).toBeVisible();
+  expect(second.y - first.y).toBeCloseTo(first.height / 2);
+  expect(second.x).toBeGreaterThanOrEqual(first.x + first.width - 0.1);
+  expect(gap.y).toBeCloseTo(second.y + second.height);
+  expect(afterGap.y).toBeCloseTo(gap.y + gap.height);
+  expect(gap.width).toBeGreaterThan(first.width);
+  const entry = grid.getByRole("button", { name: new RegExp(longTitle) });
+  const screenshot = process.env.CYNOSURE_MORNING_SCREENSHOT;
+  if (screenshot) await page.screenshot({ path: screenshot });
+  await page.setViewportSize({ width: 320, height: 700 });
+  expect(
+    await page.locator(".chat-thread").evaluate((el) => el.scrollWidth),
+  ).toBe(320);
+  expect(await entry.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(
+    true,
+  );
+  await grid.getByRole("button", { name: /Синхронизация команды/ }).focus();
+  await page.keyboard.press("Tab");
+  await expect(entry).toBeFocused();
+  await expect(entry).toHaveCSS("outline-style", "solid");
+  await page.keyboard.press("Enter");
+  const sheet = page.getByRole("dialog");
+  await expect(sheet.getByRole("heading", { name: longTitle })).toBeVisible();
+  await expect(sheet.getByText(/10:30.*11:30/)).toBeVisible();
+  const bounds = await box(sheet);
+  expect(bounds.y + bounds.height).toBe(700);
+  await page.keyboard.press("Escape");
+  await expect(entry).toBeFocused();
 });

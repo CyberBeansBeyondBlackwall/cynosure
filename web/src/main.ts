@@ -34,13 +34,16 @@ function send(message: Message) {
   for (const effect of effects) void effect().then(send);
 }
 
-function render(view: VNode, memory: boolean) {
+function render(view: VNode, memory: boolean, profile?: VNode) {
   node = patch(
     node,
     h("div#app", { class: { "chat-app": !memory } }, [
       h("header", [
         h("div.top", [
-          h("span.brand", "Cynosure"),
+          h("div", [
+            h("span.brand", "Cynosure"),
+            ...(profile ? [profile] : []),
+          ]),
           h("nav", { attrs: { "aria-label": "Разделы" } }, [
             h(
               "a",
@@ -76,7 +79,7 @@ function navigate() {
   } else if (!closeChat) {
     // Leave the debug route synchronously; its in-flight requests must not repaint chat.
     model = { ...model, route };
-    closeChat = mountChat((view) => render(view, false));
+    closeChat = mountChat((view, profile) => render(view, false, profile));
   }
 }
 window.addEventListener("hashchange", navigate);

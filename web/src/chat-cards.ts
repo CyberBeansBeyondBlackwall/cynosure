@@ -57,7 +57,7 @@ function decision(page: DecisionPage, active: boolean, a: CardActions) {
         "data-state": state,
         "data-page": page.id,
         inert: !active,
-        "aria-hidden": !active,
+        "aria-hidden": active ? false : "true",
       },
     },
     [
@@ -75,7 +75,9 @@ function decision(page: DecisionPage, active: boolean, a: CardActions) {
         ),
       ]),
       h(
-        "div.chat-answer",
+        state === "pending"
+          ? "div.chat-answer"
+          : "div.chat-answer.chat-outcome",
         state === "pending"
           ? [
               h(
@@ -90,7 +92,14 @@ function decision(page: DecisionPage, active: boolean, a: CardActions) {
                 },
                 "Да",
               ),
-              button("Обсудить", () => a.discuss(page)),
+              h(
+                "button.chat-discuss",
+                {
+                  attrs: { type: "button" },
+                  on: { click: () => a.discuss(page) },
+                },
+                "Обсудить",
+              ),
               h(
                 "button",
                 {
@@ -156,6 +165,8 @@ export function decisionDeck(
                   attrs: {
                     "data-state": p.state,
                     "aria-current": i === index ? "true" : false,
+                    role: "img",
+                    "aria-label": `${plain(p.card.question)} · ${p.state === "pending" ? "Ждёт ответа" : outcomes[p.state]}`,
                     title: plain(p.card.question),
                   },
                 }),
@@ -294,7 +305,14 @@ export function doneRow(
       },
     },
     [
-      button("✓", open),
+      h(
+        "button.chat-done-open",
+        {
+          attrs: { type: "button", "aria-label": plain(item.action) },
+          on: { click: open },
+        },
+        [h("span", { attrs: { "aria-hidden": "true" } }, "✓")],
+      ),
       h("div", [
         h("div", rich(item.action, profile)),
         h("small.muted", rich(item.reason, profile)),
@@ -302,28 +320,6 @@ export function doneRow(
     ],
   );
 }
-export function dayView(body: Extract<ChatBody, { kind: "morning" }>) {
-  const format = new Intl.DateTimeFormat("ru", {
-    timeZone: body.time_zone,
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-  return h(
-    "ul.chat-day",
-    { attrs: { "aria-label": body.date } },
-    body.day.map((item, i) =>
-      h("li", { key: i, attrs: { "data-kind": item.kind } }, [
-        h(
-          "time",
-          { attrs: { datetime: item.start } },
-          `${format.format(new Date(item.start))}–${format.format(new Date(item.end))}`,
-        ),
-        h("span", item.kind === "meeting" ? item.title : "Свободно"),
-      ]),
-    ),
-  );
-}
-
 export function profileDetails(profile: EntityProfile): VNode[] {
   return [
     ...(profile.role ? [h("p.muted", profile.role.text)] : []),
