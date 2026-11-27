@@ -77,6 +77,14 @@ test("chat decisions use the real owners, preserve replies, refresh a stale tab,
     "approved",
   );
   await expect(page.getByRole("button", { name: /решени.* ↑/ })).toHaveCount(0);
+  await expect(
+    live.getByRole("button", { name: "изменить", exact: true }),
+  ).toBeVisible();
+  const advanced = await page.request.post("/_fixture/advance-grace");
+  expect(advanced.status()).toBe(204);
+  await expect(
+    live.getByRole("button", { name: "изменить", exact: true }),
+  ).toHaveCount(0);
   const result = await page.request.get(
     "/api/memory/entities?q=night-shift%40example.invalid",
   );

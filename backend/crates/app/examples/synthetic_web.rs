@@ -1,10 +1,13 @@
 //! Browser-test fixture. Always creates a fresh, disposable synthetic database.
 use std::{net::Ipv4Addr, path::PathBuf, sync::Arc, time::Duration};
 
+use std::sync::atomic::{AtomicI64, Ordering};
+
 use cynosure_app::{DemoClock, MockUser, NoModel, Result, UserHost, UserStorage, router};
 use cynosure_contract::{
     approval::CapabilityApproval,
     channel::{NodeOutcome, RunId},
+    clock::Clock,
     flow::{ControlEdge, ControlRoute, DataEdge, Flow, Node, PortRef, Trigger},
     plugin::{NodeKey, NodeRegistration, PluginRegistration},
     slot::{Slot, SlotChange, SlotWriteSpec},
@@ -23,6 +26,14 @@ fn contact(email: &str) -> Bindings {
     [("email".into(), Value::Text(email.into()))].into()
 }
 
+struct FixtureClock(AtomicI64);
+
+impl Clock for FixtureClock {
+    fn now_ms(&self) -> i64 {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let port = std::env::args()
@@ -36,10 +47,9 @@ async fn main() -> Result<()> {
     let temp = tempfile::Builder::new()
         .prefix("synthetic-web-")
         .tempdir_in(scratch)?;
-    let storage = UserStorage::new(
-        temp.path().join("demo.sqlite"),
-        Arc::new(DemoClock::fixed_rfc3339("2026-12-08T12:00:00+03:00")?),
-    )?;
+    let start = DemoClock::fixed_rfc3339("2026-12-08T12:00:00+03:00")?.now_ms();
+    let clock = Arc::new(FixtureClock(AtomicI64::new(start)));
+    let storage = UserStorage::new(temp.path().join("demo.sqlite"), clock.clone())?;
     let store = storage.open_memory()?;
     store.put_source(
         DIRECTORY,
@@ -215,6 +225,13 @@ async fn main() -> Result<()> {
         router(
             MockUser::new("synthetic-web".into(), host),
             root.join("web/dist"),
+        )
+        .route(
+            "/_fixture/advance-grace",
+            axum::routing::post(move || async move {
+                clock.0.store(start + 300_000, Ordering::SeqCst);
+                axum::http::StatusCode::NO_CONTENT
+            }),
         ),
     )
     .await?;
