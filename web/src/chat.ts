@@ -10,10 +10,11 @@ import type {
   ChatMessage,
   DecisionPage,
   EntityProfile,
+  ScenarioChange,
+  ScenarioDetail,
   TodoRow,
   TodoStatus,
   TodoView,
-  WorkflowRule,
   WorkflowRuleUpdate,
 } from "../generated/api";
 import type { Result } from "./api";
@@ -68,6 +69,15 @@ import {
   todoLists,
   todoWidget,
 } from "./chat-todo";
+import {
+  type ScenarioSheet,
+  scenarioApi,
+  scenarioChip,
+  scenarioDetails,
+  scenarioLine,
+  scenarioList,
+} from "./scenario-views";
+import { slashComposer } from "./slash-menu";
 import { alert, button } from "./ui";
 
 type PreferenceSheet = {
@@ -87,20 +97,13 @@ type Sheet =
       text: string;
     }
   | TodoSheet
+  | ScenarioSheet
   | { kind: "entity"; label: string; data?: Result<EntityProfile> }
   | WorkSheet
   | { kind: "calendar"; details: DayDetails }
   | { kind: "assistant" }
   | { kind: "offer"; target: ChatLink }
   | { kind: "edit-rule" };
-const views = [
-  ["/задачи", "почта и дела"],
-  ["/списки", "по понедельникам и жду от других"],
-  ["/ждут", "решения для вас"],
-  ["/должны", "кто мне что должен"],
-  ["/сегодня", "день по времени"],
-  ["/работа", "работа ассистента"],
-] as const;
 const localDay = new Intl.DateTimeFormat("ru", { dateStyle: "long" });
 const localTime = new Intl.DateTimeFormat("ru", { timeStyle: "short" });
 const instant = (m: ChatMessage) => new Date(Number(m.at_ms));
@@ -264,7 +267,18 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
   let rule: AutomationRule | null = null;
   let ruleError: string | null = null;
   let ruleBusy = false;
-  let workflowRules: WorkflowRule[] = [];
+  let scenarios: ScenarioChange[] | undefined;
+  let scenarioError: string | null = null;
+  const scenarioReading = new Set<string>();
+  const scenarioDetailsByRevision = new Map<string, Result<ScenarioDetail>>();
+  const scenarioLoading = new Set<string>();
+  let refreshingScenarios: Promise<void> | undefined;
+  const latestScenario = (name: string) =>
+    scenarios?.find((c) => c.latest && c.name === name);
+  const unseenScenario = () =>
+    scenarios
+      ?.filter((c) => !c.viewed && !scenarioReading.has(c.revision))
+      .at(-1);
   let workflowError: string | null = null;
   let workflowBusy = false;
   const ruleLinks = new Map<string, number[]>();
@@ -335,14 +349,18 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
         for (const entry of entries) {
           if (!entry.isIntersecting || entry.intersectionRect.height < 1)
             continue;
-          const id = (entry.target as HTMLElement).dataset.message;
+          const { message: id, scenarioUnseen } = (entry.target as HTMLElement)
+            .dataset;
+          if (scenarioUnseen) void viewScenario(scenarioUnseen);
           const message = id && log.get(id);
           if (message && unread(message)) void markRead(message.id);
         }
       },
       { root: thread, threshold: 0.01 },
     );
-    for (const element of thread.querySelectorAll("[data-unread]"))
+    for (const element of thread.querySelectorAll(
+      "[data-unread], [data-scenario-unseen]",
+    ))
       observer.observe(element);
   }
   async function markRead(id: string) {
@@ -365,6 +383,7 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
       const change: ChatChange = JSON.parse(e.data);
       const follow = change.created && atEnd();
       if (log.change(change)) {
+        void refreshScenarios();
         render();
         if (follow) end();
       }
@@ -488,6 +507,7 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
       } while (before !== null);
       offline = false;
       void refreshTodos();
+      await refreshScenarios();
       const target = entryLink && (await resolveLink(entryLink));
       if (!active) return;
       const first = log.ordered().find(unread);
@@ -620,19 +640,74 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
     ruleError = fresh.ok ? null : fresh.message;
     render();
   }
-  async function refreshWorkflows() {
-    const result = await chatApi.workflowRules();
+  async function loadScenarioDetail(revision: string) {
+    if (scenarioLoading.has(revision)) return;
+    scenarioLoading.add(revision);
+    const result = await scenarioApi.detail(revision);
+    scenarioLoading.delete(revision);
     if (!active) return;
-    if (result.ok) workflowRules = result.value;
-    workflowError = result.ok ? null : result.message;
+    scenarioDetailsByRevision.set(revision, result);
     render();
+  }
+  function openScenario(name: string, mode: ScenarioSheet["mode"] = "flow") {
+    workflowError = null;
+    const revision = latestScenario(name)?.revision;
+    if (revision) void loadScenarioDetail(revision);
+    pushSheet({ kind: "scenario", name, mode });
+  }
+  function refreshScenarios() {
+    refreshingScenarios ??= (async () => {
+      const result = await scenarioApi.changes();
+      if (!active) return;
+      const nextError = result.ok ? null : result.message;
+      const changed =
+        scenarioError !== nextError ||
+        (result.ok &&
+          JSON.stringify(result.value) !== JSON.stringify(scenarios));
+      scenarioError = nextError;
+      if (!changed) return;
+      const wasAtEnd = atEnd();
+      if (result.ok) scenarios = result.value;
+      if (sheet?.kind === "scenario") {
+        const revision = latestScenario(sheet.name)?.revision;
+        if (revision && !scenarioDetailsByRevision.has(revision))
+          void loadScenarioDetail(revision);
+      }
+      render();
+      if (wasAtEnd && !sheet) end();
+    })().finally(() => {
+      refreshingScenarios = undefined;
+    });
+    return refreshingScenarios;
+  }
+  async function viewScenario(revision: string) {
+    if (
+      scenarioReading.has(revision) ||
+      scenarios?.find((c) => c.revision === revision)?.viewed
+    )
+      return;
+    scenarioReading.add(revision);
+    const result = await scenarioApi.viewed(revision);
+    scenarioReading.delete(revision);
+    if (!active || !result.ok) return;
+    scenarios = scenarios?.map((c) =>
+      c.revision === revision ? { ...c, viewed: true } : c,
+    );
+    render();
+  }
+  function jumpScenario(change: ScenarioChange) {
+    document
+      .getElementById(`scenario-${change.revision}`)
+      ?.scrollIntoView({ block: "center" });
+    void viewScenario(change.revision);
   }
   async function updateWorkflow(update: WorkflowRuleUpdate) {
     if (workflowBusy) return;
     workflowBusy = true;
     render();
     const saved = await chatApi.updateWorkflowRule(update);
-    await refreshWorkflows();
+    await refreshingScenarios;
+    await refreshScenarios();
     if (!active) return;
     workflowBusy = false;
     if (!saved.ok) workflowError = saved.message;
@@ -643,7 +718,7 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
     show({ kind });
     void refreshRule();
     if (kind === "assistant") {
-      void refreshWorkflows();
+      void refreshScenarios();
       void refreshPreferences();
     }
   }
@@ -920,56 +995,40 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
               button("Изменить правило", () => openRule("edit-rule")),
             ]),
           );
-        } else if (!workflowRules.length) {
+        } else {
           content.push(h("p.muted", "Нет сохранённых правил."));
         }
-        if (workflowError) content.push(alert(workflowError));
-        for (const {
-          name,
-          revision,
-          enabled,
-          version,
-          restore,
-        } of workflowRules) {
-          content.push(
-            h("section.workflow-rule", { key: name }, [
-              h("h3", name),
-              h("p", enabled ? "Включён · ручной запуск" : "Выключен"),
-              h("code", version.commit),
-              ...(enabled
-                ? [
-                    button(
-                      "Выключить поток",
-                      () =>
-                        void updateWorkflow({
-                          action: "disable",
-                          name,
-                          revision,
-                        }),
-                      workflowBusy,
-                    ),
-                  ]
-                : []),
-              ...restore.map(({ commit }) =>
-                h("div", { key: commit }, [
-                  h("code", commit),
-                  button(
-                    "Вернуть эту версию",
-                    () =>
-                      void updateWorkflow({
-                        action: "restore",
-                        name,
-                        revision,
-                        commit,
-                      }),
-                    workflowBusy,
-                  ),
-                ]),
-              ),
-            ]),
-          );
-        }
+        content.push(
+          sectionTitle("Сценарии"),
+          ...scenarioList(scenarios, scenarioError, openScenario),
+        );
         break;
+      case "scenario": {
+        title = open.name;
+        const change = latestScenario(open.name);
+        content = change
+          ? scenarioDetails(
+              open,
+              change,
+              scenarioDetailsByRevision.get(change.revision),
+              workflowBusy,
+              () =>
+                void updateWorkflow({
+                  action: "revert",
+                  name: change.name,
+                  revision: change.revision,
+                }),
+              () =>
+                void updateWorkflow({
+                  action: "disable",
+                  name: change.name,
+                  revision: change.revision,
+                }),
+            )
+          : [h("p.muted", "Сценарий недоступен.")];
+        if (workflowError) content.push(alert(workflowError));
+        break;
+      }
     }
     if (
       ruleError &&
@@ -1051,51 +1110,67 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
       command === "/работа" &&
       body.kind === "service" &&
       plain(body.text) === "Работа ассистента";
-    const deck = () =>
-      decisionDeck(pages(message.body), selected.get(id), {
-        profile,
-        select: (page) => {
-          selected.set(id, page);
-          render();
+    const scenarioCommand =
+      command === "/сценарии" &&
+      body.kind === "service" &&
+      plain(body.text) === "Сценарии";
+    const decisionsCommand =
+      command === "/решения" &&
+      body.kind === "service" &&
+      plain(body.text) === "Решения";
+    const dayCommand =
+      command === "/день" &&
+      body.kind === "service" &&
+      plain(body.text) === "День";
+    const deck = (source = message, pendingOnly = false) =>
+      decisionDeck(
+        pages(source.body).filter((p) => !pendingOnly || p.state === "pending"),
+        selected.get(source.id),
+        {
+          profile,
+          select: (page) => {
+            selected.set(source.id, page);
+            render();
+          },
+          discuss: (page) => discuss({ message: source.id, page: page.id }),
+          decide: (page, selection) => void answer(source, page, selection),
+          blocked: (page) =>
+            deciding.has(page.id) ||
+            !!outbox
+              ?.entries()
+              .some(
+                (e) =>
+                  !e.failed &&
+                  e.kind === "decision" &&
+                  e.body.target.page === page.id,
+              ),
+          status: (page) =>
+            outbox
+              ?.entries()
+              .filter(
+                (e) => e.kind === "decision" && e.body.target.page === page.id,
+              )
+              .map(entryStatus)
+              .at(-1),
+          when: (ms) =>
+            source.body.kind === "morning"
+              ? new Intl.DateTimeFormat("ru", {
+                  timeStyle: "short",
+                  timeZone: source.body.time_zone,
+                }).format(ms)
+              : localTime.format(ms),
+          edit: (page) => {
+            if (!page.card.draft) return;
+            error = null;
+            show({
+              kind: "decision-edit",
+              message: source,
+              page,
+              text: page.card.draft.text,
+            });
+          },
         },
-        discuss: (page) => discuss({ message: id, page: page.id }),
-        decide: (page, selection) => void answer(message, page, selection),
-        blocked: (page) =>
-          deciding.has(page.id) ||
-          !!outbox
-            ?.entries()
-            .some(
-              (e) =>
-                !e.failed &&
-                e.kind === "decision" &&
-                e.body.target.page === page.id,
-            ),
-        status: (page) =>
-          outbox
-            ?.entries()
-            .filter(
-              (e) => e.kind === "decision" && e.body.target.page === page.id,
-            )
-            .map(entryStatus)
-            .at(-1),
-        when: (ms) =>
-          message.body.kind === "morning"
-            ? new Intl.DateTimeFormat("ru", {
-                timeStyle: "short",
-                timeZone: message.body.time_zone,
-              }).format(ms)
-            : localTime.format(ms),
-        edit: (page) => {
-          if (!page.card.draft) return;
-          error = null;
-          show({
-            kind: "decision-edit",
-            message,
-            page,
-            text: page.card.draft.text,
-          });
-        },
-      });
+      );
     const decisionSection = () =>
       h("div.chat-section", [
         sectionTitle(
@@ -1178,14 +1253,55 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
         openWork,
         () => void loadWork(id, true),
       );
-    const linked =
-      todoCommand || listCommand || workCommand ? null : message.reply_to;
-    const widget =
-      body.kind === "morning" ||
-      body.kind === "decisions" ||
+    if (scenarioCommand)
+      content = h("section.chat-section", [
+        sectionTitle("Сценарии", "assistant"),
+        ...scenarioList(scenarios, scenarioError, openScenario),
+      ]);
+    if (decisionsCommand) {
+      const pending = log
+        .ordered()
+        .filter((m) => pages(m.body).some((p) => p.state === "pending"));
+      content = h("section.chat-section", [
+        sectionTitle("Решения", "decision", pending.length > 0),
+        ...pending.map((m) => h("div", { key: m.id }, [deck(m, true)])),
+        ...(pending.length
+          ? []
+          : [h("p.chat-section-empty.muted", "Нет решений.")]),
+      ]);
+    }
+    if (dayCommand) {
+      // The day lives in the morning summary; show today's, never a stale one.
+      const morning = log
+        .ordered()
+        .map((m) => m.body)
+        .filter((b) => b.kind === "morning")
+        .at(-1);
+      const today =
+        morning &&
+        new Intl.DateTimeFormat("en-CA", {
+          timeZone: morning.time_zone,
+        }).format(instant(message)) === morning.date;
+      content = h("section.chat-section", [
+        sectionTitle("День", "day"),
+        morning && today
+          ? dayView(morning, (details) => show({ kind: "calendar", details }))
+          : h(
+              "p.chat-section-empty.muted",
+              "Расписание на сегодня появится с утренней сводкой.",
+            ),
+      ]);
+    }
+    const commandWidget =
+      dayCommand ||
       todoCommand ||
       listCommand ||
-      workCommand;
+      workCommand ||
+      scenarioCommand ||
+      decisionsCommand;
+    const linked = commandWidget ? null : message.reply_to;
+    const widget =
+      body.kind === "morning" || body.kind === "decisions" || commandWidget;
     return h(
       "article.chat-message",
       {
@@ -1198,9 +1314,9 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
         class: { "chat-user": isUser, "chat-service": isService && !widget },
         hook: {
           insert: () => {
-            if (isService && !workCommand) {
+            if (isService && !commandWidget) {
               void loadRuleLinks(id);
-              if (!todoCommand && !listCommand) void loadPreferenceNotice(id);
+              void loadPreferenceNotice(id);
             }
             if (body.kind === "morning" || workCommand)
               void loadWork(id, workCommand);
@@ -1266,14 +1382,50 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
     if (!active) return;
     const rows: VNode[] = [];
     let lastDay = "";
-    for (const m of ready ? log.ordered() : []) {
-      const day = localDay.format(instant(m));
+    const messages = ready
+      ? log.ordered().map((m) => ({
+          id: m.id,
+          at: Number(m.at_ms),
+          view: () => messageView(m),
+        }))
+      : [];
+    const events = ready
+      ? (scenarios ?? []).map((change) => ({
+          id: `scenario-${change.revision}`,
+          at: Number(change.at_ms),
+          view: () =>
+            h(
+              "article.chat-message.chat-service.scenario-change",
+              {
+                key: `scenario-${change.revision}`,
+                attrs: {
+                  id: `scenario-${change.revision}`,
+                  ...(change.viewed
+                    ? {}
+                    : { "data-scenario-unseen": change.revision }),
+                },
+              },
+              [
+                h(
+                  "div.chat-bubble",
+                  scenarioLine(change, () => {
+                    void viewScenario(change.revision);
+                    openScenario(change.name, "change");
+                  }),
+                ),
+              ],
+            ),
+        }))
+      : [];
+    for (const item of [...messages, ...events].sort((a, b) => a.at - b.at)) {
+      const day = localDay.format(item.at);
       if (day !== lastDay) {
         lastDay = day;
-        rows.push(h("div.chat-date", { key: `date-${m.id}` }, day));
+        rows.push(h("div.chat-date", { key: `date-${item.id}` }, day));
       }
-      rows.push(messageView(m));
+      rows.push(item.view());
     }
+    const unseen = ready ? unseenScenario() : undefined;
     const count = log.pendingCount;
     paint(
       h("main.chat", [
@@ -1330,6 +1482,7 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
                   ),
                 ]
               : []),
+            ...(unseen ? [scenarioChip(() => jumpScenario(unseen))] : []),
             ...(ready && todos?.active
               ? [
                   h(
@@ -1350,48 +1503,37 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
                   ]),
                 ]
               : []),
-            ...(!reply && input.startsWith("/")
-              ? [
-                  h(
-                    "div.chat-views",
-                    views
-                      .filter(([command]) => command.startsWith(input))
-                      .map(([command, desc]) =>
-                        button(
-                          `${command} · ${desc}`,
-                          () => void submit(command),
-                          sending || !outbox,
-                        ),
-                      ),
-                  ),
-                ]
-              : []),
-            h("div.chat-input", [
-              h("input", {
-                attrs: {
-                  placeholder: "Сообщение или /",
-                  "aria-label": "Сообщение",
-                  readonly: sending,
-                },
-                on: {
-                  input: (e: Event) => {
-                    input = (e.target as HTMLInputElement).value;
-                    render();
-                  },
-                },
-              }),
-              h(
-                "button.primary",
-                {
+            slashComposer(
+              reply ? "" : input,
+              (command) => void submit(command),
+              sending || !outbox,
+              h("div.chat-input", [
+                h("input", {
                   attrs: {
-                    type: "submit",
-                    "aria-label": "Отправить",
-                    disabled: sending || !outbox || !input.trim(),
+                    placeholder: "Сообщение или /",
+                    "aria-label": "Сообщение",
+                    readonly: sending,
                   },
-                },
-                "↑",
-              ),
-            ]),
+                  on: {
+                    input: (e: Event) => {
+                      input = (e.target as HTMLInputElement).value;
+                      render();
+                    },
+                  },
+                }),
+                h(
+                  "button.primary",
+                  {
+                    attrs: {
+                      type: "submit",
+                      "aria-label": "Отправить",
+                      disabled: sending || !outbox || !input.trim(),
+                    },
+                  },
+                  "↑",
+                ),
+              ]),
+            ),
           ],
         ),
         ...(sheet ? [sheetView(sheet)] : []),
@@ -1443,7 +1585,11 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
   window.addEventListener("offline", networkChanged);
   document.addEventListener("visibilitychange", watch);
   void load();
+  const scenarioTimer = window.setInterval(() => {
+    if (document.visibilityState === "visible") void refreshScenarios();
+  }, 5000);
   return () => {
+    window.clearInterval(scenarioTimer);
     active = false;
     clearTimeout(retry);
     outbox?.close();

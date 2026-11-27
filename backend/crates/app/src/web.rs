@@ -116,6 +116,11 @@ pub fn router(user: MockUser, assets: PathBuf) -> Router {
             "/chat/automation/links/{message}",
             get(chat::automation_links),
         )
+        .route("/workflows/changes", get(workflows::changes))
+        .route(
+            "/workflows/changes/{revision}",
+            get(workflows::detail).post(workflows::viewed),
+        )
         .route(
             "/workflows/rules",
             get(workflows::rules).post(workflows::update),

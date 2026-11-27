@@ -35,3 +35,44 @@ pub(super) async fn update(
     .await
     .map_err(WebError::internal)?
 }
+
+use crate::authored_workflows::scenarios::{ScenarioChange, ScenarioDetail};
+use axum::extract::Path;
+
+pub(super) async fn changes(
+    SelectedUser(user): SelectedUser,
+) -> WebResult<Json<Vec<ScenarioChange>>> {
+    blocking(move || {
+        user.host
+            .scenario_changes(&user.id)
+            .map(Json)
+            .map_err(error)
+    })
+    .await
+}
+
+pub(super) async fn detail(
+    SelectedUser(user): SelectedUser,
+    Path(revision): Path<i64>,
+) -> WebResult<Json<ScenarioDetail>> {
+    blocking(move || {
+        user.host
+            .scenario_detail(&user.id, revision)
+            .map(Json)
+            .map_err(error)
+    })
+    .await
+}
+
+pub(super) async fn viewed(
+    SelectedUser(user): SelectedUser,
+    Path(revision): Path<i64>,
+) -> WebResult<StatusCode> {
+    blocking(move || {
+        user.host
+            .scenario_viewed(&user.id, revision)
+            .map(|()| StatusCode::NO_CONTENT)
+            .map_err(error)
+    })
+    .await
+}

@@ -1,0 +1,164 @@
+/* In-app content link: thin solid underline in the text colour. */
+.scenario-link {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.chat-service .scenario-link,
+.chat-service b {
+  color: var(--ink);
+  font-weight: 650;
+}
+.chat-service .scenario-link {
+  text-decoration-color: color-mix(in srgb, currentColor 55%, transparent);
+}
+.chat-service .scenario-link:hover {
+  text-decoration-color: currentColor;
+}
+
+.scenario-chip button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+}
+.scenario-arrow {
+  /* Cap height of the Oswald label. */
+  width: 0.62em;
+  height: 0.75em;
+  flex: none;
+}
+
+.scenario-list-row {
+  display: grid;
+  gap: 2px;
+  padding-block: 6px;
+}
+.scenario-list-row + .scenario-list-row {
+  margin-top: 4px;
+}
+.scenario-note {
+  margin: 10px 0 0;
+  font-size: 13px;
+}
+.scenario-sub,
+.scenario-status {
+  margin: 0 0 6px;
+  font-size: 13px;
+}
+.scenario-label {
+  margin: 14px 0 6px;
+  font-family: var(--display);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+details.scenario-version > summary {
+  cursor: pointer;
+}
+.scenario-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+.scenario-updated {
+  color: var(--section-assistant);
+  font-weight: 600;
+}
+
+/* Scheme: a rail on the left joins the steps; lanes are indented with their
+   own rail. Sharp corners, like every container. */
+.scenario-graph {
+  display: grid;
+  gap: 10px;
+  overflow-wrap: anywhere;
+}
+.scenario-lane {
+  display: grid;
+  gap: 10px;
+}
+.scenario-step {
+  position: relative;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--strong-line);
+  border-radius: 0;
+  background: var(--raised);
+  font-size: 15px;
+  line-height: 1.35;
+}
+.scenario-graph > .scenario-step:not(:last-child)::after,
+.scenario-lane > .scenario-step:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  left: 14px;
+  bottom: -11px;
+  height: 10px;
+  border-left: 2px solid var(--strong-line);
+}
+.scenario-kind {
+  margin-bottom: 1px;
+  font-family: var(--display);
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.scenario-step[data-step="Когда"] {
+  border-left-color: var(--section-day);
+}
+.scenario-step[data-step="Ассистент"] {
+  border-left-color: var(--section-assistant);
+}
+.scenario-step[data-step="Ваше решение"] {
+  border-left-color: var(--section-decision);
+}
+.scenario-step[data-step="Действие"] {
+  border-left-color: var(--ink);
+}
+.scenario-step[data-step="Пауза"] {
+  border-left-style: dashed;
+}
+.scenario-step[data-step="Если"] {
+  border-left-color: var(--muted);
+}
+.scenario-approval {
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--section-decision);
+}
+.scenario-lanes {
+  display: grid;
+  gap: 14px;
+  margin-left: 14px;
+  padding-left: 12px;
+  border-left: 2px solid var(--strong-line);
+}
+/* Keep deep nesting inside a phone width. */
+.scenario-lanes .scenario-lanes .scenario-lanes {
+  margin-left: 0;
+  padding-left: 8px;
+}
+.scenario-when {
+  font-size: 13px;
+  font-weight: 650;
+}
+.scenario-when .muted {
+  font-weight: 400;
+}
+.scenario-loop {
+  padding: 7px 10px;
+  border: 1px dashed var(--strong-line);
+  font-size: 13px;
+  color: var(--muted);
+}

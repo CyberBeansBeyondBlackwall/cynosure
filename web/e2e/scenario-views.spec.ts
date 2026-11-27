@@ -1,0 +1,126 @@
+import { expect, test } from "@playwright/test";
+import type { ChatHistory, ScenarioChange } from "../generated/api";
+
+test("approved JSON, offscreen attention receipt and new revert survive reload", async ({
+  page,
+  request,
+}) => {
+  test.skip(
+    !process.env.CYNOSURE_SCENARIO_FIXTURE,
+    "requires the scenario browser fixture",
+  );
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  const rowText = "Изменён сценарий «synthetic-confirm»";
+  const link = () =>
+    page.getByRole("button", { name: "«synthetic-confirm»", exact: true });
+  const changes = async () =>
+    (await (
+      await request.get("/api/workflows/changes")
+    ).json()) as ScenarioChange[];
+  const history = (await (
+    await request.get("/api/chat")
+  ).json()) as ChatHistory;
+  const proposal = history.messages.find((m) => m.body.kind === "decisions");
+  if (!proposal || proposal.body.kind !== "decisions")
+    throw new Error("Missing proposal");
+  await page.getByRole("button", { name: "Да", exact: true }).click();
+  await expect.poll(async () => (await changes()).length).toBe(1);
+  const first = (await changes())[0];
+  if (!first) throw new Error("Missing activation");
+  // Leave the journal/API real; put the accepted change above later chat traffic.
+  await page.route(/\/api\/chat\?/, async (route) => {
+    const response = await route.fetch();
+    const value: ChatHistory = await response.json();
+    value.messages.push(
+      ...Array.from({ length: 24 }, (_, i) => ({
+        id: `extra-${i}`,
+        position: String(200 + i),
+        at_ms: String(Number(first.at_ms) + 1000 + i),
+        reply_to: null,
+        read_by_user: true,
+        body: {
+          kind: "user" as const,
+          text: `Синтетическое сообщение ${i}`,
+          read_by_assistant: true,
+          reaction: null,
+        },
+      })),
+    );
+    await route.fulfill({ response, json: value });
+  });
+  // Disable from the API to create an unseen actual event while the browser is closed.
+  await page.goto("about:blank");
+  expect(
+    (
+      await request.post("/api/workflows/rules", {
+        data: { action: "disable", name: first.name, revision: first.revision },
+      })
+    ).status(),
+  ).toBe(204);
+  await page.goto("/");
+  const chip = page.getByRole("button", { name: "Сценарий изменён" });
+  await expect(chip).toBeVisible();
+  await expect(link()).not.toBeInViewport();
+  await chip.click();
+  await expect(link()).toBeInViewport();
+  await expect.poll(async () => (await changes())[1]?.viewed).toBe(true);
+  await link().click();
+  const sheet = page.getByRole("dialog");
+  await expect(sheet.getByText("Выключен", { exact: true })).toBeVisible();
+  await sheet.getByText("До этого", { exact: true }).click();
+  await expect(sheet.getByText("Включён", { exact: true })).toBeVisible();
+  await sheet.getByRole("button", { name: "Вернуть как было" }).click();
+  await expect.poll(async () => (await changes()).length).toBe(3);
+  await expect(
+    sheet
+      .locator("section.scenario-version")
+      .getByText("Включён", { exact: true }),
+  ).toBeVisible();
+  const graph = sheet.locator("section.scenario-version .scenario-graph");
+  for (const label of ["Да", "Нет", "confirm", "wait"])
+    await expect(
+      graph
+        .locator(".scenario-when")
+        .filter({ hasText: new RegExp(`^если ${label}`) }),
+    ).toBeVisible();
+  for (const kind of ["Когда", "Ассистент", "Если", "Ваше решение", "Пауза"])
+    await expect(
+      graph.locator(`.scenario-step[data-step="${kind}"]`).first(),
+    ).toBeVisible();
+  await expect(
+    graph.getByText(
+      "только с вашего одобрения — обязательства перед клиентом",
+      { exact: true },
+    ),
+  ).toHaveCount(1);
+  await expect(
+    graph.getByText(/^↺ снова → «Решаю: да или нет»$/),
+  ).toBeVisible();
+  await expect(graph.getByText(/^↪ дальше → «/)).toBeVisible();
+  await expect(graph.getByText(/Synthetic .* prompt/)).toHaveCount(0);
+  expect(
+    await sheet.evaluate((node) => node.scrollWidth <= node.clientWidth),
+  ).toBe(true);
+  await sheet.getByRole("button", { name: "Закрыть" }).click();
+  await page.reload();
+  await expect(page.getByText(rowText, { exact: true })).toHaveCount(3);
+  await expect(link()).toHaveCount(1);
+  const input = page.getByRole("textbox", { name: "Сообщение" });
+  await input.fill("/");
+  await expect(page.locator(".slash-menu button b")).toHaveText([
+    "/решения",
+    "/задачи",
+    "/списки",
+    "/день",
+    "/работа",
+    "/сценарии",
+  ]);
+  await page.getByRole("menuitem", { name: /^\/сценарии/ }).click();
+  await expect(
+    page.getByRole("button", { name: "synthetic-confirm", exact: true }),
+  ).toBeVisible();
+  await input.fill("/решения");
+  await input.press("Enter");
+  await expect(page.getByText("Нет решений.", { exact: true })).toBeVisible();
+});

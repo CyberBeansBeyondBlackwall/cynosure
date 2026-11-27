@@ -139,3 +139,22 @@ It stages the rule revision with the invocation and reports a receipt only
 when the corresponding Memory slot event exists. The digest shows the receipt
 in its normal reporting window. In-flight assignment runs keep the flow graph
 with which they were started; new scheduler occurrences use the new graph.
+
+### Scenario views
+
+The web timeline and assistant profile share the actor-scoped activation projection
+at `GET /api/workflows/changes`. Its opaque `revision` identifies an applied change,
+not a proposal. The position also serves as the read-receipt key (`POST
+/api/workflows/changes/{revision}`). Only the latest revision of each scenario can
+be opened (`GET /api/workflows/changes/{revision}`); the response contains current
+and immediately preceding state and a checked structural graph, not workflow JSON.
+If a registration is unavailable, the graph is unavailable rather than inferred.
+
+`POST /api/workflows/rules` accepts `action: "revert"`, `name`, and the exact shown
+`revision`. The app selects the predecessor under the same transition lock as
+approval and restore, rechecks the exact snapshot, and records a new activation.
+Reverting first enable disables the scenario. No run pin or approval gate is changed.
+
+`/решения` and `/сценарии` create linked service replies rendered in chat as live
+views. `/день` is not registered here: `calendar-groups` supplies the day result
+and renderer and should add its command to the same composer list once both exist.

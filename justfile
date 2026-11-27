@@ -82,3 +82,7 @@ check-chat-reference archive scenario:
 # Explicit local human opt-in on an approved archive. Requires ChatGPT login.
 accept-chat-workflow opt_in archive="" git="" request="" matching_id="" other_id="":
     cargo run --manifest-path backend/Cargo.toml --locked -p cynosure-app --example chat_workflow_acceptance -- {{quote(opt_in)}} {{ if opt_in == "--help" { "" } else { quote(archive) + " " + quote(git) + " " + quote(request) + " " + quote(matching_id) + " " + quote(other_id) } }}
+
+# Local browser fixture: one pending scenario, no model or external effects.
+serve-scenario-synthetic port="0": build-web
+    cargo run --manifest-path backend/Cargo.toml --locked -p cynosure-app --example scenario_web -- {{quote(port)}}

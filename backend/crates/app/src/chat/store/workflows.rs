@@ -238,7 +238,9 @@ impl ChatStore {
                         return Err(WorkflowError::Stale.into());
                     }
                     let checked = check(&shown)?;
-                    record(db, actor, at, &shown, "enable", Some(&key), Some(&checked.flow.trigger))?;
+                    if !latest(db, actor, &shown.version.name)?.is_some_and(|a| a.enabled && a.snapshot == shown) {
+                        record(db, actor, at, &shown, "enable", Some(&key), Some(&checked.flow.trigger))?;
+                    }
                     DecisionState::Approved
                 }
                 ChatAnswer::No => DecisionState::Rejected,
@@ -274,18 +276,30 @@ impl ChatStore {
         update: WorkflowRuleUpdate,
         check: impl FnOnce(&WorkflowSnapshot) -> Result<CheckedFlow>,
     ) -> Result<()> {
-        let (name, revision, restore) = match update {
-            WorkflowRuleUpdate::Disable { name, revision } => (name, revision, None),
+        let (name, revision, restore, revert) = match update {
+            WorkflowRuleUpdate::Disable { name, revision } => (name, revision, None, false),
+            WorkflowRuleUpdate::Revert { name, revision } => (name, revision, None, true),
             WorkflowRuleUpdate::Restore {
                 name,
                 revision,
                 commit,
-            } => (name, revision, Some(commit)),
+            } => (name, revision, Some(commit), false),
         };
         self.write(|db| {
             let current = latest(db, actor, &name)?.ok_or(WorkflowError::Stale)?;
             if current.sequence.to_string() != revision {
                 return Err(WorkflowError::Stale.into());
+            }
+            if revert {
+                let prior = predecessor(db, actor, &name, current.sequence)?;
+                if let Some(prior) = prior.filter(|p| p.enabled) {
+                    if current.enabled && current.snapshot == prior.snapshot { return Err(WorkflowError::Stale.into()); }
+                    let checked = check(&prior.snapshot)?;
+                    return record(db, actor, at, &prior.snapshot, "restore", None, Some(&checked.flow.trigger));
+                }
+                if !current.enabled { return Err(WorkflowError::Stale.into()); }
+                check(&current.snapshot)?;
+                return record(db, actor, at, &current.snapshot, "disable", None, None);
             }
             match restore {
                 None if current.enabled => record(db, actor, at, &current.snapshot, "disable", None, None),
@@ -548,4 +562,90 @@ fn code_diff(old: &str, new: &str) -> String {
         }
     }
     diff
+}
+
+use crate::authored_workflows::scenarios::ScenarioChange;
+
+type ScenarioSnapshot = (bool, WorkflowSnapshot);
+
+fn predecessor(
+    db: &Connection,
+    actor: &str,
+    name: &str,
+    sequence: i64,
+) -> Result<Option<Activation>> {
+    Ok(db
+        .query_row(
+            "SELECT sequence,action <> 'disable',name,commit_id,document FROM authored_activation
+         WHERE actor=?1 AND name=?2 AND sequence<?3 ORDER BY sequence DESC LIMIT 1",
+            params![actor, name, sequence],
+            |r| {
+                Ok(Activation {
+                    sequence: r.get(0)?,
+                    enabled: r.get(1)?,
+                    snapshot: snapshot(r, 2)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+impl ChatStore {
+    pub(crate) fn scenario_changes(&self, actor: &str) -> Result<Vec<ScenarioChange>> {
+        let db = self.0.lock().expect("chat database lock");
+        let mut query = db.prepare(
+            "SELECT a.name,a.sequence,a.at_ms,
+                    NOT EXISTS(SELECT 1 FROM authored_activation n WHERE n.actor=a.actor AND n.name=a.name AND n.sequence>a.sequence),
+                    v.activation IS NOT NULL,a.action <> 'disable'
+             FROM authored_activation a LEFT JOIN authored_activation_viewed v ON v.activation=a.sequence
+             WHERE a.actor=?1 ORDER BY a.sequence",
+        )?;
+        Ok(query
+            .query_map([actor], |r| {
+                Ok(ScenarioChange {
+                    name: r.get(0)?,
+                    revision: r.get::<_, i64>(1)?.to_string(),
+                    at_ms: r.get::<_, i64>(2)?.to_string(),
+                    latest: r.get(3)?,
+                    viewed: r.get(4)?,
+                    enabled: r.get(5)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(crate) fn scenario_viewed(&self, actor: &str, sequence: i64) -> Result<()> {
+        self.write(|db| {
+            db.execute(
+                "INSERT OR IGNORE INTO authored_activation_viewed
+                        SELECT sequence FROM authored_activation WHERE actor=?1 AND sequence=?2",
+                params![actor, sequence],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub(crate) fn scenario_snapshots(
+        &self,
+        actor: &str,
+        sequence: i64,
+    ) -> Result<(ScenarioSnapshot, Option<ScenarioSnapshot>)> {
+        let db = self.0.lock().expect("chat database lock");
+        let name: String = db
+            .query_row(
+                "SELECT name FROM authored_activation WHERE actor=?1 AND sequence=?2",
+                params![actor, sequence],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or(WorkflowError::Stale)?;
+        let current = latest(&db, actor, &name)?
+            .filter(|a| a.sequence == sequence)
+            .ok_or(WorkflowError::Stale)?;
+        let prior = predecessor(&db, actor, &name, sequence)?;
+        Ok((
+            (current.enabled, current.snapshot),
+            prior.map(|p| (p.enabled, p.snapshot)),
+        ))
+    }
 }
