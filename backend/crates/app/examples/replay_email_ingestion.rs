@@ -1,0 +1,41 @@
+use std::sync::Arc;
+
+use cynosure_app::Result;
+
+const REPLAY_USAGE: &str = "Usage: replay_email_ingestion --live-chatgpt ARCHIVE --db PATH";
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let mut args = std::env::args().skip(1).peekable();
+    let flag = args.next();
+    if matches!(flag.as_deref(), Some("--help" | "-h")) && args.peek().is_none() {
+        println!("{REPLAY_USAGE}");
+        return Ok(());
+    }
+    if flag.as_deref() != Some("--live-chatgpt") {
+        return Err(REPLAY_USAGE.into());
+    }
+    let archive = args.next().ok_or(REPLAY_USAGE)?;
+    if args.next().as_deref() != Some("--db") {
+        return Err(REPLAY_USAGE.into());
+    }
+    let db = args.next().ok_or(REPLAY_USAGE)?;
+    if archive.trim().is_empty() || db.trim().is_empty() || args.next().is_some() {
+        return Err(REPLAY_USAGE.into());
+    }
+    if std::env::var("CYNOSURE_LLM_PROVIDER").as_deref() != Ok("chatgpt") {
+        return Err("live replay requires CYNOSURE_LLM_PROVIDER=chatgpt".into());
+    }
+    let model = cynosure_llm_client::ChatGptThink::from_env()
+        .map_err(|_| "invalid ChatGPT model configuration")?;
+    const REPLAY_MAX_STEPS: u32 = 8;
+    let report = cynosure_app::triage::replay::run(
+        archive.as_ref(),
+        db.as_ref(),
+        Arc::new(model),
+        REPLAY_MAX_STEPS,
+    )
+    .await?;
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    Ok(())
+}

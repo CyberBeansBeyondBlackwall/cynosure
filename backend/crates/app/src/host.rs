@@ -333,7 +333,8 @@ pub struct UserHost {
     pub(crate) web: PluginEndpoint,
     pub(crate) journal: Arc<SqliteJournal>,
     triage: Option<Triage>,
-    mail_run_prefix: String,
+    pub(crate) mail_run_prefix: String,
+    ingestion: Option<triage::ingest::Ingestion>,
     pub(crate) meeting_protocol: Option<crate::meeting_protocol::Installed>,
     scheduler: Option<scheduler::Installed>,
     calendar: Option<calendar_reschedule::Installed>,
@@ -364,14 +365,30 @@ impl UserHost {
         build_think: impl FnOnce(MemoryReader) -> Result<Arc<dyn Think>>,
         register: impl FnOnce(&mut Channels) -> Result<()>,
     ) -> Result<Arc<Self>> {
-        Self::assemble(storage, build_think, register, false, None)
+        Self::assemble(storage, build_think, register, false, None, None)
     }
 
     pub fn open_triage(
         storage: &UserStorage,
         build_think: impl FnOnce(MemoryReader) -> Result<Arc<dyn Think>>,
     ) -> Result<Arc<Self>> {
-        Self::assemble(storage, build_think, |_| Ok(()), true, None)
+        Self::assemble(storage, build_think, |_| Ok(()), true, None, None)
+    }
+
+    /// Opt in to observed per-letter research in the normal mail executor.
+    pub fn open_ingestion(
+        storage: &UserStorage,
+        model: Arc<dyn cynosure_llm_client::ModelStep>,
+        max_steps: u32,
+    ) -> Result<Arc<Self>> {
+        Self::assemble(
+            storage,
+            |_| Ok(Arc::new(NoModel)),
+            |_| Ok(()),
+            true,
+            None,
+            Some((model, max_steps)),
+        )
     }
 
     pub(crate) fn open_meeting_protocol(
@@ -379,7 +396,14 @@ impl UserHost {
         think: Arc<dyn Think>,
         install: fn(&mut Channels) -> Result<crate::meeting_protocol::Installed>,
     ) -> Result<Arc<Self>> {
-        Self::assemble(storage, |_| Ok(think), |_| Ok(()), false, Some(install))
+        Self::assemble(
+            storage,
+            |_| Ok(think),
+            |_| Ok(()),
+            false,
+            Some(install),
+            None,
+        )
     }
 
     fn assemble(
@@ -388,6 +412,7 @@ impl UserHost {
         register: impl FnOnce(&mut Channels) -> Result<()>,
         enable_triage: bool,
         install_meeting: Option<fn(&mut Channels) -> Result<crate::meeting_protocol::Installed>>,
+        ingestion: Option<(Arc<dyn cynosure_llm_client::ModelStep>, u32)>,
     ) -> Result<Arc<Self>> {
         let instance = storage.check_binding()?;
         let mail_run_prefix = match instance {
@@ -465,6 +490,17 @@ impl UserHost {
                 )
             })
             .transpose()?;
+        let ingestion = ingestion
+            .map(|(model, max_steps)| {
+                triage::ingest::Ingestion::open(
+                    &mut channels,
+                    &storage.path,
+                    model,
+                    reader.clone(),
+                    max_steps,
+                )
+            })
+            .transpose()?;
         let digest = digest_zone
             .map(|zone| morning_digest::Installed::register(zone, &mut channels))
             .transpose()?;
@@ -531,6 +567,7 @@ impl UserHost {
             web,
             journal,
             triage,
+            ingestion,
             mail_run_prefix,
             meeting_protocol,
             scheduler,
@@ -586,7 +623,11 @@ impl UserHost {
         let run = RunId(format!("{}:{}", self.mail_run_prefix, envelope.sequence));
         self.start(
             run.clone(),
-            triage::configured_flow(self.triage.as_ref().is_some_and(Triage::profiled)),
+            if self.ingestion.is_some() {
+                triage::ingest::flow()
+            } else {
+                triage::configured_flow(self.triage.as_ref().is_some_and(Triage::profiled))
+            },
             Start::PluginEvent {
                 reader: triage::READER.into(),
             },
@@ -599,7 +640,71 @@ impl UserHost {
         if let Some(triage) = &self.triage {
             triage.dispatch(&self.memory, &self.journal).await?;
         }
+        if let Some(ingestion) = &self.ingestion {
+            ingestion.dispatch(self).await?;
+        }
         Ok(())
+    }
+
+    fn is_mail_run(&self, run: &RunId) -> bool {
+        run.0
+            .strip_prefix(&self.mail_run_prefix)
+            .and_then(|s| s.strip_prefix(':'))
+            .is_some_and(|s| s.parse::<u64>().is_ok())
+    }
+
+    // A decision at a human hold does not stop later mail. A still-running
+    // intake does: later research must see the completed earlier decisions.
+    async fn active_mail(&self, strict: bool) -> Result<Vec<RunId>> {
+        let mut active = vec![];
+        for run in self
+            .executor
+            .runs()
+            .await?
+            .into_iter()
+            .filter(|r| self.is_mail_run(r))
+        {
+            match self.status(&run).await? {
+                Status::AwaitingApproval(_) => {
+                    // Consume a real answer, if one was already recorded.
+                    if self.poll_run(&run).await?.progressed {
+                        active.push(run);
+                    }
+                }
+                Status::ApprovalGrace { due_ms, .. } if due_ms > self.clock.now_ms() => (),
+                Status::Completed { .. } | Status::Denied => (),
+                Status::Failed { .. } if strict => return Err(
+                    "mail ingestion failed; inspect the local checkpoint before advancing replay"
+                        .into(),
+                ),
+                Status::Failed { .. } => (),
+                _ => active.push(run),
+            }
+        }
+        Ok(active)
+    }
+
+    /// Drain normal mail runs to completion or a human hold without scheduling
+    /// unrelated work. Replay must own the only driver for this database.
+    pub async fn drain_mail(&self) -> Result<()> {
+        if self.ingestion.is_none() {
+            return Err("observed ingestion is not installed".into());
+        }
+        for _ in 0..128 {
+            let active = self.active_mail(true).await?;
+            if active.is_empty() {
+                if self.next_mail().await?.is_none() {
+                    crate::chat::sync(self).await?;
+                    return Ok(());
+                }
+            } else {
+                for run in active {
+                    self.poll_run(&run).await?;
+                }
+            }
+            self.dispatch_triage().await?;
+        }
+        Err("mail did not settle within the local drain budget".into())
     }
 
     pub(crate) async fn poll_run(
@@ -662,8 +767,19 @@ impl UserHost {
         if let Err(err) = self.dispatch_authored_events().await {
             eprintln!("authored trigger: {err}");
         }
-        if self.triage.is_some() && self.next_mail().await.is_err() {
-            eprintln!("could not start the next inbound mail run");
+        if self.triage.is_some() {
+            let ready = if self.ingestion.is_some() {
+                self.active_mail(false).await.map(|runs| runs.is_empty())
+            } else {
+                Ok(true)
+            };
+            match ready {
+                Ok(true) if self.next_mail().await.is_err() => {
+                    eprintln!("could not start the next inbound mail run")
+                }
+                Err(_) => eprintln!("could not inspect inbound mail checkpoints"),
+                _ => (),
+            }
         }
         if let Some(meeting) = &self.meeting_protocol
             && meeting.start_next(self).await.is_err()

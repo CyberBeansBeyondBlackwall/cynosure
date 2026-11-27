@@ -59,6 +59,10 @@ test-web-browser url: setup-web
 eval-email-triage opt_in archive:
     cargo run --manifest-path backend/Cargo.toml --quiet --locked -p cynosure-app -- eval-email-triage {{quote(opt_in)}} {{quote(archive)}}
 
+# Chronological ingestion replay; explicit opt-in on an approved archive.
+replay-email-ingestion opt_in archive="" db="":
+    cargo run --manifest-path backend/Cargo.toml --quiet --locked -p cynosure-app --example replay_email_ingestion -- {{quote(opt_in)}} {{ if opt_in == "--help" { "" } else { quote(archive) + " --db " + quote(db) } }}
+
 # Explicit local-only draft-review demo; no model or sending capability.
 serve-web-ask-demo opt_in db entity zone port case: build-web
     cargo run --manifest-path backend/Cargo.toml --locked -p cynosure-app --example web_ask_demo -- {{quote(opt_in)}} {{quote(db)}} {{quote(entity)}} {{quote(zone)}} {{quote(port)}} {{quote(case)}}

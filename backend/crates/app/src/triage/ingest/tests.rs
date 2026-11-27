@@ -1,0 +1,469 @@
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex, Weak},
+};
+
+use cynosure_contract::{
+    approval::ApprovalVerdict,
+    channel::RunId,
+    chat::DecisionRepeats,
+    think::ThinkRequest,
+    types::{Bindings, Value},
+};
+use cynosure_flow_executor::{ApprovalOutcome, Status};
+use cynosure_llm_client::{MemoryTool, ModelStep, Step, StepFuture, ToolCall, ToolMode, ToolTurn};
+
+use super::{as_record, as_text, text};
+use crate::{DemoClock, Result, UserHost, UserStorage, mail};
+
+const ORIGINAL: Letter = Letter {
+    id: "original",
+    body: "Can we spend $120 to book the Cedar Room on Friday?",
+    received: "2026-12-07T08:00:00Z",
+};
+const REPEAT: Letter = Letter {
+    id: "repeat",
+    body: "Please give the go-ahead for Friday's Cedar Room reservation at one hundred twenty dollars.",
+    received: "2026-12-07T08:01:00Z",
+};
+const SAME_BODY: Letter = Letter {
+    id: "same-body",
+    received: "2026-12-07T08:02:00Z",
+    ..ORIGINAL
+};
+const CHANGED: Letter = Letter {
+    id: "changed",
+    body: "Can we spend $180 to book the Cedar Room on Friday?",
+    received: "2026-12-07T08:03:00Z",
+};
+const ORIGINAL_QUESTION: &str = "Approve $120 for the Cedar Room on Friday?";
+const CHANGED_QUESTION: &str = "Approve $180 for the Cedar Room on Friday?";
+
+#[derive(Clone, Copy)]
+struct Letter {
+    id: &'static str,
+    body: &'static str,
+    received: &'static str,
+}
+
+impl Letter {
+    fn received_ms(self) -> i64 {
+        chrono::DateTime::parse_from_rfc3339(self.received)
+            .unwrap()
+            .timestamp_millis()
+    }
+
+    fn source(self) -> String {
+        format!("fixture/mail/{}", self.id)
+    }
+
+    async fn publish(self, host: &UserHost, storage: &UserStorage) -> Result<RunId> {
+        let source = self.source();
+        host.memory.put_source(&source, self.body)?;
+        let mut fields: Bindings = [
+            ("id", self.id),
+            ("source", &source),
+            ("subject", "Cedar Room booking"),
+            ("body", self.body),
+            ("from_email", "rooms@example.test"),
+            ("from_name", "Rooms"),
+            ("sender_role", "colleague"),
+            ("to", "manager@example.test"),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.into(), text(value)))
+        .collect();
+        fields.insert("received".into(), Value::Time(self.received.into()));
+        let sequence = mail::register(&mut storage.open_channels()?)?
+            .publish_event(mail::RECEIVED.into(), None, Value::Record(fields))
+            .await?;
+        Ok(RunId(format!("{}:{sequence}", host.mail_run_prefix)))
+    }
+}
+
+#[derive(Clone)]
+enum Reply {
+    Decision(&'static str),
+    JoinObserved,
+    JoinUnobserved(String),
+    JoinAfterApproval,
+}
+
+struct Script {
+    letters: Mutex<VecDeque<(Letter, Reply)>>,
+    researched: Mutex<Vec<RunId>>,
+    host: Mutex<Weak<UserHost>>,
+}
+
+impl Script {
+    fn new(letters: impl IntoIterator<Item = (Letter, Reply)>) -> Arc<Self> {
+        Arc::new(Self {
+            letters: Mutex::new(letters.into_iter().collect()),
+            researched: Mutex::default(),
+            host: Mutex::default(),
+        })
+    }
+
+    fn assert_researched(&self, runs: &[RunId]) {
+        assert!(self.letters.lock().unwrap().is_empty());
+        assert_eq!(self.researched.lock().unwrap().as_slice(), runs);
+    }
+}
+
+impl ModelStep for Script {
+    fn step<'a>(
+        &'a self,
+        request: &'a ThinkRequest,
+        history: &'a [ToolTurn],
+        mode: ToolMode,
+    ) -> StepFuture<'a> {
+        Box::pin(async move {
+            let (letter, reply) = self
+                .letters
+                .lock()
+                .unwrap()
+                .front()
+                .cloned()
+                .expect("redelivery must not rerun research");
+            let event = as_record(&request.inputs["event"]);
+            assert_eq!(as_text(&event["source"]), letter.source());
+            assert_eq!(as_text(&event["body"]), letter.body);
+            if history.is_empty() {
+                assert_eq!(mode, ToolMode::Allow);
+                self.researched
+                    .lock()
+                    .unwrap()
+                    .push(request.invocation.run.clone());
+                let mut calls = vec![ToolCall {
+                    id: "source".into(),
+                    tool: MemoryTool::ReadSource {
+                        id: letter.source(),
+                    },
+                }];
+                if !matches!(reply, Reply::JoinUnobserved(_)) {
+                    calls.push(ToolCall {
+                        id: "decisions".into(),
+                        tool: MemoryTool::FindOpenMailDecisions {
+                            query: "Cedar Room".into(),
+                            cursor: None,
+                            limit: 6,
+                        },
+                    });
+                }
+                return Ok(Step::Calls(calls));
+            }
+            assert_eq!(mode, ToolMode::FinalOnly);
+            let [turn] = history else {
+                panic!("expected one tool turn")
+            };
+            assert_eq!(turn[0].output["ok"], true);
+            assert_eq!(turn[0].output["result"], letter.body);
+            let candidates = if matches!(reply, Reply::JoinUnobserved(_)) {
+                assert_eq!(turn.len(), 1);
+                &[][..]
+            } else {
+                assert_eq!(turn.len(), 2);
+                assert_eq!(turn[1].output["ok"], true);
+                turn[1].output["result"]["decisions"]
+                    .as_array()
+                    .unwrap()
+                    .as_slice()
+            };
+            let (kind, message, reference) = match reply {
+                Reply::Decision(question) => {
+                    if letter.id == ORIGINAL.id {
+                        assert!(candidates.is_empty());
+                    } else {
+                        assert_eq!(candidates.len(), 1);
+                        assert_eq!(candidates[0]["question"], ORIGINAL_QUESTION);
+                    }
+                    ("decision", question, None)
+                }
+                Reply::JoinUnobserved(reference) => ("join", "Same terms", Some(reference)),
+                Reply::JoinObserved | Reply::JoinAfterApproval => {
+                    let [candidate] = candidates else {
+                        panic!("expected the original authority")
+                    };
+                    assert_eq!(candidate["question"], ORIGINAL_QUESTION);
+                    assert_eq!(
+                        candidate["prior_messages"][0]["source_id"],
+                        ORIGINAL.source()
+                    );
+                    let reference = candidate["authority_ref"].as_str().unwrap().to_owned();
+                    if matches!(reply, Reply::JoinAfterApproval) {
+                        // Settle the real authority after its successful read, before the join.
+                        let host = self.host.lock().unwrap().upgrade().unwrap();
+                        let decisions = host.list_mail_decisions(2).await.unwrap();
+                        let [original] = decisions.as_slice() else {
+                            panic!("expected one live authority")
+                        };
+                        assert_eq!(original.exact_ref.id(), reference);
+                        assert_eq!(
+                            host.approvals
+                                .decide(&original.request, ApprovalVerdict::Approved)
+                                .await
+                                .unwrap(),
+                            ApprovalOutcome::Applied
+                        );
+                    }
+                    ("join", "Same room, date, and $120 price", Some(reference))
+                }
+            };
+            self.letters.lock().unwrap().pop_front().unwrap();
+            Ok(Step::Final(Value::Record(
+                [
+                    ("summary".into(), text(letter.body)),
+                    ("links".into(), Value::List(vec![])),
+                    (
+                        "intent".into(),
+                        Value::Record(
+                            [
+                                ("kind".into(), text(kind)),
+                                ("message".into(), text(message)),
+                                (
+                                    "reference".into(),
+                                    Value::Optional(reference.map(|s| Box::new(text(&s)))),
+                                ),
+                            ]
+                            .into(),
+                        ),
+                    ),
+                ]
+                .into(),
+            )))
+        })
+    }
+}
+
+fn storage() -> Result<(tempfile::TempDir, UserStorage)> {
+    std::fs::create_dir_all("tmp")?;
+    let dir = tempfile::tempdir_in("tmp")?;
+    let clock = DemoClock::fixed_rfc3339("2026-12-07T09:00:00Z")?;
+    let storage = UserStorage::new(dir.path().join("member.sqlite"), Arc::new(clock))?;
+    Ok((dir, storage))
+}
+
+async fn deliver(host: &UserHost, storage: &UserStorage, letter: Letter) -> Result<RunId> {
+    let run = letter.publish(host, storage).await?;
+    host.drain_mail().await?;
+    Ok(run)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn repeats_join_one_frozen_card_and_changed_terms_open_another() -> Result<()> {
+    let (_dir, storage) = storage()?;
+    let model = Script::new([
+        (ORIGINAL, Reply::Decision(ORIGINAL_QUESTION)),
+        (REPEAT, Reply::JoinObserved),
+        (SAME_BODY, Reply::JoinObserved),
+        (CHANGED, Reply::Decision(CHANGED_QUESTION)),
+    ]);
+    let host = UserHost::open_ingestion(&storage, model.clone(), 2)?;
+    let original_run = deliver(&host, &storage, ORIGINAL).await?;
+    let first = host.chat.pending_pages()?.pop().expect("original card");
+
+    let paraphrase_run = deliver(&host, &storage, REPEAT).await?;
+    let pages = host.chat.pending_pages()?;
+    let [joined] = pages.as_slice() else {
+        panic!("paraphrase must not make a card")
+    };
+    assert_eq!(joined.id, first.id);
+    assert_eq!(joined.revision, first.revision);
+    assert_eq!(joined.card, first.card);
+    assert_eq!(
+        joined.repeats,
+        Some(DecisionRepeats {
+            count: 1,
+            latest_received_at: REPEAT.received_ms()
+        })
+    );
+
+    let identical_run = deliver(&host, &storage, SAME_BODY).await?;
+    assert_ne!(identical_run, original_run);
+    let redelivery_run = deliver(&host, &storage, REPEAT).await?;
+    assert_ne!(redelivery_run, paraphrase_run);
+    drop(host);
+
+    let host = UserHost::open_ingestion(&storage, model.clone(), 2)?;
+    host.drain_mail().await?;
+    let second_redelivery = deliver(&host, &storage, SAME_BODY).await?;
+    assert_ne!(second_redelivery, identical_run);
+    let pages = host.chat.pending_pages()?;
+    let [restored] = pages.as_slice() else {
+        panic!("redelivery must not make a card")
+    };
+    assert_eq!(restored.id, first.id);
+    assert_eq!(restored.revision, first.revision);
+    assert_eq!(restored.card, first.card);
+    assert_eq!(
+        restored.repeats,
+        Some(DecisionRepeats {
+            count: 2,
+            latest_received_at: SAME_BODY.received_ms()
+        })
+    );
+
+    let changed_run = deliver(&host, &storage, CHANGED).await?;
+    model.assert_researched(&[
+        original_run.clone(),
+        paraphrase_run,
+        identical_run,
+        changed_run.clone(),
+    ]);
+    assert_eq!(host.chat.pending_pages()?.len(), 2);
+    let decisions = host.list_mail_decisions(3).await?;
+    assert_eq!(decisions.len(), 2);
+    let original = decisions
+        .iter()
+        .find(|d| d.original.letter_source == ORIGINAL.source())
+        .unwrap();
+    let changed = decisions
+        .iter()
+        .find(|d| d.original.letter_source == CHANGED.source())
+        .unwrap();
+    assert_eq!(original.repeats, restored.repeats);
+    assert_eq!(changed.exact_ref.invocation().run, changed_run);
+    assert_eq!(changed.request.inputs["message"], text(CHANGED_QUESTION));
+    assert_eq!(changed.repeats, None);
+
+    assert_eq!(
+        host.approvals
+            .decide(&original.request, ApprovalVerdict::Approved)
+            .await?,
+        ApprovalOutcome::Applied
+    );
+    host.drain_mail().await?;
+    assert!(matches!(
+        host.status(&original_run).await?,
+        Status::Completed { .. }
+    ));
+    let remaining = host.list_mail_decisions(3).await?;
+    let [remaining] = remaining.as_slice() else {
+        panic!("only changed terms should remain")
+    };
+    assert_eq!(remaining.exact_ref.id(), changed.exact_ref.id());
+    let pages = host.chat.pending_pages()?;
+    let [remaining_page] = pages.as_slice() else {
+        panic!("approval must close the card and its repeats")
+    };
+    assert_ne!(remaining_page.id, first.id);
+    assert_eq!(remaining_page.repeats, None);
+    let history = host.chat.history(None, 32)?;
+    let closed = history
+        .messages
+        .iter()
+        .flat_map(|m| m.body.pages())
+        .find(|p| p.id == first.id)
+        .expect("closed decision retained");
+    assert!(
+        matches!(&closed.receipt, Some(cynosure_contract::chat::DecisionReceipt::Completed { action, .. }) if action.contains("без внешней отправки"))
+    );
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_real_authority_ref_is_rejected_if_this_letter_did_not_observe_it() -> Result<()> {
+    let (_dir, storage) = storage()?;
+    let model = Script::new([(ORIGINAL, Reply::Decision(ORIGINAL_QUESTION))]);
+    let host = UserHost::open_ingestion(&storage, model.clone(), 2)?;
+    let original_run = deliver(&host, &storage, ORIGINAL).await?;
+    let original = host.list_mail_decisions(1).await?.pop().unwrap();
+    model
+        .letters
+        .lock()
+        .unwrap()
+        .push_back((REPEAT, Reply::JoinUnobserved(original.exact_ref.id())));
+
+    let rejected = REPEAT.publish(&host, &storage).await?;
+    assert!(host.drain_mail().await.is_err());
+    let Status::Failed { message } = host.status(&rejected).await? else {
+        panic!("unobserved join must fail explicitly")
+    };
+    assert!(
+        message.contains("unobserved mail intent reference"),
+        "{message}"
+    );
+    model.assert_researched(&[original_run, rejected]);
+    let decisions = host.list_mail_decisions(2).await?;
+    let [live] = decisions.as_slice() else {
+        panic!("original authority should be untouched")
+    };
+    assert_eq!(live.exact_ref.id(), original.exact_ref.id());
+    assert_eq!(live.repeats, None);
+    assert_eq!(host.chat.pending_pages()?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn selecting_an_authority_closed_after_the_tool_read_fails_without_a_new_card() -> Result<()>
+{
+    let (_dir, storage) = storage()?;
+    let model = Script::new([
+        (ORIGINAL, Reply::Decision(ORIGINAL_QUESTION)),
+        (REPEAT, Reply::JoinAfterApproval),
+    ]);
+    let host = UserHost::open_ingestion(&storage, model.clone(), 2)?;
+    *model.host.lock().unwrap() = Arc::downgrade(&host);
+    let original_run = deliver(&host, &storage, ORIGINAL).await?;
+
+    let rejected = REPEAT.publish(&host, &storage).await?;
+    assert!(host.drain_mail().await.is_err());
+    let Status::Failed { message } = host.status(&rejected).await? else {
+        panic!("stale join must fail explicitly")
+    };
+    assert!(message.contains("stale or conflicts"), "{message}");
+    model.assert_researched(&[original_run, rejected]);
+    assert!(host.list_mail_decisions(2).await?.is_empty());
+    crate::chat::sync(&host).await?;
+    assert!(host.chat.pending_pages()?.is_empty());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn interrupted_research_restarts_without_misreporting_usage_or_multiplying_cards()
+-> Result<()> {
+    struct Paused(tokio::sync::Notify);
+    impl ModelStep for Paused {
+        fn step<'a>(
+            &'a self,
+            _: &'a ThinkRequest,
+            _: &'a [ToolTurn],
+            _: ToolMode,
+        ) -> StepFuture<'a> {
+            Box::pin(async move {
+                self.0.notify_one();
+                std::future::pending().await
+            })
+        }
+    }
+
+    let (_dir, storage) = storage()?;
+    let paused = Arc::new(Paused(tokio::sync::Notify::new()));
+    let host = UserHost::open_ingestion(&storage, paused.clone(), 2)?;
+    let original_run = ORIGINAL.publish(&host, &storage).await?;
+    let worker = tokio::spawn(async move { host.drain_mail().await });
+    tokio::time::timeout(std::time::Duration::from_secs(5), paused.0.notified()).await?;
+    worker.abort();
+    assert!(worker.await.unwrap_err().is_cancelled());
+
+    let model = Script::new([(ORIGINAL, Reply::Decision(ORIGINAL_QUESTION))]);
+    let host = UserHost::open_ingestion(&storage, model.clone(), 2)?;
+    host.drain_mail().await?;
+    model.assert_researched(&[original_run]);
+    assert_eq!(host.chat.pending_pages()?.len(), 1);
+    let db = rusqlite::Connection::open(&storage.path)?;
+    let mut stmt = db.prepare(
+        "SELECT status, turns IS NULL FROM mail_ingestion_attempt_v1 WHERE source=?1 ORDER BY id",
+    )?;
+    let rows = stmt
+        .query_map([ORIGINAL.source()], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    assert_eq!(
+        rows,
+        vec![("interrupted".into(), true), ("accepted".into(), false)]
+    );
+    Ok(())
+}

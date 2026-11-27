@@ -1,6 +1,8 @@
 //! Trusted local mail planning and simulated dispatch. This module has no transport.
 pub mod evaluation;
 mod flow;
+pub(crate) mod ingest;
+pub mod replay;
 #[cfg(all(test, unix))]
 mod trial_acceptance;
 
@@ -59,6 +61,7 @@ pub(crate) fn register_component(catalog: &mut ComponentCatalog) -> Result<()> {
         name: COMPONENT.into(),
         fields: received_fields(),
     })?;
+    ingest::register_component(catalog)?;
     Ok(())
 }
 fn proposal_schema() -> Type {

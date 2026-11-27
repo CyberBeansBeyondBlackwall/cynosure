@@ -514,3 +514,117 @@ async fn release_retries_current_source_after_event_transaction_rolls_back() -> 
     assert_eq!(replay.last_released()?, Some(receipt));
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chronological_ingestion_bootstraps_drains_and_resumes() -> Result<()> {
+    use cynosure_contract::think::ThinkRequest;
+    use cynosure_llm_client::{
+        MemoryTool, ModelStep, Step, StepFuture, ToolCall, ToolMode, ToolTurn,
+    };
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Model(Mutex<Vec<String>>);
+    impl ModelStep for Model {
+        fn step<'a>(
+            &'a self,
+            request: &'a ThinkRequest,
+            history: &'a [ToolTurn],
+            _: ToolMode,
+        ) -> StepFuture<'a> {
+            Box::pin(async move {
+                let Value::Record(event) = &request.inputs["event"] else {
+                    panic!("event record")
+                };
+                let Value::Text(mail_id) = &event["id"] else {
+                    panic!("mail id")
+                };
+                assert!(!format!("{event:?}").contains("GOLD-"));
+                let manager_only = mail_id == "middle";
+                if history.is_empty() {
+                    self.0.lock().unwrap().push(mail_id.clone());
+                    return Ok(Step::Calls(vec![ToolCall {
+                        id: "future".into(),
+                        tool: MemoryTool::ReadSource {
+                            id: if manager_only {
+                                "demo:inbox.csv:middle"
+                            } else if mail_id == "end" {
+                                "demo:inbox.csv:too-late"
+                            } else {
+                                "demo:inbox.csv:end"
+                            }
+                            .into(),
+                        },
+                    }]));
+                }
+                let result = &history[0][0].output["result"];
+                assert_eq!(result.is_null(), !manager_only);
+                assert!(!result.to_string().contains("GOLD-"));
+                let text = |s: &str| Value::Text(s.into());
+                Ok(Step::Final(Value::Record(
+                    [
+                        ("summary".into(), text("Synthetic request")),
+                        ("links".into(), Value::List(vec![])),
+                        (
+                            "intent".into(),
+                            Value::Record(
+                                [
+                                    (
+                                        "kind".into(),
+                                        text(if manager_only {
+                                            "manager_reply"
+                                        } else {
+                                            "record"
+                                        }),
+                                    ),
+                                    (
+                                        "message".into(),
+                                        text(if manager_only {
+                                            "Only the manager can give the personal answer."
+                                        } else {
+                                            ""
+                                        }),
+                                    ),
+                                    (
+                                        "reference".into(),
+                                        Value::Optional(
+                                            manager_only
+                                                .then(|| Box::new(text("demo:inbox.csv:middle"))),
+                                        ),
+                                    ),
+                                ]
+                                .into(),
+                            ),
+                        ),
+                    ]
+                    .into(),
+                )))
+            })
+        }
+    }
+
+    std::fs::create_dir_all("tmp")?;
+    let temp = tempfile::tempdir_in("tmp")?;
+    let archive = temp.path().join("archive.zip");
+    let db = temp.path().join("mail.sqlite");
+    replay_archive(&archive, Some(&REPLAY_MAIL.replace("2031-", "2026-")));
+    let model = Arc::new(Model::default());
+    let report = crate::triage::replay::run(&archive, &db, model.clone(), 3).await?;
+    assert_eq!(report.letters_released, 4);
+    assert!(!report.resumed);
+    assert_eq!(&*model.0.lock().unwrap(), &["a", "b", "middle", "end"]);
+    let report = crate::triage::replay::run(&archive, &db, model.clone(), 3).await?;
+    assert_eq!(report.letters_released, 0);
+    assert!(report.resumed);
+    assert_eq!(model.0.lock().unwrap().len(), 4);
+    let conn = rusqlite::Connection::open(db)?;
+    let tasks: i64 = conn.query_row(
+        "SELECT count(*) FROM todo_item WHERE source='demo:inbox.csv:middle'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(tasks, 1);
+    let metered: i64 = conn.query_row("SELECT count(*) FROM mail_ingestion_attempt_v1 WHERE status='accepted' AND elapsed_ms >= 0 AND json_array_length(turns)=2 AND json_type(turns,'$[0].usage')='null'", [], |r| r.get(0))?;
+    assert_eq!(metered, 4);
+    Ok(())
+}

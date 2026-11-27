@@ -8,6 +8,7 @@ use cynosure_contract::{
     types::{Bindings, Value},
 };
 use cynosure_flow_executor::{Error as FlowError, Status};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::UserHost;
@@ -15,7 +16,7 @@ use crate::{Result, chat::Authority, mail, triage, web_ask};
 
 /// Keep this value on the trusted side of the tool boundary. The tool sees
 /// only `id()` and evidence; resolve its choice against the listed snapshots.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MailDecisionRef {
     scope: String,
     pub(crate) authority: Authority,
@@ -74,6 +75,16 @@ impl UserHost {
     /// List at most 64 outstanding authorities in stable run order, including
     /// authorities not yet published in chat. Chat pages never determine liveness.
     pub async fn list_mail_decisions(&self, limit: usize) -> Result<Vec<MailDecisionEvidence>> {
+        self.list_mail_decisions_before(limit, u64::MAX, i64::MAX)
+            .await
+    }
+
+    pub(crate) async fn list_mail_decisions_before(
+        &self,
+        limit: usize,
+        sequence_cutoff: u64,
+        receipt_cutoff: i64,
+    ) -> Result<Vec<MailDecisionEvidence>> {
         let limit = limit.min(64);
         let mut found = Vec::new();
         if limit == 0 {
@@ -82,7 +93,10 @@ impl UserHost {
         let scope = self.chat.mail_decision_scope()?;
         let runs = self.chat.mail_runs(&self.mail_run_prefix)?;
         for (run, sequence) in runs {
-            if let Some(evidence) = self.mail_decision(&scope, &run, sequence).await? {
+            if sequence < sequence_cutoff
+                && let Some(evidence) = self.mail_decision(&scope, &run, sequence).await?
+                && evidence.original.original_received_at <= receipt_cutoff
+            {
                 found.push(evidence);
                 if found.len() == limit {
                     break;
