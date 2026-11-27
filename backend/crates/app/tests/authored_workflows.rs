@@ -33,7 +33,7 @@ const ACTOR: &str = "synthetic-owner";
 fn scratch() -> tempfile::TempDir {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../tmp");
     std::fs::create_dir_all(&path).unwrap();
-    tempfile::tempdir_in(path).unwrap()
+    tempfile::tempdir_in(path.canonicalize().unwrap()).unwrap()
 }
 
 #[derive(Default)]
@@ -59,9 +59,6 @@ impl WorkflowVersions for Source {
                 version: version.clone(),
                 document: document.clone(),
             }))
-    }
-    fn try_summary(&self, version: &WorkflowVersion) -> cynosure_app::Result<Option<String>> {
-        Ok((version.commit == "a".repeat(40)).then(|| "isolated 1s timer trial".into()))
     }
 }
 fn timer(trigger: Value, delay: u64) -> String {
@@ -195,7 +192,7 @@ async fn exact_approval_survives_draft_edits_restart_and_rule_changes() {
     let message = host.chat.get(older_card).unwrap().unwrap();
     let card = &message.body.pages()[0].card;
     let display = serde_json::to_string(card).unwrap();
-    assert!(display.contains(&a.commit) && display.contains("isolated 1s timer trial"));
+    assert!(display.contains(&a.commit));
     assert!(display.contains("Изменения кода") && display.contains("Ручной запуск"));
     assert_eq!(
         web.post("/chat", json!({"text":"Да","reply_to":older_card}))
@@ -395,4 +392,166 @@ async fn schedule_is_reported_not_silently_enabled() {
         ),
         "{err}"
     );
+}
+
+async fn timer_trial(
+    host: &UserHost,
+    version: &WorkflowVersion,
+    scratch: &Path,
+) -> cynosure_app::authored_workflows::WorkflowTrial {
+    use cynosure_app::workflow_try::{Case, Origin, Sandbox, ThinkMode, TrialStart};
+    host.try_workflow(
+        version,
+        vec![Case {
+            origin: Origin::Synthetic,
+            start: TrialStart::Manual(Bindings::new()),
+            followups: vec![],
+        }],
+        Sandbox {
+            scratch,
+            simulation_id: "synthetic-timers",
+            stubs: &Default::default(),
+            think: ThinkMode::Disabled,
+            limits: Default::default(),
+        },
+    )
+    .await
+    .unwrap()
+}
+
+async fn reject_trial(
+    host: &UserHost,
+    version: WorkflowVersion,
+    trial: &cynosure_app::authored_workflows::WorkflowTrial,
+) {
+    let err = host
+        .propose_workflow_with_trial(version, None, Some(trial))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err.downcast_ref(),
+        Some(WorkflowError::MismatchedTrial)
+    ));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn committed_workflow_is_inert_and_trial_attaches_only_to_its_exact_commit_and_name() {
+    use cynosure_app::workflow_repo::{
+        ChatChange, GitCommand, GitOutcome, WriteOutcome, WriteRequest,
+    };
+
+    let dir = scratch();
+    let git = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|p| p.join("git"))
+        .find(|p| p.is_absolute() && p.is_file())
+        .expect("git installed");
+    let storage = UserStorage::new(
+        dir.path().join("user.sqlite"),
+        Arc::new(DemoClock::Fixed(0)),
+    )
+    .unwrap()
+    .with_workflow_repo(ACTOR.into(), &git, Default::default())
+    .unwrap();
+    let host = UserHost::open(&storage, Arc::new(NoModel), |_| Ok(())).unwrap();
+    let web = Web::open(host.clone(), ACTOR).await;
+    let change = ChatChange::from_trusted_chat("synthetic:1", "Check timer version").unwrap();
+    let write = |name: &str, doc: String| {
+        host.write_workflow(
+            WriteRequest {
+                name: name.parse().unwrap(),
+                new_string: doc,
+                old_string: None,
+            },
+            &change,
+        )
+        .unwrap()
+    };
+    let save = |name: &str, doc: String| {
+        let WriteOutcome::Checked {
+            commit,
+            created: true,
+            ..
+        } = write(name, doc)
+        else {
+            panic!("expected a new checked commit");
+        };
+        WorkflowVersion {
+            name: name.into(),
+            commit: commit.to_string(),
+        }
+    };
+    let doc = format!("{}  \n", manual(1));
+    let a = save(NAME, doc.clone());
+    assert!(
+        matches!(host.workflow_history(GitCommand::Log { name: NAME.parse().unwrap() }, None).unwrap(), GitOutcome::Output { output } if output.text.contains(&a.commit))
+    );
+    assert_eq!(web.rules().await, json!([]));
+    assert!(
+        host.start_authored_manual(NAME, Bindings::new())
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let other = save("other-rule", doc.clone());
+    let same_tree = WorkflowVersion {
+        name: NAME.into(),
+        commit: other.commit.clone(),
+    };
+    let trial = timer_trial(&host, &same_tree, dir.path()).await;
+    use sha2::{Digest, Sha256};
+    assert_eq!(
+        trial.report().revision.document_sha256(),
+        format!("{:x}", Sha256::digest(doc.as_bytes()))
+    );
+    assert_eq!(trial.report().summary().started, 1);
+    reject_trial(&host, a, &trial).await; // same name and bytes, different commit
+    reject_trial(&host, other, &trial).await; // same commit and bytes, different name
+
+    let newer = save(NAME, manual(2));
+    assert!(matches!(
+        write(NAME, "not json".into()),
+        WriteOutcome::Invalid { .. }
+    ));
+    let card = host
+        .propose_workflow_with_trial(same_tree.clone(), None, Some(&trial))
+        .await
+        .unwrap();
+    let message = host.chat.get(card).unwrap().unwrap();
+    let view = serde_json::to_string(&message.body.pages()[0].card).unwrap();
+    assert!(view.contains("1 started") && view.contains(&same_tree.commit));
+    assert!(!view.contains(&newer.commit));
+    assert!(
+        host.start_authored_manual(NAME, Bindings::new())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(web.reply(card, "yes").await, StatusCode::NO_CONTENT);
+    let run = host
+        .start_authored_manual(NAME, Bindings::new())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        host.authored_run_version(&run).await.unwrap(),
+        Some(same_tree)
+    );
+}
+
+#[tokio::test]
+async fn trial_rejects_different_document_bytes_even_when_version_labels_match() {
+    let dir = scratch();
+    let source = Arc::new(Source::default());
+    let version = source.put("a", manual(1));
+    let host = fixture(
+        &dir.path().join("user.sqlite"),
+        source.clone(),
+        Arc::new(DemoClock::Fixed(0)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let trial = timer_trial(&host, &version, dir.path()).await;
+    source.put("a", format!("{}\n", manual(1)));
+    reject_trial(&host, version, &trial).await;
 }

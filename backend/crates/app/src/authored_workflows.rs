@@ -16,7 +16,7 @@ use cynosure_flow_executor::{
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::{Result, UserHost};
+use crate::{Result, UserHost, workflow_try};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct WorkflowVersion {
@@ -34,18 +34,17 @@ pub struct WorkflowSnapshot {
 /// draft, resolve HEAD or parse/re-serialize the original document bytes.
 pub trait WorkflowVersions: Send + Sync {
     fn exact(&self, version: &WorkflowVersion) -> Result<Option<WorkflowSnapshot>>;
-
-    /// Optional summary of a completed isolated trial of this exact version.
-    fn try_summary(&self, _version: &WorkflowVersion) -> Result<Option<String>> {
-        Ok(None)
-    }
 }
+
+type Review = dyn Fn(Option<&WorkflowSnapshot>) -> Registry + Send + Sync;
 
 #[derive(Clone)]
 pub struct AuthoredWorkflows {
     actor: String,
+    #[cfg(unix)]
+    repo: Option<Arc<crate::workflow_repo::WorkflowRepo>>,
     versions: Arc<dyn WorkflowVersions>,
-    review: Arc<dyn Fn(&WorkflowSnapshot) -> Registry + Send + Sync>,
+    review: Arc<Review>,
 }
 
 impl AuthoredWorkflows {
@@ -58,8 +57,10 @@ impl AuthoredWorkflows {
     ) -> Self {
         Self {
             actor,
+            #[cfg(unix)]
+            repo: None,
             versions,
-            review: Arc::new(review),
+            review: Arc::new(move |snapshot| snapshot.map_or_else(Registry::default, &review)),
         }
     }
 }
@@ -78,6 +79,7 @@ pub enum WorkflowError {
     MissingVersion,
     InvalidVersion,
     ChangedSnapshot,
+    MismatchedTrial,
     UnsupportedTrigger(&'static str),
     Rejected(Box<Diagnostic>),
     Stale,
@@ -119,10 +121,7 @@ impl Installed {
     }
 
     fn check(&self, snapshot: &WorkflowSnapshot) -> Result<CheckedFlow> {
-        let mut registry = (self.config.review)(snapshot);
-        // Review selects capabilities; the live installation owns descriptors.
-        registry.plugins = self.plugins.clone();
-        registry.components = self.components.clone();
+        let registry = self.registry(Some(snapshot));
         let checked = check_json(&snapshot.document, &registry)
             .map_err(|d| WorkflowError::Rejected(Box::new(d)))?;
         match checked.flow.trigger {
@@ -132,6 +131,14 @@ impl Installed {
                 Err(WorkflowError::UnsupportedTrigger("plugin_event").into())
             }
         }
+    }
+
+    fn registry(&self, snapshot: Option<&WorkflowSnapshot>) -> Registry {
+        let mut registry = (self.config.review)(snapshot);
+        // Only host-reviewed metadata is used; descriptors come from the installation.
+        registry.plugins = self.plugins.clone();
+        registry.components = self.components.clone();
+        registry
     }
 
     fn recheck(&self, shown: &WorkflowSnapshot) -> Result<CheckedFlow> {
@@ -182,19 +189,32 @@ impl UserHost {
             .ok_or_else(|| WorkflowError::Uninstalled.into())
     }
 
-    /// Agent-facing proposal hook, not a decision or start capability. The
+    /// Host-facing proposal hook, not a decision or start capability. The
     /// host tool adapter selects the exact saved version (no mutable ref).
     pub async fn propose_workflow(
         &self,
         version: WorkflowVersion,
         reply_to: Option<ChatLink>,
     ) -> Result<ChatLink> {
+        self.propose_workflow_with_trial(version, reply_to, None)
+            .await
+    }
+
+    /// Publish a pending decision with optional evidence from this exact version.
+    pub async fn propose_workflow_with_trial(
+        &self,
+        version: WorkflowVersion,
+        reply_to: Option<ChatLink>,
+        trial: Option<&WorkflowTrial>,
+    ) -> Result<ChatLink> {
         let authored = self.authored()?;
         let _guard = authored.transition.lock().await;
         let snapshot = authored.exact(&version)?;
         let checked = authored.check(&snapshot)?;
         self.executor.validate_flow(checked.flow.clone())?;
-        let trial = authored.config.versions.try_summary(&version)?;
+        let trial = trial
+            .map(|trial| trial.summary_for(&snapshot))
+            .transpose()?;
         self.chat.publish_workflow(
             &authored.config.actor,
             self.clock.now_ms(),
@@ -278,5 +298,152 @@ impl UserHost {
             return Ok(None);
         }
         self.chat.workflow_run_version(run)
+    }
+}
+
+/// Host-issued trial evidence. The report cannot be replaced or modified before
+/// attaching its aggregate counts to a proposal.
+pub struct WorkflowTrial(workflow_try::TrialReport);
+
+impl WorkflowTrial {
+    pub fn report(&self) -> &workflow_try::TrialReport {
+        &self.0
+    }
+
+    fn summary_for(&self, snapshot: &WorkflowSnapshot) -> Result<String> {
+        use sha2::{Digest, Sha256};
+        let revision = &self.0.revision;
+        if revision.name() != snapshot.version.name
+            || revision.commit() != snapshot.version.commit
+            || revision.document_sha256()
+                != format!("{:x}", Sha256::digest(snapshot.document.as_bytes()))
+        {
+            return Err(WorkflowError::MismatchedTrial.into());
+        }
+        let counts = self.0.summary();
+        Ok(format!(
+            "{} started; {} completed, {} waiting, {} incomplete, {} rejected, {} failed; {} proposed actions, {} approval prompts, {} human prompts",
+            counts.started,
+            counts.completed,
+            counts.waiting,
+            counts.incomplete,
+            counts.rejected,
+            counts.failed,
+            counts.proposed_actions,
+            counts.approval_prompts,
+            counts.human_prompts,
+        ))
+    }
+}
+
+impl UserHost {
+    /// Try only a pinned document. The host supplies cooperative simulation
+    /// adapters, never live plugin transports or approval handles.
+    pub async fn try_workflow(
+        &self,
+        version: &WorkflowVersion,
+        cases: Vec<workflow_try::Case>,
+        sandbox: workflow_try::Sandbox<'_>,
+    ) -> Result<WorkflowTrial> {
+        let authored = self.authored()?;
+        let snapshot = authored.exact(version)?;
+        let registry = authored.registry(Some(&snapshot));
+        let pinned = workflow_try::Snapshot::from_trusted_load(
+            snapshot.version.name,
+            snapshot.version.commit,
+            snapshot.document.into_bytes().into_boxed_slice(),
+        )
+        .map_err(|err| format!("trial admission: {err:?}"))?;
+        let report = workflow_try::run(pinned, &registry, cases, sandbox)
+            .await
+            .map_err(|err| format!("trial admission: {err:?}"))?;
+        Ok(WorkflowTrial(report))
+    }
+}
+
+#[cfg(unix)]
+mod repository {
+    use std::{collections::HashMap, path::Path};
+
+    use cynosure_contract::plugin::NodeKey;
+    use cynosure_flow_executor::checker::Capability;
+
+    use super::*;
+    use crate::{
+        UserStorage,
+        workflow_repo::{
+            ChatChange, Error, GitCommand, GitOutcome, WorkflowRepo, WriteOutcome, WriteRequest,
+        },
+    };
+
+    impl WorkflowVersions for WorkflowRepo {
+        fn exact(&self, version: &WorkflowVersion) -> Result<Option<WorkflowSnapshot>> {
+            match self.load_document(&version.name.parse()?, &version.commit.parse()?) {
+                Ok(document) => Ok(Some(WorkflowSnapshot {
+                    version: version.clone(),
+                    document,
+                })),
+                Err(Error::MissingWorkflow | Error::Revision) => Ok(None),
+                Err(err) => Err(err.into()),
+            }
+        }
+    }
+
+    impl UserStorage {
+        /// Install the authoring repo beside this user's resolved database. The
+        /// account, executable and capability metadata are trusted host config.
+        pub fn with_workflow_repo(
+            self,
+            actor: String,
+            trusted_git: &Path,
+            capabilities: HashMap<NodeKey, Capability>,
+        ) -> Result<Self> {
+            let repo = Arc::new(self.open_workflow_repo(trusted_git)?);
+            let config = AuthoredWorkflows {
+                actor,
+                versions: repo.clone(),
+                repo: Some(repo),
+                review: Arc::new(move |_| Registry {
+                    capabilities: capabilities.clone(),
+                    ..Registry::default()
+                }),
+            };
+            Ok(self.with_authored_workflows(config))
+        }
+    }
+
+    impl Installed {
+        fn repo(&self) -> Result<&WorkflowRepo> {
+            self.config
+                .repo
+                .as_deref()
+                .ok_or_else(|| WorkflowError::Uninstalled.into())
+        }
+    }
+
+    impl UserHost {
+        /// Check and save an inert draft using only installed host metadata.
+        pub fn write_workflow(
+            &self,
+            request: WriteRequest,
+            change: &ChatChange,
+        ) -> Result<WriteOutcome> {
+            let authored = self.authored()?;
+            Ok(authored
+                .repo()?
+                .write(request, change, &authored.registry(None))?)
+        }
+
+        /// Private and typed history operations. This is not a shell interface.
+        pub fn workflow_history(
+            &self,
+            command: GitCommand,
+            change: Option<&ChatChange>,
+        ) -> Result<GitOutcome> {
+            let authored = self.authored()?;
+            Ok(authored
+                .repo()?
+                .git(command, change, &authored.registry(None))?)
+        }
     }
 }

@@ -23,6 +23,9 @@ browse the contract documentation.
 | [`cynosure-memory-store`](backend/crates/memory-store/README.md) | User-scoped memory journal, projection, and read APIs |
 
 See `backend/crates/contract/tests/fixtures` for synthetic JSON examples.
+
+For private workflow history, isolated trials, and exact-version approval, see
+the [authored workflow host adapters](docs/authored-workflow-host.md).
 Do not commit private notes, real datasets, provider responses containing user
 data, or secrets.
 

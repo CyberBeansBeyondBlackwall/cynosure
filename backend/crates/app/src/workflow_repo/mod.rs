@@ -334,11 +334,7 @@ impl WorkflowRepo {
         commit: &CommitId,
         registry: &Registry,
     ) -> Result<WorkflowVersion> {
-        let _lock = layout::transaction(&self.root)?;
-        let history = self.history();
-        history.resolve(commit, history.head()?.as_ref())?;
-        let tree = history.tree(Some(commit))?;
-        let document = git::utf8(history.blob(tree.get(name).ok_or(Error::MissingWorkflow)?)?)?;
+        let document = self.load_document(name, commit)?;
         let checked =
             check_json(&document, registry).map_err(|d| Error::InvalidVersion(Box::new(d)))?;
         Ok(WorkflowVersion {
@@ -347,6 +343,16 @@ impl WorkflowRepo {
             document,
             checked,
         })
+    }
+
+    /// Read the exact committed UTF-8 document without checking it against a registry.
+    pub(crate) fn load_document(&self, name: &WorkflowName, commit: &CommitId) -> Result<String> {
+        let _lock = layout::transaction(&self.root)?;
+        let history = self.history();
+        // The publication ref proves membership only; it never selects the blob.
+        history.resolve(commit, history.head()?.as_ref())?;
+        let tree = history.tree(Some(commit))?;
+        git::utf8(history.blob(tree.get(name).ok_or(Error::MissingWorkflow)?)?)
     }
 
     pub fn git(
