@@ -661,6 +661,7 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
     if (modal?.hasAttribute("data-fixed"))
       titleElement()?.focus({ preventScroll: true });
   }
+  const grip = sheetHandle(requestDismiss);
   function requestDismiss() {
     if (sheet?.kind === "offer") void saveRule("ask");
     else if (!ruleBusy && !preferencesBusy) dismiss();
@@ -1144,7 +1145,7 @@ export function mountChat(paint: (v: VNode, profile: VNode) => void) {
       },
       [
         h("div.chat-sheet-content", [
-          sheetHandle(requestDismiss),
+          grip(),
           h("div.chat-sheet-nav", previous ? [previous] : []),
           h("div.chat-sheet-scroll", { key: pageKeys.get(open) }, [
             h("h2#chat-sheet-title", { attrs: { tabindex: -1 } }, title),

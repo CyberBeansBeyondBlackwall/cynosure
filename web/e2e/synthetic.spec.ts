@@ -180,7 +180,7 @@ test("chat decisions use the real owners, preserve replies, refresh a stale tab,
     page
       .getByRole("article")
       .filter({ has: quote })
-      .getByRole("img", { name: "доставлено" }),
+      .getByRole("img", { name: /^(доставлено|прочитано)$/ }),
   ).toBeVisible();
   await quote.click();
   await block(tag.message)

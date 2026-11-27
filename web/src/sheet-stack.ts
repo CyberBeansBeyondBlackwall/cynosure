@@ -60,6 +60,7 @@ export function sheetStack<T>() {
   };
 }
 
+// Create once per mounted sheet: the drag outlives re-renders mid-gesture.
 export function sheetHandle(dismiss: () => void) {
   let drag: { id: number; y: number; at: number } | undefined;
   const finish = (event: PointerEvent, commit: boolean) => {
@@ -72,32 +73,37 @@ export function sheetHandle(dismiss: () => void) {
     drag = undefined;
     if (commit && panel && (moved > panel.clientHeight / 4 || fast)) dismiss();
   };
-  return h(
-    "div.chat-sheet-grip",
-    {
-      attrs: { "aria-hidden": "true" },
-      on: {
-        pointerdown: (event: PointerEvent) => {
-          if (!event.isPrimary || event.button !== 0) return;
-          (event.currentTarget as HTMLElement).setPointerCapture(
-            event.pointerId,
-          );
-          drag = { id: event.pointerId, y: event.clientY, at: event.timeStamp };
-        },
-        pointermove: (event: PointerEvent) => {
-          if (!drag || drag.id !== event.pointerId) return;
-          (event.currentTarget as HTMLElement)
-            .closest("dialog")
-            ?.style.setProperty(
-              "--sheet-drag",
-              `${Math.max(0, event.clientY - drag.y)}px`,
+  return () =>
+    h(
+      "div.chat-sheet-grip",
+      {
+        attrs: { "aria-hidden": "true" },
+        on: {
+          pointerdown: (event: PointerEvent) => {
+            if (!event.isPrimary || event.button !== 0) return;
+            (event.currentTarget as HTMLElement).setPointerCapture(
+              event.pointerId,
             );
+            drag = {
+              id: event.pointerId,
+              y: event.clientY,
+              at: event.timeStamp,
+            };
+          },
+          pointermove: (event: PointerEvent) => {
+            if (!drag || drag.id !== event.pointerId) return;
+            (event.currentTarget as HTMLElement)
+              .closest("dialog")
+              ?.style.setProperty(
+                "--sheet-drag",
+                `${Math.max(0, event.clientY - drag.y)}px`,
+              );
+          },
+          pointerup: (event: PointerEvent) => finish(event, true),
+          lostpointercapture: (event: PointerEvent) => finish(event, false),
+          pointercancel: (event: PointerEvent) => finish(event, false),
         },
-        pointerup: (event: PointerEvent) => finish(event, true),
-        lostpointercapture: (event: PointerEvent) => finish(event, false),
-        pointercancel: (event: PointerEvent) => finish(event, false),
       },
-    },
-    [h("div.chat-sheet-handle")],
-  );
+      [h("div.chat-sheet-handle")],
+    );
 }

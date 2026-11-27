@@ -173,7 +173,9 @@ for (const theme of ["dark", "light"] as const) {
     await expect(dialog).toHaveCSS("transform", "none");
     await page.mouse.move(x, y);
     await page.mouse.down();
-    await page.mouse.move(x, y + 140, { steps: 8 });
+    // Past a quarter of the sheet's height it closes, however slow the drag.
+    const height = (await dialog.boundingBox())?.height ?? 0;
+    await page.mouse.move(x, y + Math.max(140, height / 4 + 30), { steps: 8 });
     await page.mouse.up();
     await expect(dialog).toHaveCount(0);
   });
