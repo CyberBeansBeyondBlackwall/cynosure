@@ -254,6 +254,11 @@ async fn exact_receipt(
             },
             at,
         )
+    } else if request.node == crate::meeting_protocol::join_node() {
+        (
+            format!("Воркер встречи запущен для «{target}»"),
+            result.observed_at_ms,
+        )
     } else {
         // The other supported exact adapters are simulations or local review.
         let label = if review {

@@ -1,0 +1,16 @@
+{
+  "meeting_id": "synthetic-observatory",
+  "status": "complete",
+  "meeting": {
+    "platform": "telemost",
+    "link": "https://telemost.yandex.ru/j/1000000000",
+    "title": "План наблюдений",
+    "start": "2026-12-10T09:30:00Z",
+    "end": "2026-12-10T10:00:00Z"
+  },
+  "segments": [
+    { "start": 0.8, "end": 4.6, "text": "Начинаем обсуждение плана наблюдений." },
+    { "start": 10.9, "end": 14.2, "text": "Решили проверить телескоп перед наблюдениями.", "speaker": null },
+    { "start": 23.4, "end": 30.1, "text": "Остался вопрос о запасной площадке." }
+  ]
+}

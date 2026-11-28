@@ -126,6 +126,20 @@ pub(crate) fn present_approval(request: ApprovalRequest) -> WebResult<api::Appro
             None,
             text("message"),
         )
+    } else if request.node == crate::meeting_protocol::join_node() {
+        let at = |key| match request.inputs.get(key) {
+            Some(Value::Time(value)) => Some(value.as_str()),
+            _ => None,
+        };
+        (
+            "Подключить бота к встрече",
+            "Бот войдёт в звонок в назначенное время и запишет звук для протокола.",
+            None,
+            text("title"),
+            text("link")
+                .zip(at("start").zip(at("end")))
+                .map(|(link, (start, end))| format!("{start} — {end}\n{link}")),
+        )
     } else if request.node == crate::meeting_protocol::mail_node() {
         (
             "Симулировать рассылку протокола",

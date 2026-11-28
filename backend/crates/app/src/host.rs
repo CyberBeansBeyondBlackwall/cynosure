@@ -442,14 +442,14 @@ impl UserHost {
     pub(crate) fn open_meeting_protocol(
         storage: &UserStorage,
         think: Arc<dyn Think>,
-        install: fn(&mut Channels) -> Result<crate::meeting_protocol::Installed>,
+        options: crate::meeting_protocol::Options,
     ) -> Result<Arc<Self>> {
         Self::assemble(
             storage,
             |_| Ok(think),
             |_| Ok(()),
             false,
-            Some(install),
+            Some(options),
             None,
         )
     }
@@ -459,7 +459,7 @@ impl UserHost {
         build_think: impl FnOnce(MemoryReader) -> Result<Arc<dyn Think>>,
         register: impl FnOnce(&mut Channels) -> Result<()>,
         enable_triage: bool,
-        install_meeting: Option<fn(&mut Channels) -> Result<crate::meeting_protocol::Installed>>,
+        install_meeting: Option<crate::meeting_protocol::Options>,
         ingestion: Option<IngestionConfig<'_>>,
     ) -> Result<Arc<Self>> {
         let replay_lock = if let Some(intake) = ingestion.as_ref().and_then(|config| config.intake)
@@ -541,7 +541,9 @@ impl UserHost {
         )?;
         register(&mut channels)?;
         let meeting_protocol = install_meeting
-            .map(|install| install(&mut channels))
+            .map(|options| {
+                crate::meeting_protocol::Installed::register(&mut channels, &storage.path, options)
+            })
             .transpose()?;
         let triage = enable_triage
             .then(|| {

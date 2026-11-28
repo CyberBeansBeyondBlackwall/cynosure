@@ -3,11 +3,17 @@ mod archive;
 mod flow;
 mod grounding;
 mod model;
+mod package;
+mod packages;
 mod tasks;
+mod worker;
 
 pub use archive::{Transcript, load_archive};
 pub use model::{Item, Protocol, Task};
+pub use package::MeetingPackage;
 pub(crate) use tasks::register_component;
+pub use worker::WorkerConfig;
+pub(crate) use worker::join_node;
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -19,7 +25,7 @@ use std::{
 use cynosure_contract::{
     approval::CapabilityApproval::{NotRequired, Required},
     channel::{Direction, NodeOutcome, Payload, RunId, StreamKey},
-    journal::{CursorKey, Journal},
+    journal::{CursorAdvance, CursorKey, Journal},
     plugin::{NodeKey, NodeRegistration, PluginRegistration},
     think::Think,
     types::{Bindings, Ports, Type, Value},
@@ -48,6 +54,9 @@ pub(crate) fn mail_node() -> NodeKey {
 }
 
 pub(crate) fn freeze(node: &NodeKey, inputs: &Bindings) -> Option<Bindings> {
+    if node.plugin == TRIGGER {
+        return worker::freeze(node, inputs);
+    }
     if *node != mail_node() || inputs.len() != 1 {
         return None;
     }
@@ -58,10 +67,25 @@ pub(crate) fn freeze(node: &NodeKey, inputs: &Bindings) -> Option<Bindings> {
 pub(crate) struct Installed {
     commands: PluginEndpoint,
     events: PluginEndpoint,
+    packages: packages::Packages,
+    worker: Option<worker::Worker>,
+}
+
+pub(crate) struct Options {
+    pub worker: Option<WorkerConfig>,
 }
 
 impl Installed {
-    fn register(channels: &mut Channels) -> Result<Self> {
+    pub(crate) fn register(
+        channels: &mut Channels,
+        path: &std::path::Path,
+        options: Options,
+    ) -> Result<Self> {
+        let packages = packages::Packages::open(path)?;
+        let worker = options
+            .worker
+            .map(|config| worker::Worker::open(config, &packages))
+            .transpose()?;
         let ports = |pairs: &[(&str, Type)]| -> Ports {
             pairs
                 .iter()
@@ -134,12 +158,21 @@ impl Installed {
         let events = channels.register(
             PluginRegistration {
                 plugin: TRIGGER.into(),
-                nodes: vec![],
+                nodes: worker
+                    .as_ref()
+                    .map(|_| worker::registration())
+                    .into_iter()
+                    .collect(),
                 events: [(ENDED.into(), model::event_type())].into(),
             },
             "meeting/dispatch",
         )?;
-        Ok(Self { commands, events })
+        Ok(Self {
+            commands,
+            events,
+            packages,
+            worker,
+        })
     }
 
     pub(crate) async fn start_next(&self, host: &UserHost) -> Result<()> {
@@ -147,28 +180,50 @@ impl Installed {
             plugin: TRIGGER.into(),
             direction: Direction::Inbound,
         };
-        let cursor = host
-            .journal
-            .cursor(CursorKey {
-                reader: READER.into(),
-                stream: stream.clone(),
-            })
-            .await?;
-        for row in host.journal.read_after(stream, cursor, 1).await? {
-            let run = run_id(row.sequence);
-            host.start(
-                run,
-                flow::flow(),
-                Start::PluginEvent {
-                    reader: READER.into(),
-                },
-            )
-            .await?;
+        let key = CursorKey {
+            reader: READER.into(),
+            stream: stream.clone(),
+        };
+        let mut cursor = host.journal.cursor(key.clone()).await?;
+        for row in host.journal.read_after(stream, cursor, 128).await? {
+            if matches!(&row.payload, Payload::Event { event, run: None, .. } if event == ENDED) {
+                host.start(
+                    run_id(row.sequence),
+                    flow::flow(),
+                    Start::SelectedPluginEvent {
+                        reader: READER.into(),
+                        sequence: row.sequence,
+                    },
+                )
+                .await?;
+                break;
+            }
+            // meeting.join replies share the plugin's inbound stream.
+            if !host
+                .journal
+                .advance_cursor(CursorAdvance {
+                    key: key.clone(),
+                    expected: cursor,
+                    through: row.sequence,
+                })
+                .await?
+            {
+                break;
+            }
+            cursor = row.sequence;
         }
         Ok(())
     }
 
     pub(crate) async fn dispatch(&self, host: &UserHost) -> Result<()> {
+        if let Some(worker) = &self.worker
+            && worker
+                .dispatch(&self.packages, &self.events, host)
+                .await
+                .is_err()
+        {
+            eprintln!("meeting worker dispatch failed");
+        }
         let mut cursor = self.commands.cursor().await?;
         let commands = self.commands.read_after(cursor, 128).await?;
         if commands.is_empty() {
@@ -218,11 +273,30 @@ impl Installed {
 
 /// Dedicated composition. No scheduling, mail adapter or network tools.
 pub fn open(storage: &UserStorage, think: Arc<dyn Think>) -> Result<Arc<UserHost>> {
-    UserHost::open_meeting_protocol(
+    open_configured(storage, think, Options { worker: None })
+}
+
+/// Enable approved meeting.join commands for this user's protocol host.
+pub fn open_with_worker(
+    storage: &UserStorage,
+    think: Arc<dyn Think>,
+    worker: WorkerConfig,
+) -> Result<Arc<UserHost>> {
+    open_configured(
         storage,
-        Arc::new(grounding::GroundedThink(think)),
-        Installed::register,
+        think,
+        Options {
+            worker: Some(worker),
+        },
     )
+}
+
+fn open_configured(
+    storage: &UserStorage,
+    think: Arc<dyn Think>,
+    options: Options,
+) -> Result<Arc<UserHost>> {
+    UserHost::open_meeting_protocol(storage, Arc::new(grounding::GroundedThink(think)), options)
 }
 
 fn run_id(sequence: u64) -> RunId {
@@ -243,6 +317,19 @@ pub async fn meeting_ended(host: &UserHost, transcript: &Transcript) -> Result<(
         .publish_event(ENDED.into(), None, event)
         .await?;
     Ok((run_id(sequence), published))
+}
+
+/// Publish a complete package once per meeting_id. Its schedule is already in the user's zone.
+pub async fn ingest_package(host: &UserHost, package: MeetingPackage) -> Result<RunId> {
+    let installed = host
+        .meeting_protocol
+        .as_ref()
+        .ok_or("meeting protocol not installed")?;
+    let sequence = installed
+        .packages
+        .publish(installed.events.clone(), host.memory.clone(), package)
+        .await?;
+    Ok(run_id(sequence))
 }
 
 async fn dispatch_command(host: &UserHost, command: &ReceivedCommand) -> Result<Bindings> {
@@ -272,7 +359,13 @@ async fn dispatch_command(host: &UserHost, command: &ReceivedCommand) -> Result<
             let protocol = model::decode(grounded)?;
             let sources = evidence(&input["event"])?;
             protocol.validate(&sources)?;
-            let message = render(&protocol, &sources)?;
+            let metadata = host
+                .meeting_protocol
+                .as_ref()
+                .ok_or("meeting protocol not installed")?
+                .packages
+                .metadata(&sources)?;
+            let message = render(&protocol, &sources, metadata.as_ref())?;
             let draft = web_ask::draft_value(MessageDraft {
                 recipient: "Руководитель · черновик протокола".into(),
                 text: message.clone(),
@@ -351,8 +444,21 @@ fn evidence(event: &Value) -> Result<Evidence<'_>> {
         .collect()
 }
 
-fn render(protocol: &Protocol, sources: &Evidence<'_>) -> Result<String> {
+fn render(
+    protocol: &Protocol,
+    sources: &Evidence<'_>,
+    meeting: Option<&package::Meeting>,
+) -> Result<String> {
     let mut result = String::from("Протокол встречи\n");
+    if let Some(meeting) = meeting {
+        writeln!(
+            result,
+            "{}\n{} — {}",
+            meeting.title,
+            meeting.start.format("%d.%m.%Y %H:%M %:z"),
+            meeting.end.format("%d.%m.%Y %H:%M %:z"),
+        )?;
+    }
     let cite = |refs: &[String]| {
         refs.iter()
             .map(|r| format!("{} ({})", sources[r].source, sources[r].time))

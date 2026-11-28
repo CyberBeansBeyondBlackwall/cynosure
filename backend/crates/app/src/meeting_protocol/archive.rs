@@ -11,6 +11,7 @@ pub struct Transcript {
     member: String,
     digest: String,
     segments: Vec<(String, String)>,
+    link: Option<String>,
 }
 
 impl Transcript {
@@ -41,7 +42,26 @@ impl Transcript {
             member: member.into(),
             digest: format!("{:x}", Sha256::digest(body)),
             segments,
+            link: None,
         })
+    }
+
+    pub(super) fn from_segments(
+        member: String,
+        digest: String,
+        segments: Vec<(String, String)>,
+        link: String,
+    ) -> Self {
+        Self {
+            member,
+            digest,
+            segments,
+            link: Some(link),
+        }
+    }
+
+    pub(super) fn source_id(&self, index: usize) -> String {
+        format!("meeting:{}:{}#{}", self.digest, self.member, index + 1)
     }
 
     pub fn segment_count(&self) -> usize {
@@ -51,8 +71,13 @@ impl Transcript {
     pub fn stage(&self, memory: &MemoryStore) -> Result<Value> {
         let mut segments = Vec::new();
         for (i, (time, content)) in self.segments.iter().enumerate() {
-            let id = format!("meeting:{}:{}#{}", self.digest, self.member, i + 1);
-            memory.put_source(&id, &format!("{time}\n{content}"))?;
+            let id = self.source_id(i);
+            let mut body = format!("{time}\n{content}");
+            if let Some(link) = &self.link {
+                body.push_str("\n\n");
+                body.push_str(link);
+            }
+            memory.put_source(&id, &body)?;
             segments.push(record([
                 ("ref", text((i + 1).to_string())),
                 ("time", text(time)),

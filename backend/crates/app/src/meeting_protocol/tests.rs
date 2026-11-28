@@ -449,3 +449,118 @@ fn rejects_conflicting_or_unsupported_deadline_fields() -> Result<()> {
     }
     Ok(())
 }
+
+pub(super) const PACKAGE: &str = include_str!("../../tests/fixtures/meeting.json");
+
+#[test]
+fn package_rejects_invalid_and_empty_segments() -> Result<()> {
+    let body: serde_json::Value = serde_json::from_str(PACKAGE)?;
+    for (field, expected) in [
+        (serde_json::json!([]), "no transcript segments"),
+        (
+            serde_json::json!([{"start": -0.1, "end": 2, "text": "A"}]),
+            "segment 1",
+        ),
+        (
+            serde_json::json!([{"start": 2, "end": 1, "text": "A"}]),
+            "segment 1",
+        ),
+        (
+            serde_json::json!([{"start": 1, "end": 2, "text": " "}]),
+            "segment 1",
+        ),
+        (
+            serde_json::json!([{"start": "1", "end": 2, "text": "A"}]),
+            "invalid meeting package JSON",
+        ),
+    ] {
+        let mut changed = body.clone();
+        changed["segments"] = field;
+        assert!(error(&changed.to_string()).contains(expected));
+    }
+    assert!(error(&PACKAGE.replace("09:30:00Z", "09:30:00")).contains("time offset"));
+    assert!(error(&PACKAGE.replace("09:30:00Z", "11:30:00Z")).contains("end must follow"));
+    assert!(error(&PACKAGE.replace("synthetic-observatory", "../escape")).contains("meeting_id"));
+    assert!(error(&PACKAGE.replace("complete", "unknown")).contains("invalid meeting package"));
+    assert!(error("").contains("invalid meeting package"));
+    Ok(())
+}
+
+fn error(body: &str) -> String {
+    MeetingPackage::parse(body).unwrap_err().to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn package_import_stages_each_source_and_publishes_complete_once() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let storage = UserStorage::new(dir.path().join("meeting.db"), Arc::new(DemoClock::System))?;
+    let host = open(&storage, Arc::new(NoModel))?;
+    let partial = MeetingPackage::parse(&PACKAGE.replace("complete", "partial"))?;
+    assert!(
+        ingest_package(&host, partial)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("partial")
+    );
+    let package = MeetingPackage::parse(PACKAGE)?;
+    let transcript = package.transcript()?;
+    assert_eq!(transcript.segment_count(), 3);
+    let (a, b) = tokio::try_join!(
+        ingest_package(&host, package.clone()),
+        ingest_package(&host, package.clone()),
+    )?;
+    assert_eq!(a, b);
+    for (i, time) in ["00:00:00", "00:00:10", "00:00:23"].into_iter().enumerate() {
+        let source = transcript.source_id(i);
+        let body = host.memory.reader().source(&source)?.unwrap();
+        assert!(body.starts_with(time));
+        assert!(body.ends_with("https://telemost.yandex.ru/j/1000000000"));
+    }
+    let changed = MeetingPackage::parse(&PACKAGE.replace("телескоп", "объектив"))?;
+    assert!(
+        ingest_package(&host, changed)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("different complete package")
+    );
+
+    drop(host);
+    let host = open(&storage, Arc::new(NoModel))?;
+    assert_eq!(ingest_package(&host, package).await?, a);
+    let events = host
+        .journal
+        .read_after(
+            StreamKey {
+                plugin: TRIGGER.into(),
+                direction: Direction::Inbound,
+            },
+            0,
+            10,
+        )
+        .await?;
+    assert_eq!(events.len(), 1);
+    assert!(
+        matches!(&events[0].payload, Payload::Event { event, run: None, .. } if event == ENDED)
+    );
+    Ok(())
+}
+
+#[test]
+fn scheduled_time_zone_uses_the_offset_at_each_endpoint() -> Result<()> {
+    let body = PACKAGE
+        .replace("2026-12-10T09:30:00Z", "2026-11-01T05:30:00Z")
+        .replace("2026-12-10T10:00:00Z", "2026-11-01T06:30:00Z");
+    let mut package = MeetingPackage::parse(&body)?;
+    package.in_zone(chrono_tz::America::New_York);
+    assert_eq!(
+        package.meeting.start.to_rfc3339(),
+        "2026-11-01T01:30:00-04:00"
+    );
+    assert_eq!(
+        package.meeting.end.to_rfc3339(),
+        "2026-11-01T01:30:00-05:00"
+    );
+    Ok(())
+}
