@@ -14,6 +14,7 @@ import type {
   MorningSummary,
   ScenarioChange,
   ScenarioDetail,
+  TextPart,
   TodoRow,
   TodoStatus,
   TodoView,
@@ -80,7 +81,13 @@ import {
   todoLists,
   todoWidget,
 } from "./chat-todo";
-import { type EntityOpen, entityApi, entityBody } from "./entity-sheet";
+import { waitLine } from "./decision-words";
+import {
+  type EntityOpen,
+  entityApi,
+  entityBody,
+  entityLink,
+} from "./entity-sheet";
 import {
   type ScenarioSheet,
   scenarioApi,
@@ -122,7 +129,8 @@ type Sheet =
   | { kind: "calendar"; details: DayDetails; pending?: boolean }
   | { kind: "assistant" }
   | { kind: "offer"; target: ChatLink }
-  | { kind: "edit-rule" };
+  | { kind: "edit-rule" }
+  | { kind: "moves"; outcomes: TextPart[][] };
 const localDay = new Intl.DateTimeFormat("ru", { dateStyle: "long" });
 const localTime = new Intl.DateTimeFormat("ru", { timeStyle: "short" });
 const instant = (m: ChatMessage) => new Date(Number(m.at_ms));
@@ -968,6 +976,27 @@ export function mountChat(
                 ]
               : [h("p.muted", { attrs: { role: "status" } }, "Загрузка…")];
         break;
+      case "moves":
+        title = "Сдвинется после ответа";
+        content = [
+          h(
+            "ul.entity-list.chat-moves-list",
+            open.outcomes.map((parts, i) =>
+              h(
+                "li",
+                { key: i },
+                parts.map((part) =>
+                  part.kind === "entity"
+                    ? entityLink(part.label, false, () =>
+                        profile(part.id, part.label),
+                      )
+                    : part.text,
+                ),
+              ),
+            ),
+          ),
+        ];
+        break;
       case "calendar":
         title = open.details.title;
         content = [
@@ -1264,6 +1293,22 @@ export function mountChat(
             )
             .map(entryStatus)
             .at(-1),
+        waiting: (page) =>
+          page.repeats
+            ? waitLine(
+                page.repeats,
+                Number(source.at_ms),
+                source.body.kind === "morning"
+                  ? source.body.time_zone
+                  : undefined,
+              )
+            : undefined,
+        moves: (page) =>
+          source.body.kind === "morning"
+            ? (source.body.summary?.moves?.find((m) => m.decision === page.id)
+                ?.outcomes ?? [])
+            : [],
+        openMoves: (_, outcomes) => pushSheet({ kind: "moves", outcomes }),
         when: (ms) =>
           source.body.kind === "morning"
             ? new Intl.DateTimeFormat("ru", {

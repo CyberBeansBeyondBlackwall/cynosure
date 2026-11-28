@@ -196,6 +196,20 @@ impl ChatStore {
         })
     }
 
+    /// The newest morning summary in chat, if one was published.
+    pub(crate) fn latest_morning(&self) -> Result<Option<ChatMessage>> {
+        let db = self.0.lock().expect("chat database lock");
+        let message: Option<String> = db
+            .query_row(
+                "SELECT message FROM chat_current WHERE json_extract(message,'$.body.kind')='morning'
+                 ORDER BY position DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(message.map(|m| serde_json::from_str(&m)).transpose()?)
+    }
+
     pub(crate) fn assistant_work(&self, id: MessageId) -> Result<Option<AssistantWork>> {
         let db = self.0.lock().expect("chat database lock");
         let report: Option<String> = db
@@ -401,6 +415,21 @@ impl ChatStore {
                             .unwrap_or(usize::MAX)
                     };
                     morning.sort_by_key(rank);
+                }
+                // Carried pages keep the repeat line they were published with;
+                // refresh it so the wait reads as of this morning.
+                for page in morning.iter_mut() {
+                    let source = db
+                        .query_row(
+                            "SELECT source FROM chat_binding WHERE page=?1",
+                            [page.id.0.to_string()],
+                            |r| r.get::<_, String>(0),
+                        )
+                        .optional()?;
+                    if let Some(source) = source {
+                        page.repeats =
+                            mail_decisions::metadata(db, &serde_json::from_str(&source)?)?;
+                    }
                 }
             }
             for (authority, page) in pages {

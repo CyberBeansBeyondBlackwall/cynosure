@@ -42,8 +42,8 @@ const CALLS: usize = 3;
 const BACKOFF_MIN: Duration = Duration::from_secs(30);
 const BACKOFF_MAX: Duration = Duration::from_secs(15 * 60);
 
-const TASK: &str = "Compose the manager's morning summary from `candidates` (JSON). You select and order; the widgets own layout, colors, limits and wording of the rows. Return only ids and indexes that appear in the candidates.
-- decisions: every pending decision id exactly once, the most consequential first: what blocks other people, expires or costs money soonest.
+const TASK: &str = "Compose the manager's morning summary from `candidates` (JSON). `draft` is your own full picture of the morning with the reasons for what goes in and what stays out; compress it, do not redo it. You select; the widgets own layout, colors, limits and wording of the rows. Return only ids and indexes that appear in the candidates.
+- decisions: return `decision_order` unchanged; the order comes from the facts in the draft.
 - tasks: the tasks to show in «Задачи», in order. Mail tasks (kind mail) are always shown and do not count against task_limit; include at most task_limit action tasks, those only the manager can do and that matter today first. A note only when it changes what the manager does: what is missing, what will fail, what can be skipped; never repeat the task text, its why or its carry-over.
 - mail and folded: place every receipt id exactly once. An own row in `mail` when the manager would want to know what you did (a person or topic that matters to them); `folded` for routine work that only adds up to «Остальное».
 - groups and meetings: group today's meetings by how much the manager is needed, such as «нужны вы», «можно поручить», «по желанию»; you may choose other short labels that serve the morning better. At most four groups, declare only groups you use, and put every meeting (by its index) into one group. A note on a meeting only when it changes what the manager does before it.
@@ -57,9 +57,19 @@ fn guidance() -> String {
 }
 
 /// What the morning collector found. Serialized as compact JSON text so the
-/// prompt stays small.
+/// prompt stays small. Fields added later default, so an older collected
+/// command still decodes.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Candidates {
+    /// Since the previous morning summary, up to this one.
+    #[serde(default)]
+    pub window: Window,
+    /// Letters that arrived in the window.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub letters: Vec<LetterCandidate>,
+    /// What the previous summary showed or promised that is still open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<PreviousMorning>,
     pub date: String,
     pub time_zone: String,
     pub task_limit: u32,
@@ -74,10 +84,63 @@ pub struct Candidates {
     pub entities: Vec<EntityCandidate>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DecisionCandidate {
     pub id: String,
     pub question: String,
+    /// The prepared message or request text the card carries, when the
+    /// question alone does not say what is asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
+    /// Memory entity of the letter that asked, for a decision from mail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub letter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requester: Option<String>,
+    /// When the request first arrived (RFC 3339).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+    /// Memory entities of the letters that asked the same again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repeats: Vec<String>,
+    /// What an earlier morning found and recorded on the letter.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub known_outcomes: Vec<super::investigate::Outcome>,
+    /// Letters of decisions this one waited for, as recorded earlier.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub known_waits_for: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Window {
+    pub since: String,
+    pub until: String,
+    /// The date of the previous summary; none on the first morning.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_morning: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LetterCandidate {
+    pub entity: String,
+    pub from: String,
+    pub subject: String,
+    pub received: String,
+    pub summary: String,
+    /// The pending decision this letter asked for or repeated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PreviousMorning {
+    pub date: String,
+    /// Decisions it showed that still wait.
+    pub decisions: Vec<String>,
+    /// Tasks it showed that are still open.
+    pub tasks: Vec<String>,
+    /// What the assistant planned for that day, with the state it reached.
+    pub plan: Vec<PlanCandidate>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,7 +257,7 @@ fn is_compose(spec: &ThinkSpec) -> bool {
 }
 
 /// A typed value as plain JSON, for decoding into Rust types.
-fn json(value: &Value) -> Json {
+pub(super) fn json(value: &Value) -> Json {
     match value {
         Value::Text(s) | Value::Time(s) => Json::String(s.clone()),
         Value::Number(n) => Json::Number(n.clone()),
@@ -214,8 +277,8 @@ fn json(value: &Value) -> Json {
     }
 }
 
-/// Plain JSON as a value of `ty`; only the shapes [`filling_type`] uses.
-fn typed(ty: &Type, json: &Json) -> Option<Value> {
+/// Plain JSON as a value of `ty`; only records, lists, optionals and scalars.
+pub(super) fn typed(ty: &Type, json: &Json) -> Option<Value> {
     Some(match (ty, json) {
         (Type::Text, Json::String(s)) => Value::Text(s.clone()),
         (Type::Number, Json::Number(n)) => Value::Number(n.clone()),
@@ -498,6 +561,28 @@ impl ComposeState {
             reasoning_tokens INTEGER,
             outcome TEXT NOT NULL CHECK (outcome IN ('accepted','diagnostics','error')),
             diagnostics INTEGER NOT NULL,
+            at_ms INTEGER NOT NULL) STRICT;
+        CREATE TABLE IF NOT EXISTS morning_research (
+            seq INTEGER PRIMARY KEY,
+            run_id TEXT NOT NULL,
+            invocation_id TEXT NOT NULL,
+            step INTEGER NOT NULL,
+            effort TEXT,
+            input_tokens INTEGER,
+            output_tokens INTEGER,
+            reasoning_tokens INTEGER,
+            wall_ms INTEGER NOT NULL,
+            at_ms INTEGER NOT NULL) STRICT;
+        CREATE TABLE IF NOT EXISTS morning_research_run (
+            seq INTEGER PRIMARY KEY,
+            run_id TEXT NOT NULL,
+            tool_calls INTEGER NOT NULL,
+            outcome TEXT NOT NULL,
+            issues TEXT NOT NULL,
+            at_ms INTEGER NOT NULL) STRICT;
+        CREATE TABLE IF NOT EXISTS morning_draft (
+            run_id TEXT PRIMARY KEY,
+            stored TEXT NOT NULL,
             at_ms INTEGER NOT NULL) STRICT;",
         )?;
         Ok(Self {
@@ -609,12 +694,85 @@ impl ComposeState {
         Ok(())
     }
 
-    /// All model calls of one morning run, as the call log recorded them.
+    fn record_research(
+        &self,
+        request: &ThinkRequest,
+        observed: &cynosure_llm_client::ObservedResult,
+    ) -> Result<()> {
+        let db = self.db.lock().expect("compose usage lock");
+        let now = self.clock.now_ms();
+        for turn in &observed.turns {
+            db.execute(
+                "INSERT INTO morning_research (run_id, invocation_id, step, effort, input_tokens,
+                output_tokens, reasoning_tokens, wall_ms, at_ms) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                params![
+                    request.invocation.run.0,
+                    request.invocation.invocation.0,
+                    turn.step,
+                    request.spec.effort.map(Effort::as_str),
+                    turn.usage.map(|u| u.input_tokens as i64),
+                    turn.usage.map(|u| u.output_tokens as i64),
+                    turn.usage.and_then(|u| u.reasoning_tokens).map(|n| n as i64),
+                    turn.wall_time.as_millis() as i64,
+                    now,
+                ],
+            )?;
+        }
+        db.execute(
+            "INSERT INTO morning_research_run (run_id, tool_calls, outcome, issues, at_ms)
+             VALUES (?1,?2,?3,?4,?5)",
+            params![
+                request.invocation.run.0,
+                observed.tool_calls,
+                if observed.result.is_ok() {
+                    "accepted"
+                } else {
+                    "error"
+                },
+                serde_json::to_string(&observed.issues)?,
+                now,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn store_draft(
+        &self,
+        run: &RunId,
+        stored: &super::investigate::Stored,
+    ) -> Result<()> {
+        let db = self.db.lock().expect("compose usage lock");
+        db.execute(
+            "INSERT INTO morning_draft VALUES (?1,?2,?3)
+             ON CONFLICT(run_id) DO UPDATE SET stored=excluded.stored, at_ms=excluded.at_ms",
+            params![run.0, serde_json::to_string(stored)?, self.clock.now_ms()],
+        )?;
+        Ok(())
+    }
+
+    /// The checked draft of one morning, once its research has finished.
+    pub(crate) fn draft(&self, run: &RunId) -> Result<Option<super::investigate::Stored>> {
+        use rusqlite::OptionalExtension;
+        let db = self.db.lock().expect("compose usage lock");
+        let stored: Option<String> = db
+            .query_row(
+                "SELECT stored FROM morning_draft WHERE run_id=?1",
+                [&run.0],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(stored.map(|s| serde_json::from_str(&s)).transpose()?)
+    }
+
+    /// All model calls of one morning run, research and compression, as the
+    /// call log recorded them.
     pub fn usage(&self, run: &RunId) -> Result<MorningUsage> {
         let db = self.db.lock().expect("compose usage lock");
         Ok(db.query_row(
-            "SELECT count(*), coalesce(sum(input_tokens),0), coalesce(sum(output_tokens),0),
-             sum(reasoning_tokens), count(input_tokens) FROM morning_usage WHERE run_id=?1",
+            "SELECT count(*), coalesce(sum(i),0), coalesce(sum(o),0), sum(r), count(i),
+             (SELECT coalesce(sum(tool_calls),0) FROM morning_research_run WHERE run_id=?1)
+             FROM (SELECT input_tokens i, output_tokens o, reasoning_tokens r FROM morning_usage WHERE run_id=?1
+                   UNION ALL SELECT input_tokens, output_tokens, reasoning_tokens FROM morning_research WHERE run_id=?1)",
             [&run.0],
             |r| {
                 Ok(MorningUsage {
@@ -623,6 +781,7 @@ impl ComposeState {
                     input_tokens: r.get::<_, i64>(1)? as u64,
                     output_tokens: r.get::<_, i64>(2)? as u64,
                     reasoning_tokens: r.get::<_, Option<i64>>(3)?.map(|n| n as u64),
+                    memory_reads: r.get::<_, i64>(5)? as u32,
                 })
             },
         )?)
@@ -638,6 +797,8 @@ pub struct MorningUsage {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub reasoning_tokens: Option<u64>,
+    /// Memory tool calls the research made.
+    pub memory_reads: u32,
 }
 
 impl std::fmt::Display for MorningUsage {
@@ -650,15 +811,19 @@ impl std::fmt::Display for MorningUsage {
         if let Some(reasoning) = self.reasoning_tokens {
             write!(f, " (reasoning {reasoning})")?;
         }
-        Ok(())
+        write!(f, ", {} memory reads", self.memory_reads)
     }
 }
 
-/// The executor's model with the morning step's checks around it.
+/// The executor's model with the morning step's research, checks and
+/// compression around it.
 pub(crate) struct Compose {
     pub(crate) inner: Arc<dyn Think>,
     /// The model for the morning step; the host's model unless provisioned.
     pub(crate) model: Arc<dyn Think>,
+    /// The same step's research turns, with memory tools.
+    pub(crate) research: Arc<dyn cynosure_llm_client::ModelStep>,
+    pub(crate) memory: Arc<cynosure_memory_store::MemoryStore>,
     pub(crate) state: Arc<ComposeState>,
 }
 
@@ -699,9 +864,104 @@ impl Think for Compose {
     }
 }
 
+/// What the compression call reads: the candidates, the draft without its
+/// dependency details, and the order the host computed.
+#[derive(Serialize)]
+struct Compression<'a> {
+    #[serde(flatten)]
+    candidates: &'a Candidates,
+    draft: DraftView<'a>,
+    decision_order: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct DraftView<'a> {
+    picture: &'a str,
+    include: &'a [super::investigate::Reason],
+    exclude: &'a [super::investigate::Reason],
+}
+
 impl Compose {
+    /// Research once per morning run: a retry after a failed compression
+    /// reuses the stored draft instead of reading memory again.
+    async fn investigate(
+        &self,
+        request: &ThinkRequest,
+        candidates: &Candidates,
+    ) -> Result<super::investigate::Stored> {
+        use super::investigate as research;
+        let run = &request.invocation.run;
+        if let Some(stored) = self.state.draft(run)? {
+            return Ok(stored);
+        }
+        let reader = self.memory.reader();
+        let agent = cynosure_llm_client::MemoryThink::open(
+            self.research.clone(),
+            reader.clone(),
+            research::STEPS,
+        )?;
+        let ask = ThinkRequest {
+            invocation: request.invocation.clone(),
+            spec: research::spec(),
+            inputs: [("candidates".into(), candidates.encode())].into(),
+        };
+        let check_reader = reader.clone();
+        let observed = agent
+            .run_observed_recovering(
+                ask.clone(),
+                cynosure_llm_client::ObservedOptions {
+                    history: true,
+                    ..Default::default()
+                },
+                move |value, _| {
+                    let draft = research::Draft::decode(value).map_err(|_| {
+                        cynosure_llm_client::FinalRejection {
+                            code: "morning_draft_shape",
+                            feedback: None,
+                        }
+                    })?;
+                    research::check(candidates, &draft, &check_reader).map_err(research::rejection)
+                },
+            )
+            .await;
+        self.state.record_research(&ask, &observed)?;
+        let draft = research::Draft::decode(&observed.result?)?;
+        let ranks = research::order(candidates, &draft);
+        let text = research::render(candidates, &draft, &ranks);
+        let memory = self.memory.clone();
+        let (run_id, for_memory, draft_for_memory) =
+            (run.0.clone(), candidates.clone(), draft.clone());
+        let entity = tokio::task::spawn_blocking(move || {
+            research::remember(&memory, &run_id, &for_memory, &draft_for_memory, &text)
+        })
+        .await??;
+        let stored = research::Stored {
+            draft,
+            ranks,
+            entity: entity.0,
+        };
+        self.state.store_draft(run, &stored)?;
+        Ok(stored)
+    }
+
     async fn compose(&self, request: ThinkRequest) -> Result<Value> {
         let candidates = Candidates::decode(&request.inputs)?;
+        let stored = self.investigate(&request, &candidates).await?;
+        let order = stored.order();
+        let compression = Compression {
+            candidates: &candidates,
+            draft: DraftView {
+                picture: &stored.draft.picture,
+                include: &stored.draft.include,
+                exclude: &stored.draft.exclude,
+            },
+            decision_order: order.clone(),
+        };
+        let mut request = request;
+        request.inputs.insert(
+            "candidates".into(),
+            Value::Text(serde_json::to_string(&compression)?),
+        );
         let task = request.spec.task.clone();
         let mut attempt = request;
         let mut last = vec![];
@@ -715,7 +975,11 @@ impl Compose {
                 }
             };
             let filling = match Filling::decode(&value) {
-                Ok(filling) => filling,
+                // The order is the host's, from the draft's facts.
+                Ok(filling) => Filling {
+                    decisions: order.clone(),
+                    ..filling
+                },
                 Err(err) => {
                     self.state.record(&attempt, usage, "error", 0)?;
                     return Err(err);
@@ -820,6 +1084,9 @@ impl StubModel {
 
 impl Think for StubModel {
     fn think(&self, request: ThinkRequest) -> ContractFuture<'_, Value> {
+        if super::investigate::is_investigation(&request.spec) {
+            return Box::pin(async move { super::investigate::stub(&request).await });
+        }
         Box::pin(async move {
             if !is_compose(&request.spec) {
                 return Err("the stub only fills the morning summary".into());

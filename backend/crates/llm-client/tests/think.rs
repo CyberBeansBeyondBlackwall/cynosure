@@ -495,6 +495,7 @@ async fn observed_chat_completions_correlates_mail_and_preserves_usage_on_invali
         );
     });
     let options = ObservedOptions {
+        history: false,
         find_open_mail_decisions: Some(Arc::new(|q| {
             Box::pin(async move {
                 assert_eq!((q.query.as_str(), q.cursor, q.limit), ("folder", None, 1));

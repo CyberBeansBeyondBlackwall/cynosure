@@ -87,6 +87,7 @@ pub struct UserStorage {
     pub(crate) authored_workflows: Option<crate::authored_workflows::AuthoredWorkflows>,
     pub(crate) demo_starters: bool,
     morning_model: Option<Arc<dyn Think>>,
+    morning_research: Option<Arc<dyn cynosure_llm_client::ModelStep>>,
     #[cfg(unix)]
     pub(crate) preference_repo: Option<Arc<crate::workflow_repo::WorkflowRepo>>,
 }
@@ -112,6 +113,7 @@ impl UserStorage {
             authored_workflows: None,
             demo_starters: false,
             morning_model: None,
+            morning_research: None,
             #[cfg(unix)]
             preference_repo: None,
         })
@@ -157,6 +159,14 @@ impl UserStorage {
     /// Without it the step uses the host's model.
     pub fn with_morning_model(mut self, model: Arc<dyn Think>) -> Self {
         self.morning_model = Some(model);
+        self
+    }
+
+    /// The model for the morning step's research turns, which read memory
+    /// with tools. Without it research is one tool-less call of the morning
+    /// model, which suits only stubs and offline previews.
+    pub fn with_morning_research(mut self, model: Arc<dyn cynosure_llm_client::ModelStep>) -> Self {
+        self.morning_research = Some(model);
         self
     }
 
@@ -630,11 +640,18 @@ impl UserHost {
             storage.clock.clone(),
         )?);
         let steps: Arc<dyn Think> = Arc::new(crate::mail_rule::Steps(think.clone()));
+        let morning_model = storage.morning_model.clone().unwrap_or(steps.clone());
         let (executor, approvals) = Executor::wire(
             journal.clone(),
             Arc::new(morning_digest::Compose {
                 inner: steps.clone(),
-                model: storage.morning_model.clone().unwrap_or(steps),
+                research: storage.morning_research.clone().unwrap_or_else(|| {
+                    Arc::new(morning_digest::investigate::ThinkStep(
+                        morning_model.clone(),
+                    ))
+                }),
+                model: morning_model,
+                memory: memory.clone(),
                 state: compose.clone(),
             }),
             Arc::new(HostSemantics { catalog, reader }),

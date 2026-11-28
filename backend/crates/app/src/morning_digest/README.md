@@ -46,9 +46,32 @@ reporting flow does not select or execute effects or change rule preferences.
 
 ## Agent step
 
-`collect` replies with the day and the candidates (pending decisions, open
-tasks for today, mail receipts, the plan, meetings) as compact JSON text. The
-`compose` think node returns the typed filling: decision order, shown tasks
+`collect` replies with the day and the candidates as compact JSON text: the
+window (since the previous morning message, or since yesterday's start on the
+first morning) with the letters that arrived in it, and the continuity —
+pending decisions with the asking letter's memory entity, its repeats, who
+asked and since when, what an earlier morning recorded; open tasks; what the
+previous morning showed and planned that is still open; receipts, the plan and
+meetings. Collecting also records who asked and since when for each mail
+decision, so cards say «<имя> ждёт ответа с <дня>» instead of a repeat count.
+
+The `compose` think node first researches (`investigate.rs`): a separate
+`MemoryThink` run of the research model (`with_morning_research`, effort
+Medium, up to 12 turns) with the memory tools plus `history`, which returns a
+draft — the full picture, per decision what moves forward after the answer
+(each outcome a task, meeting or person in memory) and which other decisions
+it waits for, and what goes in or stays out of the summary with reasons. The
+host checks the draft (every decision once, every outcome an existing
+openable entity, no unknown or cyclic waits; one correction), stores it in
+`morning_draft` and as a memory entity («Черновик утренней сводки …», visible
+in «Память»), and records the dependencies as links on each decision's letter
+(`decision.moves.N` + `.text`, `decision.waits_for.N`), replacing an earlier
+morning's. Decisions are ordered by these facts: ready before waiting for
+another decision, more outcomes first, longer wait first, more repeats first.
+A retry reuses the stored draft. Without a research model the morning model
+answers research in one tool-less call (stubs and offline previews only).
+
+Compression then returns the typed filling: decision order (the host's), shown tasks
 (at most the todo cap of action tasks; mail does not count), mail receipts as
 own rows or folded into «Остальное», Day groups with legend labels, and notes.
 `Compose` checks each filling and feeds diagnostics back up to three calls; a
@@ -58,6 +81,9 @@ fallback filling; `StubModel` exists only for tests and the offline preview.
 While a morning is composing, new decisions wait for its carousel instead of
 getting a message of their own.
 
-Every model call of the step is a row in `morning_usage` (input, output and
-reasoning tokens when the provider reports them); the driver logs the morning
-total. The reasoning effort is `compose::EFFORT`, set on the step's spec.
+Every compression call of the step is a row in `morning_usage` and every
+research turn a row in `morning_research` (input, output and reasoning tokens
+when the provider reports them, wall time; `morning_research_run` keeps the
+memory reads and issues); the driver logs the morning total. The morning
+message's summary carries `moves` (outcomes as entity links, for «Сдвинет ещё
+N дела» and the sheet «Сдвинется после ответа») and the draft's entity. The reasoning effort is `compose::EFFORT`, set on the step's spec.

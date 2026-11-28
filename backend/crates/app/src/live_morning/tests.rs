@@ -82,6 +82,12 @@ impl Think for MorningModel {
     }
     fn think_metered(&self, request: ThinkRequest) -> ContractFuture<'_, Metered> {
         Box::pin(async move {
+            if morning_digest::investigate::is_investigation(&request.spec) {
+                return Ok(Metered {
+                    value: morning_digest::StubModel.think(request).await?,
+                    usage: None,
+                });
+            }
             assert_eq!(request.spec.effort, Some(Effort::Low));
             self.calls.fetch_add(1, Ordering::Relaxed);
             self.called.notify_one();
@@ -117,7 +123,7 @@ async fn click_runs_one_checked_morning_and_preserves_pending_decisions() {
     assert!(!db.exists());
     let model = Arc::new(MorningModel::default());
     let triage = Arc::new(TriageModel::default());
-    let demo = Demo::prepare(&path, &db, model.clone(), |_| Ok(triage.clone()))
+    let demo = Demo::prepare(&path, &db, model.clone(), None, |_| Ok(triage.clone()))
         .await
         .unwrap();
     let expected = "/api/debug/live-morning";

@@ -806,6 +806,7 @@ async fn observed_evidence_does_not_promote_failed_reads_or_model_claims() {
     );
     assert!(audit(&path).is_empty());
     let options = ObservedOptions {
+        history: false,
         find_open_mail_decisions: Some(Arc::new(|query| {
             Box::pin(async move {
                 tokio::task::yield_now().await;

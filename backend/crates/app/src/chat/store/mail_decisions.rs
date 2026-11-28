@@ -106,6 +106,36 @@ impl ChatStore {
         Ok(Some(metadata(&tx, &exact.authority)?))
     }
 
+    /// Remember who asked and when, for the card's wait line. Display only.
+    pub(crate) fn record_wait(
+        &self,
+        authority: &Authority,
+        requester: Option<&str>,
+        since: i64,
+    ) -> Result<()> {
+        let db = self.0.lock().expect("chat database lock");
+        db.execute(
+            "INSERT INTO mail_decision_wait VALUES (?1,?2,?3)
+             ON CONFLICT(authority) DO UPDATE SET requester=excluded.requester, since=excluded.since",
+            params![serde_json::to_string(authority)?, requester, since],
+        )?;
+        Ok(())
+    }
+
+    /// Sources of the letters that repeated this request, oldest first.
+    pub(crate) fn repeat_sources(&self, authority: &Authority) -> Result<Vec<(String, i64)>> {
+        let db = self.0.lock().expect("chat database lock");
+        let mut stmt = db.prepare(
+            "SELECT letter_source, received_at FROM mail_decision_repeat WHERE authority=?1 ORDER BY received_at, letter_source",
+        )?;
+        let rows = stmt
+            .query_map([serde_json::to_string(authority)?], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
     pub(crate) fn mail_repeat_replay(
         &self,
         source: &str,
@@ -222,7 +252,10 @@ pub(super) fn metadata(db: &Connection, authority: &Authority) -> Result<Option<
         return Ok(None);
     }
     Ok(db.query_row(
-        "SELECT COUNT(*), MAX(received_at) FROM mail_decision_repeat WHERE authority=?1 HAVING COUNT(*) > 0",
-        [serde_json::to_string(authority)?], |r| Ok(DecisionRepeats { count: r.get(0)?, latest_received_at: r.get(1)? }),
+        "SELECT COUNT(*), MAX(r.received_at), w.requester, w.since FROM mail_decision_repeat r
+         LEFT JOIN mail_decision_wait w ON w.authority=r.authority WHERE r.authority=?1 HAVING COUNT(*) > 0",
+        [serde_json::to_string(authority)?], |r| Ok(DecisionRepeats {
+            count: r.get(0)?, latest_received_at: r.get(1)?, requester: r.get(2)?, since: r.get(3)?,
+        }),
     ).optional()?)
 }

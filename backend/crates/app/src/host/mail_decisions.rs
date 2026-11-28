@@ -52,9 +52,20 @@ pub struct MailDecisionOrigin {
     pub letter_source: String,
     pub original_received_at: i64,
     pub sender: String,
+    /// The display name the letter carries; may be empty.
+    pub sender_name: String,
     pub subject: String,
     /// Bounded excerpt of the actual inbound mail, not a matching rule.
     pub body_excerpt: String,
+}
+
+impl MailDecisionOrigin {
+    /// Who asked, for display: the letter's name, else its address.
+    pub fn requester(&self) -> Option<&str> {
+        [self.sender_name.as_str(), self.sender.as_str()]
+            .into_iter()
+            .find(|s| !s.trim().is_empty())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,6 +162,11 @@ impl UserHost {
         if letter_source == evidence.original.letter_source {
             return Ok(AttachMailRepeat::Original);
         }
+        self.chat.record_wait(
+            &exact_ref.authority,
+            evidence.original.requester(),
+            evidence.original.original_received_at,
+        )?;
         self.chat
             .attach_mail_repeat(letter_source, original_received_at, exact_ref)
     }
@@ -242,6 +258,7 @@ fn origin(fields: &Bindings) -> Result<MailDecisionOrigin> {
         letter_source: text("source")?.into(),
         original_received_at: DateTime::parse_from_rfc3339(at)?.timestamp_millis(),
         sender: text("from_email")?.into(),
+        sender_name: text("from_name").unwrap_or_default().trim().into(),
         subject: text("subject")?.into(),
         body_excerpt: text("body")?.chars().take(1600).collect(),
     })

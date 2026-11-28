@@ -33,10 +33,12 @@ pub(crate) fn candidates() -> Candidates {
             DecisionCandidate {
                 id: "page-a".into(),
                 question: "Отправить ответ Иванову?".into(),
+                ..Default::default()
             },
             DecisionCandidate {
                 id: "page-b".into(),
                 question: "Перенести встречу?".into(),
+                ..Default::default()
             },
         ],
         tasks: vec![
@@ -269,9 +271,15 @@ fn wrapper(
     let clock = Arc::new(TestClock(AtomicI64::new(1_000)));
     let state =
         Arc::new(ComposeState::open(&dir.path().join("usage.sqlite"), clock.clone()).unwrap());
+    let memory = crate::UserStorage::new(dir.path().join("usage.sqlite"), clock.clone())
+        .unwrap()
+        .open_memory()
+        .unwrap();
     let compose = Compose {
         inner: Arc::new(crate::NoModel),
         model,
+        research: Arc::new(super::super::investigate::ThinkStep(Arc::new(StubModel))),
+        memory,
         state: state.clone(),
     };
     (compose, state, clock, dir)
@@ -280,25 +288,34 @@ fn wrapper(
 #[tokio::test]
 async fn diagnostics_go_back_to_the_model_with_their_place() {
     let mut bad = good();
-    bad.decisions.pop();
+    bad.folded.pop();
     let model = Scripted::new(vec![Ok(bad), Ok(good())]);
     let (compose, state, _, _dir) = wrapper(model.clone());
     let value = compose.think(request("morning-1")).await.unwrap();
-    assert_eq!(Filling::decode(&value).unwrap(), good());
+    // Nothing moves and nothing waits: the collector's order stands.
+    assert_eq!(
+        Filling::decode(&value).unwrap(),
+        Filling {
+            decisions: vec!["page-a".into(), "page-b".into()],
+            ..good()
+        }
+    );
     let tasks = model.tasks.lock().unwrap().clone();
     assert_eq!(tasks.len(), 2);
     assert!(!tasks[0].contains("Diagnostics"));
-    assert!(tasks[1].contains("/decisions: A pending decision is missing."));
-    assert!(tasks[1].contains("\"decisions\":[\"page-b\"]"));
+    assert!(tasks[1].contains("/mail: A receipt is neither an own row nor folded."));
+    assert!(tasks[1].contains("\"folded\":[]"));
     let usage = state.usage(&RunId("morning-1".into())).unwrap();
     assert_eq!(
         usage,
         MorningUsage {
-            calls: 2,
+            // One tool-less research turn without usage, two compressions.
+            calls: 3,
             metered_calls: 2,
             input_tokens: 2000,
             output_tokens: 400,
             reasoning_tokens: Some(100),
+            memory_reads: 0,
         }
     );
     assert!(!state.waiting(&RunId("morning-1".into())));
@@ -330,5 +347,6 @@ async fn a_filling_that_keeps_failing_is_an_error_with_a_backoff() {
     assert_eq!(err.to_string(), "script exhausted");
     assert!(state.waiting(&run));
     assert!(state.unnotified().is_empty(), "announced once per morning");
-    assert_eq!(state.usage(&run).unwrap().calls, CALLS as u32 + 1);
+    // Research ran once; the retry reused its stored draft.
+    assert_eq!(state.usage(&run).unwrap().calls, CALLS as u32 + 2);
 }

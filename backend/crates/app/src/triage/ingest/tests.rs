@@ -299,7 +299,9 @@ async fn repeats_join_one_frozen_card_and_changed_terms_open_another() -> Result
         joined.repeats,
         Some(DecisionRepeats {
             count: 1,
-            latest_received_at: REPEAT.received_ms()
+            latest_received_at: REPEAT.received_ms(),
+            requester: Some("rooms".into()),
+            since: Some(1796630400000),
         })
     );
 
@@ -324,7 +326,9 @@ async fn repeats_join_one_frozen_card_and_changed_terms_open_another() -> Result
         restored.repeats,
         Some(DecisionRepeats {
             count: 2,
-            latest_received_at: SAME_BODY.received_ms()
+            latest_received_at: SAME_BODY.received_ms(),
+            requester: Some("rooms".into()),
+            since: Some(1796630400000),
         })
     );
 
@@ -499,6 +503,8 @@ async fn identical_text_is_evidence_not_authority_to_join() -> Result<()> {
                 Some(DecisionRepeats {
                     count: 1,
                     latest_received_at: letter.received_ms(),
+                    requester: Some("rooms".into()),
+                    since: Some(1796630400000),
                 })
             );
             assert_eq!(retained_page.repeats, retained.repeats);

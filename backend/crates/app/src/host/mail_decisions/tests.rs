@@ -95,7 +95,9 @@ async fn attach_survives_restart_and_follows_the_morning_without_reapproving() -
         original.repeats,
         Some(DecisionRepeats {
             count: 1,
-            latest_received_at: 250
+            latest_received_at: 250,
+            requester: Some("Sender".into()),
+            since: Some(1796630400000),
         })
     );
     let morning = host.chat.publish(
@@ -145,7 +147,9 @@ async fn attach_survives_restart_and_follows_the_morning_without_reapproving() -
         page.repeats,
         Some(DecisionRepeats {
             count: 2,
-            latest_received_at: 250
+            latest_received_at: 250,
+            requester: Some("Sender".into()),
+            since: Some(1796630400000),
         })
     );
     assert_eq!(page.id, original.id);

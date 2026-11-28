@@ -47,7 +47,7 @@ pub(super) fn request(
     }
     input.extend(context.rejected_items.iter().cloned());
     let tools: Vec<_> = if mode == ToolMode::Allow {
-        tools::definitions(context.mail)
+        tools::definitions(context.mail, context.history)
             .into_iter()
             .map(|mut tool| {
                 let mut function = tool["function"].take();
@@ -200,7 +200,7 @@ pub(super) fn inspect_tool_reply(
             _ => return reject(context, Framing),
         }
     }
-    let advertised = tools::definitions(context.mail);
+    let advertised = tools::definitions(context.mail, context.history);
     let mut ids: HashSet<_> = context
         .responses
         .iter()

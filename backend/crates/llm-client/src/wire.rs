@@ -152,11 +152,12 @@ pub(crate) fn step_request(
     input: &ThinkRequest,
     history: &[crate::ToolTurn],
     mode: crate::ToolMode,
-    mail: bool,
+    (mail, history_tool): (bool, bool),
+    allow: bool,
 ) -> Result<Json, ThinkError> {
     let mut body = request(model, input)?;
     body["stream"] = json!(false);
-    body["tools"] = json!(crate::tools::definitions(mail));
+    body["tools"] = json!(crate::tools::definitions(mail && allow, history_tool));
     body["tool_choice"] = json!(match mode {
         crate::ToolMode::Allow => "auto",
         crate::ToolMode::FinalOnly => "none",

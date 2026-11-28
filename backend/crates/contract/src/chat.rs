@@ -98,6 +98,14 @@ pub struct DecisionRepeats {
     /// Original receipt time of the latest repeat, in Unix milliseconds.
     #[ts(type = "number")]
     pub latest_received_at: i64,
+    /// Display name of whoever asked first, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub requester: Option<String>,
+    /// Receipt time of the original request, in Unix milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "number", optional)]
+    pub since: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -172,6 +180,23 @@ pub struct MorningSummary {
     pub folded: Vec<String>,
     /// Agent notes that change what the user does, by the row they belong to.
     pub notes: Vec<MorningNote>,
+    /// What moves forward after each decision's answer, as the morning's
+    /// research found it. Decisions without dependents are absent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<DecisionMoves>>", optional)]
+    pub moves: Vec<DecisionMoves>,
+    /// Memory entity of the morning's draft, for the debug view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub draft: Option<String>,
+}
+
+/// Outcomes of one decision, each a link to the entity it moves.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct DecisionMoves {
+    /// Decision page id.
+    pub decision: String,
+    pub outcomes: Vec<ChatText>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]

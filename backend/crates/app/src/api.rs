@@ -241,6 +241,7 @@ pub fn typescript() -> String {
         DayEntry,
         DayGroup,
         MorningSummary,
+        DecisionMoves,
         MorningNote,
         MorningTarget,
         ChatDay,

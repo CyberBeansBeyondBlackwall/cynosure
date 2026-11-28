@@ -170,7 +170,11 @@ pub(crate) fn day_entries(
     Ok((day, groups))
 }
 
-fn summary(filling: morning_digest::Filling, task_limit: u32) -> MorningSummary {
+fn summary(
+    filling: morning_digest::Filling,
+    task_limit: u32,
+    research: Option<morning_digest::investigate::Stored>,
+) -> MorningSummary {
     let mut notes = vec![];
     for task in &filling.tasks {
         if let Some(text) = &task.note {
@@ -192,12 +196,40 @@ fn summary(filling: morning_digest::Filling, task_limit: u32) -> MorningSummary 
             });
         }
     }
+    let (moves, draft) = match research {
+        Some(stored) => (
+            stored
+                .draft
+                .decisions
+                .into_iter()
+                .filter(|f| !f.outcomes.is_empty())
+                .map(|f| DecisionMoves {
+                    decision: f.id,
+                    outcomes: f
+                        .outcomes
+                        .into_iter()
+                        .map(|o| match uuid::Uuid::parse_str(o.entity.trim()) {
+                            Ok(id) => vec![TextPart::Entity {
+                                id: ChatEntityId(id),
+                                label: o.text.trim().trim_end_matches('.').into(),
+                            }],
+                            Err(_) => plain(o.text.trim().trim_end_matches('.')),
+                        })
+                        .collect(),
+                })
+                .collect(),
+            Some(stored.entity),
+        ),
+        None => (vec![], None),
+    };
     MorningSummary {
         decisions: filling.decisions,
         tasks: filling.tasks.into_iter().map(|t| t.id).collect(),
         task_limit,
         folded: filling.folded,
         notes,
+        moves,
+        draft,
     }
 }
 
@@ -257,7 +289,13 @@ pub(crate) async fn publish_command(host: &UserHost, command: &ReceivedCommand) 
                 done,
                 day,
                 day_groups,
-                summary: filling.map(|f| summary(f, host.todo.cap())),
+                summary: filling.map(|f| {
+                    summary(
+                        f,
+                        host.todo.cap(),
+                        host.compose.draft(&command.invocation().run).ok().flatten(),
+                    )
+                }),
             };
             host.compose.composing(&command.invocation().run, false);
             (body, Some("Утренняя сводка".into()), pages)
@@ -272,4 +310,58 @@ pub(crate) async fn publish_command(host: &UserHost, command: &ReceivedCommand) 
         (&pages, &rule_items),
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use morning_digest::investigate::{Draft, Finding, Outcome, Rank, Stored};
+
+    #[test]
+    fn the_summary_carries_each_decisions_outcomes_as_entity_links() {
+        let entity = "0b5281c2-b461-467f-9e0c-563cc4895fce";
+        let finding = |id: &str, outcomes: Vec<Outcome>| Finding {
+            id: id.into(),
+            outcomes,
+            waits_for: vec![],
+            reason: String::new(),
+        };
+        let stored = Stored {
+            draft: Draft {
+                decisions: vec![
+                    finding(
+                        "page-offer",
+                        vec![Outcome {
+                            text: "Олег заведёт доступ к CRM".into(),
+                            entity: entity.into(),
+                        }],
+                    ),
+                    finding("page-quiet", vec![]),
+                ],
+                ..Default::default()
+            },
+            ranks: vec![Rank {
+                id: "page-offer".into(),
+                ready: true,
+                moves: 1,
+                since: None,
+                repeats: 0,
+            }],
+            entity: "draft-entity".into(),
+        };
+        let summary = summary(Default::default(), 3, Some(stored));
+        assert_eq!(summary.draft.as_deref(), Some("draft-entity"));
+        // A decision that moves nothing has no link at all.
+        assert_eq!(summary.moves.len(), 1);
+        assert_eq!(summary.moves[0].decision, "page-offer");
+        assert_eq!(
+            summary.moves[0].outcomes,
+            vec![vec![TextPart::Entity {
+                id: ChatEntityId(Uuid::parse_str(entity).unwrap()),
+                label: "Олег заведёт доступ к CRM".into(),
+            }]]
+        );
+        let none = super::summary(Default::default(), 3, None);
+        assert!(none.moves.is_empty() && none.draft.is_none());
+    }
 }

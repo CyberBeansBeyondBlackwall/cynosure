@@ -64,11 +64,12 @@ impl Demo {
         archive: &Path,
         db: &Path,
         model: Arc<dyn Think>,
+        research: Option<Arc<dyn cynosure_llm_client::ModelStep>>,
         triage_model: impl FnOnce(MemoryReader) -> Result<Arc<dyn Think>>,
     ) -> Result<Arc<Self>> {
         let clock = morning_clock()?;
         demo_import::import_with_storage(archive, UserStorage::new(db, clock.clone())?).await?;
-        let storage = morning_storage(db, &clock, model)?;
+        let storage = morning_storage(db, &clock, model, research)?;
         let host = UserHost::open_triage(&storage, triage_model)?;
         Ok(Arc::new(Self {
             clock,
@@ -214,6 +215,7 @@ pub async fn run(archive: &Path, port: u16) -> Result<()> {
         archive,
         &private.path().join("demo.sqlite"),
         client.clone(),
+        Some(client.clone()),
         |reader| Ok(Arc::new(MemoryThink::open(client, reader, 4)?)),
     )
     .await?;
@@ -241,13 +243,17 @@ fn morning_storage(
     db: &Path,
     clock: &Arc<ClockAtMorning>,
     model: Arc<dyn Think>,
+    research: Option<Arc<dyn cynosure_llm_client::ModelStep>>,
 ) -> Result<UserStorage> {
-    Ok(UserStorage::new(db, clock.clone())?
-        .with_morning_model(model)
-        .with_scheduler(scheduler::Config::new(
-            ZONE,
-            [(morning_digest::EVENT.into(), Some(morning_digest::flow()))].into(),
-        )?))
+    let storage = UserStorage::new(db, clock.clone())?.with_morning_model(model);
+    let storage = match research {
+        Some(research) => storage.with_morning_research(research),
+        None => storage,
+    };
+    Ok(storage.with_scheduler(scheduler::Config::new(
+        ZONE,
+        [(morning_digest::EVENT.into(), Some(morning_digest::flow()))].into(),
+    )?))
 }
 
 struct SettledMail;
@@ -297,7 +303,8 @@ pub async fn run_checkpoint(db: &Path, port: u16) -> Result<()> {
     }
     let clock = morning_clock()?;
     let model = Arc::new(ChatGptThink::new(MODEL)?);
-    let storage = morning_storage(db, &clock, model)?;
+    // The same client researches with memory tools, then compresses.
+    let storage = morning_storage(db, &clock, model.clone(), Some(model))?;
     let regular_day = crate::demo_starters::is_regular_day(db)?;
     let storage = if regular_day {
         crate::demo_starters::configure(storage)?

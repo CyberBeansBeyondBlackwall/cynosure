@@ -214,7 +214,7 @@ fn received(event: &Bindings) -> Result<&str> {
 }
 
 /// Find the current entity for a recorded inbound without reserving a new ID.
-pub(super) fn mail_entity_for_source(
+pub(crate) fn mail_entity_for_source(
     reader: &MemoryReader,
     source: &str,
 ) -> Result<Option<EntityId>> {

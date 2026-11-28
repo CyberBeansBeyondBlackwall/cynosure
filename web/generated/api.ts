@@ -28,7 +28,15 @@ export type DecisionRepeats = { count: number,
 /**
  * Original receipt time of the latest repeat, in Unix milliseconds.
  */
-latest_received_at: number, };
+latest_received_at: number,
+/**
+ * Display name of whoever asked first, when known.
+ */
+requester?: string,
+/**
+ * Receipt time of the original request, in Unix milliseconds.
+ */
+since?: number, };
 export type DecisionPage = { id: PageId, revision: number, kind: DecisionKind, card: DecisionCard, previous_drafts: Array<ChatDraft>, state: DecisionState, undoable: boolean,
 /**
  * Unix milliseconds; only present while an exact decision can be changed.
@@ -66,7 +74,21 @@ folded: Array<string>,
 /**
  * Agent notes that change what the user does, by the row they belong to.
  */
-notes: Array<MorningNote>, };
+notes: Array<MorningNote>,
+/**
+ * What moves forward after each decision's answer, as the morning's
+ * research found it. Decisions without dependents are absent.
+ */
+moves?: Array<DecisionMoves>,
+/**
+ * Memory entity of the morning's draft, for the debug view.
+ */
+draft?: string, };
+export type DecisionMoves = {
+/**
+ * Decision page id.
+ */
+decision: string, outcomes: Array<Array<TextPart>>, };
 export type MorningNote = { target: MorningTarget, text: string, };
 export type MorningTarget = { "kind": "task", id: string, } | { "kind": "meeting", index: number, };
 export type ChatDay = { date: string, time_zone: string, day: Array<DayEntry>, day_groups: Array<DayGroup>, };

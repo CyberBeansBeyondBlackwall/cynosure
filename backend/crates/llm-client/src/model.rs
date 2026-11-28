@@ -69,6 +69,7 @@ pub trait ModelStep: Send + Sync {
 #[derive(Default)]
 pub struct ModelContext {
     pub(crate) mail: bool,
+    pub(crate) history: bool,
     pub(crate) observe: bool,
     pub(crate) stage: ResearchStage,
     pub(crate) usage: Option<ThinkUsage>,

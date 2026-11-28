@@ -115,6 +115,12 @@ CREATE TABLE IF NOT EXISTS mail_decision_repeat (
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS mail_decision_repeat_authority
     ON mail_decision_repeat(authority, received_at);
+-- Who asked and since when, for the neutral «ждёт ответа с …» line.
+CREATE TABLE IF NOT EXISTS mail_decision_wait (
+    authority TEXT PRIMARY KEY,
+    requester TEXT,
+    since INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS mail_ingestion_recovery_v1 (
     source TEXT PRIMARY KEY, singleton INTEGER NOT NULL UNIQUE CHECK (singleton=1),

@@ -148,6 +148,7 @@ Tool arguments are JSON objects with the listed keys (no extras):
 | `list_slot_names` | `type_id`, `limit` | Existing names and usage counts, most used first, then name. |
 | `list_tags` | `after`, `limit` | Canonical tag IDs and labels in ID order, with `status` (`approved` or `phantom`) and `approved` (boolean). Page with the last ID. |
 | `read_source` | `id` | Complete stored text by source ID (not a path); `null` if missing. |
+| `history` | `id`, `after`, `limit` | Change events of an entity in order: event number, time, source ID, operation, slot values before and after. Advertised only with `ObservedOptions::history`. |
 
 A slot filter is `{ "selector": { "type_id": "Text", "name": "summary" },
 "value": { "kind": "text", "data": "Example" } }`. Set `value` to `null`

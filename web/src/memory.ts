@@ -118,7 +118,7 @@ function entityView(m: Model, send: Send, id: string) {
           ? [
               h("article.card", { key: name }, [
                 h("h3", `${name}: ${c.type_id}`),
-                h("div", [field(c.value, detail.tag_labels)]),
+                h("div.slot-value", [field(c.value, detail.tag_labels)]),
                 h("p.muted", [
                   moment(c.at, detail.time_zone),
                   ` · Событие ${c.event}`,

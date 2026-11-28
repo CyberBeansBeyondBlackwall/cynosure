@@ -513,6 +513,10 @@ impl cynosure_contract::think::Think for ByCall {
         &self,
         request: cynosure_contract::think::ThinkRequest,
     ) -> cynosure_contract::ContractFuture<'_, Value> {
+        // Research is not what this model scripts.
+        if investigate::is_investigation(&request.spec) {
+            return StubModel.think(request);
+        }
         Box::pin(async move {
             let candidates = compose::Candidates::decode(&request.inputs)?;
             let call = {
@@ -773,7 +777,8 @@ async fn the_agent_step_retries_after_one_delay_notice_and_publishes_its_selecti
         2
     );
     let usage = host.compose.usage(&host_run(&host).await).unwrap();
-    assert_eq!(usage.calls, 3);
+    // One research turn, kept across the retry, and three compressions.
+    assert_eq!(usage.calls, 4);
     // `/день` reads the same grouping.
     let fresh = latest(&host).await.unwrap().unwrap();
     assert_eq!(fresh.groups.len(), 1);

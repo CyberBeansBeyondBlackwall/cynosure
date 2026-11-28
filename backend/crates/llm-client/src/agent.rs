@@ -130,10 +130,12 @@ impl MemoryThink {
         let mut history = Vec::new();
         let mut context = crate::ModelContext {
             mail: options.find_open_mail_decisions.is_some(),
+            history: options.history,
             observe: observations.is_some(),
             ..Default::default()
         };
-        context.inspect_tool_reply = check.is_some() && context.mail;
+        // Checked research with host tools may correct one rejected tool batch.
+        context.inspect_tool_reply = check.is_some() && (context.mail || context.history);
         context.tool_correction = context.inspect_tool_reply;
         let mut attempt = None;
         let mut step = 0;
@@ -265,11 +267,11 @@ impl MemoryThink {
                         o.stage = ResearchStage::ToolBatch;
                     }
                     model::validate_calls(&calls)?;
-                    if !context.mail
-                        && calls.iter().any(|call| {
-                            matches!(call.tool, MemoryTool::FindOpenMailDecisions { .. })
-                        })
-                    {
+                    if calls.iter().any(|call| match call.tool {
+                        MemoryTool::FindOpenMailDecisions { .. } => !context.mail,
+                        MemoryTool::History { .. } => !context.history,
+                        _ => false,
+                    }) {
                         return Err(ThinkError::InvalidToolCall);
                     }
                     if let Some(o) = &mut observations {

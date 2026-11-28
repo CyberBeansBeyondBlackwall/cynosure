@@ -8,6 +8,7 @@ import type {
   TextPart,
 } from "../generated/api";
 import { chatIcon } from "./chat-icon";
+import { movesLabel } from "./decision-words";
 import { button } from "./ui";
 
 export type OpenProfile = (id: ChatEntityId, label: string) => void;
@@ -27,10 +28,6 @@ export const rich = (parts: TextPart[], open: OpenProfile) =>
         ),
   );
 
-const repeatTime = new Intl.DateTimeFormat("ru", {
-  dateStyle: "short",
-  timeStyle: "short",
-});
 const outcomes = {
   approved: "Одобрено",
   rejected: "Отклонено",
@@ -46,6 +43,11 @@ export type CardActions = {
   when: (ms: number) => string;
   blocked: (page: DecisionPage) => boolean;
   status: (page: DecisionPage) => string | undefined;
+  /** The wait line of a repeated request, said from the message's time. */
+  waiting: (page: DecisionPage) => string | undefined;
+  /** What moves forward after the answer, each a link to its entity. */
+  moves: (page: DecisionPage) => TextPart[][];
+  openMoves: (page: DecisionPage, outcomes: TextPart[][]) => void;
 };
 function draft(d: ChatDraft, open: OpenProfile, edit?: VNode, edited = false) {
   return h("div.chat-draft", [
@@ -80,6 +82,8 @@ function decisionOutcome(page: DecisionPage, when: CardActions["when"]) {
 function decision(page: DecisionPage, active: boolean, a: CardActions) {
   const { card, state, change_until: due } = page;
   const editing = page.editable && (state === "pending" || due !== undefined);
+  const waiting = a.waiting(page);
+  const moves = state === "pending" ? a.moves(page) : [];
   return h(
     "div.chat-card",
     {
@@ -95,16 +99,21 @@ function decision(page: DecisionPage, active: boolean, a: CardActions) {
     [
       h("div.chat-question", [
         h("h3", rich(card.question, a.profile)),
-        ...(page.repeats
-          ? [
-              h(
-                "p.muted",
-                `Прислали снова: ${page.repeats.count} · последний раз ${repeatTime.format(page.repeats.latest_received_at)}`,
-              ),
-            ]
-          : []),
+        ...(waiting ? [h("p.muted.chat-waiting", waiting)] : []),
         ...(card.extra?.length
           ? [h("p.muted", rich(card.extra, a.profile))]
+          : []),
+        ...(moves.length
+          ? [
+              h(
+                "button.chat-inline.content-link.chat-moves",
+                {
+                  attrs: { type: "button" },
+                  on: { click: () => a.openMoves(page, moves) },
+                },
+                movesLabel(moves.length),
+              ),
+            ]
           : []),
         ...(card.draft
           ? [

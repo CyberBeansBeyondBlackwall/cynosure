@@ -514,6 +514,7 @@ async fn observed_responses_recovers_with_same_mail_evidence_and_meters_each_tur
     });
     assert_eq!(agent.think(request()).await.unwrap(), Value::Bool(true));
     let options = ObservedOptions {
+        history: false,
         find_open_mail_decisions: Some(Arc::new(|q| {
             Box::pin(async move {
                 assert_eq!((q.query.as_str(), q.cursor, q.limit), ("folder", None, 1));
@@ -601,6 +602,7 @@ fn completed_calls(req: tiny_http::Request, items: &[Json]) {
 
 fn mail_options() -> crate::ObservedOptions {
     crate::ObservedOptions {
+        history: false,
         find_open_mail_decisions: Some(Arc::new(|_| panic!("no mail-decision lookup expected"))),
     }
 }

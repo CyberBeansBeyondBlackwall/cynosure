@@ -2,6 +2,7 @@
 //! candidates, the agent step selects, and the web widget publishes.
 mod collect;
 pub mod compose;
+pub mod investigate;
 mod widget;
 
 use chrono_tz::Tz;

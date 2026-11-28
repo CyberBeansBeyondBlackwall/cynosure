@@ -196,8 +196,12 @@ pub(super) async fn candidates(
 ) -> Result<super::Candidates> {
     use super::compose::{
         Candidates, DecisionCandidate, EntityCandidate, MeetingCandidate, PlanCandidate,
-        ReceiptCandidate, TaskCandidate, TaskKind,
+        PreviousMorning, ReceiptCandidate, TaskCandidate, TaskKind, Window,
     };
+    use std::collections::HashSet;
+    fn tasks_open(tasks: &[TaskCandidate]) -> HashSet<String> {
+        tasks.iter().map(|t| t.id.clone()).collect()
+    }
     use crate::todo::{TodoContent, TodoStatus};
     use cynosure_contract::chat::TextPart;
     let flat = |text: &cynosure_contract::chat::ChatText| {
@@ -209,17 +213,80 @@ pub(super) async fn candidates(
             .collect::<String>()
     };
     let date = at.with_timezone(&zone).date_naive();
-    let decisions = host
+    let reader = host.memory.reader();
+    let local =
+        |ms: i64| DateTime::from_timestamp_millis(ms).map(|t| t.with_timezone(&zone).to_rfc3339());
+    let previous = host.chat.latest_morning()?;
+    let since = match &previous {
+        Some(message) => {
+            DateTime::from_timestamp_millis(message.at_ms.parse()?).ok_or("invalid morning time")?
+        }
+        None => yesterday(zone, date)?,
+    };
+    // Each pending page with the request behind it: the asking letter, its
+    // repeats, who asked and since when. Pages without mail keep their text.
+    let pages = host.chat.pending_pages()?;
+    let bound: std::collections::HashMap<_, _> = host
         .chat
-        .pending_pages()?
+        .authorities()?
         .into_iter()
-        .map(|page| DecisionCandidate {
-            id: page.id.0.to_string(),
-            question: flat(&page.card.question),
-        })
+        .filter_map(|(link, authority, _)| Some((link.page?, authority)))
         .collect();
+    let mut evidence = std::collections::HashMap::new();
+    for e in host.list_mail_decisions(64).await? {
+        evidence.insert(serde_json::to_string(&e.exact_ref.authority)?, e);
+    }
+    let mut asked_by = std::collections::HashMap::new();
+    let mut decisions = Vec::with_capacity(pages.len());
+    for page in &pages {
+        let id = page.id.0.to_string();
+        let mut decision = DecisionCandidate {
+            id: id.clone(),
+            question: flat(&page.card.question),
+            request: page.card.draft.as_ref().map(|d| {
+                let caption = flat(&d.caption);
+                if caption.trim().is_empty() {
+                    d.text.clone()
+                } else {
+                    format!("{caption}: {}", d.text)
+                }
+            }),
+            ..Default::default()
+        };
+        if let Some(authority) = bound.get(&page.id)
+            && let Some(e) = evidence.get(&serde_json::to_string(authority)?)
+        {
+            let original = &e.original;
+            asked_by.insert(original.letter_source.clone(), id.clone());
+            decision.requester = original.requester().map(Into::into);
+            decision.since = local(original.original_received_at);
+            host.chat.record_wait(
+                authority,
+                original.requester(),
+                original.original_received_at,
+            )?;
+            if let Some(letter) =
+                crate::triage::ingest::mail_entity_for_source(&reader, &original.letter_source)?
+            {
+                let (outcomes, waits) = super::investigate::known(&reader, &letter)?;
+                decision.known_outcomes = outcomes;
+                decision.known_waits_for = waits;
+                decision.letter = Some(letter.0);
+            }
+            for (source, _) in host.chat.repeat_sources(authority)? {
+                if let Some(letter) =
+                    crate::triage::ingest::mail_entity_for_source(&reader, &source)?
+                {
+                    decision.repeats.push(letter.0);
+                }
+                asked_by.insert(source, id.clone());
+            }
+        }
+        decisions.push(decision);
+    }
+    let letters = letters_between(&reader, since, at, &asked_by)?;
     let view = host.todo.view(date)?;
-    let tasks = view
+    let tasks: Vec<TaskCandidate> = view
         .mail
         .iter()
         .chain(&view.actions)
@@ -287,7 +354,58 @@ pub(super) async fn candidates(
     if !work.statuses.is_empty() {
         folded_counts.insert("статусы от команды".into(), work.statuses.len().try_into()?);
     }
+    let pending: HashSet<String> = decisions
+        .iter()
+        .map(|d: &DecisionCandidate| d.id.clone())
+        .collect();
+    let open: HashSet<String> = tasks_open(&tasks);
+    let previous = match previous {
+        Some(message) => match message.body {
+            cynosure_contract::chat::ChatBody::Morning {
+                date,
+                pages,
+                summary,
+                ..
+            } => Some(PreviousMorning {
+                date,
+                decisions: pages
+                    .iter()
+                    .map(|p| p.id.0.to_string())
+                    .filter(|id| pending.contains(id))
+                    .collect(),
+                tasks: summary
+                    .map(|s| s.tasks)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|id| open.contains(id))
+                    .collect(),
+                plan: host
+                    .chat
+                    .assistant_work(message.id)?
+                    .map(|work| {
+                        work.plan
+                            .iter()
+                            .map(|run| PlanCandidate {
+                                at: run.at.clone(),
+                                label: run.label.clone(),
+                                state: format!("{:?}", run.state).to_lowercase(),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            }),
+            _ => None,
+        },
+        None => None,
+    };
     Ok(Candidates {
+        window: Window {
+            since: since.with_timezone(&zone).to_rfc3339(),
+            until: at.with_timezone(&zone).to_rfc3339(),
+            previous_morning: previous.as_ref().map(|p| p.date.clone()),
+        },
+        letters,
+        previous,
         date: day.date.clone(),
         time_zone: day.time_zone.clone(),
         task_limit: host.todo.cap(),
@@ -317,4 +435,47 @@ pub(super) async fn candidates(
             .collect(),
         entities,
     })
+}
+
+/// Letters received in `(since, until]`, from memory, with the decision each
+/// asked for or repeated.
+fn letters_between(
+    reader: &MemoryReader,
+    since: DateTime<Utc>,
+    until: DateTime<Utc>,
+    asked_by: &std::collections::HashMap<String, String>,
+) -> Result<Vec<super::compose::LetterCandidate>> {
+    let person = selector("person", "Person")?;
+    let mut letters = vec![];
+    for (id, fields) in records(reader, "ingested_mail", "IngestedMail")? {
+        let received = timestamp(&fields, "received")?;
+        if received <= since || received > until {
+            continue;
+        }
+        let name = match fields.get("sender") {
+            Some(Value::List(refs)) => match refs.first() {
+                Some(Value::EntityRef(sender)) => {
+                    record(reader, sender, &person)?.and_then(|p| text(&p, "name").ok())
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        letters.push((
+            received,
+            super::compose::LetterCandidate {
+                entity: id.0,
+                from: name.unwrap_or(text(&fields, "from_email")?),
+                subject: text(&fields, "subject")?,
+                received: match fields.get("received") {
+                    Some(Value::Time(at)) => at.clone(),
+                    _ => received.to_rfc3339(),
+                },
+                summary: text(&fields, "summary")?,
+                decision: asked_by.get(&text(&fields, "source")?).cloned(),
+            },
+        ));
+    }
+    letters.sort_by(|a, b| (a.0, &a.1.entity).cmp(&(b.0, &b.1.entity)));
+    Ok(letters.into_iter().map(|(_, l)| l).collect())
 }

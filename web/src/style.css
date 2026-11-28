@@ -594,6 +594,11 @@ dd {
   font-size: 13px;
   margin: 0;
 }
+.chat-question .chat-moves {
+  align-self: center;
+  font-size: 13px;
+  margin-top: 2px;
+}
 .chat-draft {
   margin-top: 8px;
   text-align: left;
@@ -1154,4 +1159,9 @@ a[href^="tel:"] {
   padding: 0 16px 8px;
   color: var(--muted);
   font-size: 12px;
+}
+/* Long text components, such as the morning draft, keep their lines. */
+.slot-value {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
 }

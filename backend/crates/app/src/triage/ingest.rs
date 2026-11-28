@@ -2,6 +2,7 @@
 mod effects;
 pub(crate) mod recovery;
 pub(super) mod visibility;
+pub(crate) use effects::mail_entity_for_source;
 pub(super) use effects::register_component;
 
 use std::{
@@ -387,6 +388,7 @@ impl Ingestion {
                 .run_observed_recovering(
                     request(cmd.invocation(), event, host.demo_starters.is_some()),
                     ObservedOptions {
+                        history: false,
                         find_open_mail_decisions: Some(Arc::new(move |query| {
                             // A neutral browse, not a join heuristic. Search terms only
                             // prioritize visible candidates; none are excluded by text.

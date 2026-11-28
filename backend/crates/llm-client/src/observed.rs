@@ -14,6 +14,8 @@ pub struct ObservedOptions {
     /// Trusted host lookup, bound to the same user as the reader and to the
     /// inbound message's visibility cutoff. It must not mutate application state.
     pub find_open_mail_decisions: Option<Arc<FindOpenMailDecisions>>,
+    /// Advertise the read-only `history` tool (an entity's change events).
+    pub history: bool,
 }
 
 pub type FindOpenMailDecisions = dyn Fn(MailDecisionQuery) -> MailDecisionFuture + Send + Sync;

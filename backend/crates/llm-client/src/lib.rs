@@ -263,7 +263,8 @@ impl ModelStep for OpenAiThink {
                 request,
                 history,
                 mode,
-                context.mail && mode == ToolMode::Allow,
+                (context.mail, context.history),
+                mode == ToolMode::Allow,
             )?;
             let (sse, body) = self.send(&request.invocation, body).await?;
             if sse {
