@@ -45,13 +45,9 @@ function savedTheme(): Theme {
   return "dark";
 }
 if (!inTelegram) root.dataset.theme = savedTheme();
-function toggleTheme(event: Event) {
+function toggleTheme() {
   const next = root.dataset.theme === "dark" ? "light" : "dark";
   root.dataset.theme = next;
-  (event.currentTarget as HTMLButtonElement).setAttribute(
-    "aria-pressed",
-    String(next === "light"),
-  );
   try {
     localStorage.setItem(themeKey, next);
   } catch {
@@ -68,59 +64,32 @@ function send(message: Message) {
   for (const effect of effects) void effect().then(send);
 }
 
-function render(view: VNode, memory: boolean, profile?: VNode) {
-  lastView = [view, memory, profile];
-  const demoControl = memory ? undefined : demo.control();
-  const demoStatus = memory ? undefined : demo.status();
+function render(view: VNode, memory: boolean, settings?: VNode) {
+  lastView = [view, memory, settings];
+  const busy = !memory && demo.busy();
+  const demoStatus = !memory && demo.status();
   node = patch(
     node,
     h("div#app", { class: { "chat-app": !memory } }, [
       h("header", [
         h("div.top", [
-          h("div", [
+          h("div.header-identity", [
             h("span.brand", "Cynosure"),
-            ...(profile ? [profile] : []),
-          ]),
-          h("div.top-controls", [
-            ...(demoControl ? [demoControl] : []),
-            h("nav", { attrs: { "aria-label": "Разделы" } }, [
-              h(
-                "a",
-                {
-                  attrs: {
-                    href: inTelegram ? "#chat" : "/",
-                    "aria-current": memory ? false : "page",
-                  },
-                },
-                "Чат",
-              ),
-              h(
-                "a",
-                {
-                  attrs: {
-                    href: "#memory",
-                    "aria-current": memory ? "page" : false,
-                  },
-                },
-                "Память",
-              ),
-            ]),
-            ...(!inTelegram
-              ? [
-                  h(
-                    "button.theme-toggle",
-                    {
-                      attrs: {
-                        type: "button",
-                        "aria-pressed": String(root.dataset.theme === "light"),
-                      },
-                      on: { click: toggleTheme },
-                    },
-                    "Светлая тема",
-                  ),
-                ]
+            ...(busy
+              ? [h("div.header-status", { attrs: { role: "status" } }, busy)]
               : []),
           ]),
+          ...(memory
+            ? [
+                h("nav", { attrs: { "aria-label": "Разделы" } }, [
+                  h(
+                    "a",
+                    { attrs: { href: inTelegram ? "#chat" : "/" } },
+                    "Чат",
+                  ),
+                ]),
+              ]
+            : [demo.control() || null, settings ?? null]),
         ]),
         ...(demoStatus ? [demoStatus] : []),
       ]),
@@ -141,7 +110,26 @@ function navigate() {
     // Leave the debug route synchronously; its in-flight requests must not repaint chat.
     model = { ...model, route };
     closeChat = mountChat(
-      (view, profile) => render(view, false, profile),
+      (view, settings) => render(view, false, settings),
+      inTelegram
+        ? undefined
+        : (repaint) =>
+            h(
+              "button.theme-toggle",
+              {
+                attrs: {
+                  type: "button",
+                  "aria-pressed": String(root.dataset.theme === "light"),
+                },
+                on: {
+                  click: () => {
+                    toggleTheme();
+                    repaint();
+                  },
+                },
+              },
+              "Светлая тема",
+            ),
       telegram ?? undefined,
     );
   }
@@ -181,7 +169,7 @@ async function start() {
   }
   window.addEventListener("hashchange", navigate);
   navigate();
-  demo.discover();
+  if (!inTelegram) demo.discover();
 }
 void start();
 

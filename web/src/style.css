@@ -311,28 +311,43 @@ dd {
 }
 .chat-app .top {
   max-width: var(--app-width);
-  justify-content: space-between;
+  flex-wrap: nowrap;
   gap: 6px;
-  padding: 10px 16px 9px;
+  padding: 5px 16px;
 }
-.top-controls {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+.header-identity {
+  min-width: 0;
+  flex: 1;
 }
-.theme-toggle {
-  font-weight: 500;
-  padding: 4px 7px;
+.header-status {
   color: var(--muted);
   font-size: 12px;
 }
-.chat-app .top nav {
-  gap: 4px;
-  font-size: 12px;
-}
-.chat-app .top nav a {
-  padding: 4px 7px;
+button.header-settings {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-inline-end: -8px;
+  padding: 0;
+  background: transparent;
+  border: 0;
   color: var(--muted);
+}
+.header-settings:hover::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 2px;
+  background: var(--sunk);
+  clip-path: var(--slant);
+}
+.header-settings .chat-icon {
+  width: 23px;
+  height: 23px;
 }
 .chat {
   max-width: var(--app-width);
@@ -343,11 +358,6 @@ dd {
   flex-direction: column;
   padding: 0;
 }
-.chat-bar {
-  color: var(--muted);
-  font-size: 12px;
-}
-.chat-bar button,
 .chat-meta button,
 .chat-inline,
 .chat-service button,
@@ -1059,6 +1069,7 @@ a[href^="tel:"] {
 }
 .brand,
 .theme-toggle,
+.live-morning-toggle,
 .chat-section-title,
 .chat-discuss,
 .chat-answer > button,

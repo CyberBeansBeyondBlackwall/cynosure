@@ -99,7 +99,7 @@ import {
 import { sheetHandle, sheetStack } from "./sheet-stack";
 import { slashComposer } from "./slash-menu";
 import { alert, button } from "./ui";
-import { apiPath } from "./web-context";
+import { apiPath, inTelegram } from "./web-context";
 
 type PreferenceSheet = {
   kind: "assistant-preference";
@@ -136,7 +136,8 @@ const localTime = new Intl.DateTimeFormat("ru", { timeStyle: "short" });
 const instant = (m: ChatMessage) => new Date(Number(m.at_ms));
 
 export function mountChat(
-  paint: (v: VNode, profile: VNode) => void,
+  paint: (v: VNode, settings: VNode) => void,
+  themeControl: ((repaint: () => void) => VNode) | undefined,
   telegram?: {
     link: ChatLink | null;
     setBack: (handler: (() => void) | null) => void;
@@ -1095,7 +1096,7 @@ export function mountChat(
         break;
       }
       case "assistant":
-        title = "Cynosure";
+        title = "Настройки";
         content = [
           ...profileSummary(
             preferences,
@@ -1124,7 +1125,13 @@ export function mountChat(
           );
         }
         // One «Сценарии» section: the learned rule, then accepted scenarios.
-        content.push(...scenarioList(scenarios, scenarioError, openScenario));
+        content.push(
+          ...scenarioList(scenarios, scenarioError, openScenario),
+          ...(themeControl ? [sectionTitle("Тема"), themeControl(render)] : []),
+          sectionTitle("Каналы"),
+          h("p", inTelegram ? "Telegram Mini App" : "Веб-чат"),
+          h("a.chat-inline", { attrs: { href: "#memory" } }, "Память"),
+        );
         break;
       case "scenario": {
         title = open.name;
@@ -1624,6 +1631,15 @@ export function mountChat(
             ...(ready && !rows.length
               ? [h("p.muted", "В чате пока нет сообщений.")]
               : []),
+            ...(offline && ready
+              ? [
+                  h(
+                    "p.muted",
+                    { attrs: { role: "status" } },
+                    "Переподключение…",
+                  ),
+                ]
+              : []),
             ...rows,
             ...(outbox?.entries() ?? [])
               .filter(
@@ -1720,15 +1736,18 @@ export function mountChat(
         ),
         ...(sheet ? [sheetView(sheet)] : []),
       ]),
-      h("div.chat-bar", [
-        h(
-          "span",
-          { attrs: { role: "status" } },
-          offline ? "Переподключение…" : ready ? "в сети" : "Подключение…",
-        ),
-        " · ",
-        button("правила", () => openRule("assistant")),
-      ]),
+      h(
+        "button.header-settings",
+        {
+          attrs: {
+            type: "button",
+            "aria-label": "Настройки",
+            "aria-haspopup": "dialog",
+          },
+          on: { click: () => openRule("assistant") },
+        },
+        [chatIcon("settings")],
+      ),
     );
     watch();
   }

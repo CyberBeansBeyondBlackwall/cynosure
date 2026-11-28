@@ -21,11 +21,10 @@ for (const theme of ["dark", "light"]) {
     await page.goto("/");
     const service = (text: string | RegExp) =>
       page.locator("article.chat-service").filter({ hasText: text });
-    if (theme === "light") await page.locator("button.theme-toggle").click();
     const openProfile = () =>
-      page.getByRole("button", { name: "правила", exact: true }).click();
+      page.getByRole("button", { name: "Настройки", exact: true }).click();
     const dialog = page.getByRole("dialog");
-    const profile = page.getByRole("dialog", { name: "Cynosure" });
+    const profile = page.getByRole("dialog", { name: "Настройки" });
     const instructions = profile.getByRole("region", {
       name: "Ваши инструкции",
     });
@@ -35,8 +34,9 @@ for (const theme of ["dark", "light"]) {
     const save = dialog.getByRole("button", { name: "Сохранить", exact: true });
     const draft = `Коротко и по делу. 🌱 (${theme})`;
 
-    await expect(page.locator("html")).toHaveCSS("color-scheme", theme);
     await openProfile();
+    if (theme === "light") await page.locator("button.theme-toggle").click();
+    await expect(page.locator("html")).toHaveCSS("color-scheme", theme);
     await expect(
       profile
         .getByRole("heading")
@@ -152,7 +152,7 @@ for (const theme of ["dark", "light"]) {
       .getByRole("listitem")
       .filter({ hasText: edited });
     await expect(editedRow).toHaveCount(1);
-    await ruleSheet.getByRole("button", { name: /Назад|Cynosure/ }).click();
+    await ruleSheet.getByRole("button", { name: /Назад|Настройки/ }).click();
     const profileRow = rules.getByRole("listitem").filter({ hasText: edited });
     await profileRow.getByRole("button", { name: "Поправить" }).click();
     await ruleEditor.getByRole("button", { name: "Убрать правило" }).click();

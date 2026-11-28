@@ -55,7 +55,7 @@ export function liveMorning(repaint: () => void) {
     control: () =>
       phase &&
       h(
-        "button.theme-toggle.live-morning-toggle",
+        "button.live-morning-toggle",
         {
           attrs: {
             type: "button",
@@ -72,18 +72,15 @@ export function liveMorning(repaint: () => void) {
         },
         "демо: утро",
       ),
+    busy: () => (pending || phase === "running" ? "собираю сводку…" : null),
     status: () =>
-      phase &&
+      (disconnected || phase === "failed") &&
       h(
         "div.live-morning-status",
         { attrs: { role: "status" } },
         disconnected
           ? "Проверяем состояние демо…"
-          : pending || phase === "running"
-            ? "Собираю утреннюю сводку…"
-            : phase === "failed"
-              ? "Не удалось запустить утро. Подробности в журнале сервера."
-              : "",
+          : "Не удалось запустить утро. Подробности в журнале сервера.",
       ),
   };
 }

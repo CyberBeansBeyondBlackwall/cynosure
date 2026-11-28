@@ -26,6 +26,12 @@ async function captureOffline(page: Page, theme: string, phase: string) {
     await page.screenshot({ path: `${directory}/${theme}-${phase}.png` });
 }
 
+async function toggleTheme(page: Page) {
+  await page.getByRole("button", { name: "Настройки" }).click();
+  await page.locator("button.theme-toggle").click();
+  await page.keyboard.press("Escape");
+}
+
 for (const theme of ["dark", "light"]) {
   test(`offline reload and exact approval conflict (${theme})`, async ({
     page,
@@ -47,7 +53,7 @@ for (const theme of ["dark", "light"]) {
     const card = page.locator(`[data-page="${id}"]`);
     await page.goto(href(target));
     await expect(card).toHaveAttribute("data-state", "pending");
-    if (theme === "light") await page.locator("button.theme-toggle").click();
+    if (theme === "light") await toggleTheme(page);
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     await expect
       .poll(() => page.evaluate(() => !!navigator.serviceWorker.controller))
@@ -132,7 +138,7 @@ async function capture(page: Page, card: Locator, phase: string) {
   const root = page.locator("html");
   for (const theme of ["dark", "light"]) {
     if ((await root.getAttribute("data-theme")) !== theme)
-      await page.locator("button.theme-toggle").click();
+      await toggleTheme(page);
     await expect(root).toHaveAttribute("data-theme", theme);
     await card.scrollIntoViewIfNeeded();
     await page.screenshot({ path: `${directory}/app-${phase}-${theme}.png` });

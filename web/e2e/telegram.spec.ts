@@ -251,6 +251,14 @@ test("Telegram theme, safe viewport and native back reuse the nested sheet", asy
   await expect(footer).toHaveCSS("padding-bottom", "12px");
   await expect(page.locator("#app")).toHaveCSS("height", "760px");
   expect((await bridgeCall(page, "unused")).shown).toBe(false);
+  await page.getByRole("button", { name: "Настройки" }).click();
+  const settings = page.getByRole("dialog", { name: "Настройки" });
+  await expect(settings.getByText("Telegram Mini App")).toBeVisible();
+  await expect(
+    settings.getByRole("button", { name: "Светлая тема" }),
+  ).toHaveCount(0);
+  await bridgeCall(page, "back");
+  await expect(settings).toHaveCount(0);
   await page.getByRole("button", { name: "Первая карточка" }).click();
   const dialog = page.getByRole("dialog");
   await expect(
@@ -328,10 +336,12 @@ test("ordinary phone browser keeps root API, theme toggle and shell; Telegram st
   await expect(
     page.getByRole("button", { name: "Первая карточка" }),
   ).toBeVisible();
+  await page.getByRole("button", { name: "Настройки" }).click();
   const theme = page.getByRole("button", { name: "Светлая тема" });
   await expect(theme).toHaveAttribute("aria-pressed", "false");
   await theme.click();
   await expect(theme).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Escape");
   expect(paths).toContain("/api/chat");
   expect(
     paths.some(

@@ -38,6 +38,8 @@ test("phone starts with local Oswald in both scripts and remembers the selected 
     .evaluate((link: HTMLLinkElement) => link.href);
   expect((await page.request.get(icon)).status()).toBe(200);
 
+  const settings = page.getByRole("button", { name: "Настройки" });
+  await settings.click();
   const switcher = page.getByRole("button", { name: "Светлая тема" });
   await expect(switcher).toHaveAttribute("aria-pressed", "false");
   await expect(page.locator("html")).toHaveCSS("color-scheme", "dark");
@@ -80,6 +82,7 @@ test("phone starts with local Oswald in both scripts and remembers the selected 
   await expect(switcher).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator("html")).toHaveCSS("color-scheme", "light");
   await page.reload();
+  await settings.click();
   await expect(switcher).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator("html")).toHaveCSS("color-scheme", "light");
   await switcher.click();
@@ -109,8 +112,11 @@ for (const theme of ["dark", "light"] as const) {
       await route.fulfill({ response, json: history });
     });
     await page.goto("/");
-    if (theme === "light")
+    if (theme === "light") {
+      await page.getByRole("button", { name: "Настройки" }).click();
       await page.getByRole("button", { name: "Светлая тема" }).click();
+      await page.keyboard.press("Escape");
+    }
     const composer = page.getByRole("textbox", { name: "Сообщение" });
     const send = page.getByRole("button", { name: "Отправить" });
     await composer.fill("/раб");

@@ -4,6 +4,10 @@ import { h } from "snabbdom";
 // where font glyphs (✓ ✕ ↑) have round ends and overshoot the cap height.
 // Arrows are drawn to the label's cap height with letter-weight strokes.
 const icons = {
+  settings: {
+    d: "M4.9 1h2.2l.3 1.5.8.5 1.5-.5 1.1 1.9-1.1 1v1.1l1.1 1-1.1 1.9-1.5-.5-.8.5-.3 1.6H4.9l-.3-1.6-.8-.5-1.5.5-1.1-1.9 1.1-1V5.4l-1.1-1 1.1-1.9 1.5.5.8-.5zM6 4.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z",
+    width: 0.8,
+  },
   check: { d: "M2.2 6.4l2.6 2.6L9.8 3.2", width: 2 },
   cross: { d: "M3 3l6 6M9 3l-6 6", width: 2 },
   up: { d: "M6 11V1.8M2.2 5.6L6 1.8l3.8 3.8", width: 2.2 },
