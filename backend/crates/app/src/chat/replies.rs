@@ -84,6 +84,7 @@ pub(super) async fn step_with_authoring_phase(
     let local_time = DateTime::<Utc>::from_timestamp_millis(user.at_ms.parse()?)
         .ok_or("invalid chat message time")?
         .with_timezone(&zone);
+    let calendar_day = reply_widget::explicit_calendar_day(text, local_time.date_naive());
     let inputs = [
         ("message".into(), Value::Text(text.clone())),
         (
@@ -145,12 +146,12 @@ pub(super) async fn step_with_authoring_phase(
         },
         spec: ThinkSpec {
             effort: None,
-            task: reply_widget::guidance(&task),
+            task: reply_widget::guidance(&task, calendar_day),
             inputs: inputs
                 .iter()
                 .map(|(key, _): &(String, Value)| (key.clone(), Type::Text))
                 .collect(),
-            response: reply_widget::response_type(),
+            response: reply_widget::response_type(calendar_day),
         },
         inputs: inputs.into(),
     };
@@ -166,7 +167,7 @@ pub(super) async fn step_with_authoring_phase(
     }
     #[cfg(unix)]
     let authoring_inputs = request.inputs.clone();
-    let answer = match reply_widget::answer(host, think, request, &scenarios).await? {
+    let answer = match reply_widget::answer(host, think, request, &scenarios, calendar_day).await? {
         reply_widget::Reply::Ordinary(ChatAnswer::Reply(answer)) => answer,
         reply_widget::Reply::Ordinary(ChatAnswer::Edit(edit)) => {
             let output = super::memory_edit::apply(host, user.id, text, edit).await?;

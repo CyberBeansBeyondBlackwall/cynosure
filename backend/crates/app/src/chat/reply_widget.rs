@@ -2,7 +2,7 @@
 //! presentation details; the host resolves the facts from the user's data.
 use std::collections::{BTreeMap, HashMap};
 
-use chrono::NaiveDate;
+use chrono::{Days, NaiveDate};
 use cynosure_contract::{
     chat::{ChatDay, ChatEntityId, ChatWidget, DAY_GROUPS_MAX, DayGroup},
     think::{ChatAnswer, Think, ThinkRequest},
@@ -19,15 +19,60 @@ use crate::{
 };
 
 const TASK: &str = "For an ordinary answer, prefer a widget when the user asks to see a day of meetings, their task lists, one entity's profile, or existing scenarios. Set kind to widget, value to an empty string, and choose the appropriate widget variant. For every other reply set widget to null and follow the other routes normally.
-- day: resolve the requested civil date (YYYY-MM-DD) using local_time and time_zone from the host. For day-wide questions use find_entities with typed time bounds when available: the meeting slot has type Meeting, and its start must be before the next local midnight and its end after the requested local midnight. Page as needed. The host fills in every meeting of that date. Supply groups only when meaningful; for each give a short label and the exact entity UUIDs in that group. An empty groups list displays the day ungrouped. Use text for a narrower question about particular meetings or for a date you cannot resolve.
+- day: choose the Day widget when the user asks to see a whole day of their calendar, schedule or meetings. Requests like “show yesterday’s schedule” and «открой календарь на завтра» ask for this view. Use it even for days with no meetings. Resolve the civil date (YYYY-MM-DD) against local_time and time_zone, and use find_entities with typed time bounds when available: the meeting slot has type Meeting, and its start must be before the next local midnight and its end after the requested local midnight. Page as needed. The host fills in every meeting of that date. Supply groups only when meaningful; for each give a short label and the exact entity UUIDs in that group. An empty groups list displays the day ungrouped. Use text for a narrower question about particular meetings or for a date you cannot resolve.
 - tasks: show the current task widget; lists: show the Monday and waiting lists. Use text for questions those views do not answer.
 - entity: use an existing entity UUID and one to three focus fields. Use note only when it adds an actionable fact.
-- scenarios: show the list of existing scenarios; scenario: show the specific existing scenario by exact name from scenarios. Scenario display does not create, edit or run anything.
+- scenarios: choose this list when the user asks to see existing automation workflows or rules. Use scenario to show a specific named workflow by its exact name from scenarios. Viewing a scenario leaves its configuration and runs unchanged.
 For a widget check failure, correct the located fields, or give an ordinary grounded text reply if that view cannot answer the user's question.";
 
-pub(super) fn guidance(task: &str) -> String {
+pub(super) fn explicit_calendar_day(text: &str, today: NaiveDate) -> Option<NaiveDate> {
+    let text = text.to_lowercase();
+    let words: Vec<_> = text
+        .split_whitespace()
+        .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let command = words
+        .iter()
+        .copied()
+        .find(|word| !matches!(*word, "please" | "пожалуйста"))?;
+    if !matches!(
+        command,
+        "show" | "display" | "open" | "покажи" | "покажите" | "открой" | "откройте"
+    ) {
+        return None;
+    }
+    if !words
+        .iter()
+        .any(|word| matches!(*word, "calendar" | "календарь"))
+        || words
+            .iter()
+            .any(|word| matches!(*word, "and" | "then" | "и" | "затем"))
+    {
+        return None;
+    }
+    let mut days = words.iter().filter_map(|word| match *word {
+        "yesterday" | "yesterday's" | "вчера" => today.checked_sub_days(Days::new(1)),
+        "today" | "today's" | "сегодня" => Some(today),
+        "tomorrow" | "tomorrow's" | "завтра" => today.checked_add_days(Days::new(1)),
+        "позавчера" => today.checked_sub_days(Days::new(2)),
+        "послезавтра" => today.checked_add_days(Days::new(2)),
+        at if at.len() == 10 => at.parse::<NaiveDate>().ok(),
+        _ => None,
+    });
+    let day = days.next()?;
+    days.all(|other| other == day).then_some(day)
+}
+
+pub(super) fn guidance(task: &str, calendar_day: Option<NaiveDate>) -> String {
+    let mut task = format!("{task}\n\n{TASK}");
+    if let Some(date) = calendar_day {
+        task.push_str(&format!(
+            "\nThis request opens the calendar for {date}. Return kind widget with the day variant, that date, and an empty groups list unless you have a useful grouping."
+        ));
+    }
     prompt::for_widgets(
-        &format!("{task}\n\n{TASK}"),
+        &task,
         &[
             prompt::Widget::Day,
             prompt::Widget::Task,
@@ -40,7 +85,7 @@ fn list(ty: Type) -> Type {
     Type::List(Box::new(ty))
 }
 
-pub(super) fn response_type() -> Type {
+pub(super) fn response_type(calendar_day: Option<NaiveDate>) -> Type {
     let group = Type::Record(
         [
             ("label".into(), Type::Text),
@@ -53,40 +98,46 @@ pub(super) fn response_type() -> Type {
             .map(|field| (field.into(), None))
             .into(),
     );
-    let widget = Type::Sum(
-        [
-            (
-                "day".into(),
-                Some(Type::Record(
-                    [("date".into(), Type::Text), ("groups".into(), list(group))].into(),
-                )),
-            ),
-            ("tasks".into(), None),
-            ("lists".into(), None),
-            (
-                "entity".into(),
-                Some(Type::Record(
-                    [
-                        ("entity".into(), Type::EntityRef),
-                        ("focus".into(), list(profile_fields)),
-                        ("note".into(), Type::Optional(Box::new(Type::Text))),
-                    ]
-                    .into(),
-                )),
-            ),
-            ("scenarios".into(), None),
-            (
-                "scenario".into(),
-                Some(Type::Record([("name".into(), Type::Text)].into())),
-            ),
-        ]
-        .into(),
-    );
+    let mut variants = BTreeMap::from([
+        (
+            "day".into(),
+            Some(Type::Record(
+                [("date".into(), Type::Text), ("groups".into(), list(group))].into(),
+            )),
+        ),
+        ("tasks".into(), None),
+        ("lists".into(), None),
+        (
+            "entity".into(),
+            Some(Type::Record(
+                [
+                    ("entity".into(), Type::EntityRef),
+                    ("focus".into(), list(profile_fields)),
+                    ("note".into(), Type::Optional(Box::new(Type::Text))),
+                ]
+                .into(),
+            )),
+        ),
+        ("scenarios".into(), None),
+        (
+            "scenario".into(),
+            Some(Type::Record([("name".into(), Type::Text)].into())),
+        ),
+    ]);
+    if calendar_day.is_some() {
+        variants.retain(|variant, _| variant == "day");
+    }
+    let widget = Type::Sum(variants);
+    let widget = if calendar_day.is_some() {
+        widget
+    } else {
+        Type::Optional(Box::new(widget))
+    };
     Type::Record(
         [
             ("kind".into(), Type::Text),
             ("value".into(), Type::Text),
-            ("widget".into(), Type::Optional(Box::new(widget))),
+            ("widget".into(), widget),
         ]
         .into(),
     )
@@ -144,20 +195,27 @@ pub(super) async fn answer(
     think: &dyn Think,
     mut request: ThinkRequest,
     scenarios: &BTreeMap<String, Option<String>>,
+    calendar_day: Option<NaiveDate>,
 ) -> Result<Reply> {
     let task = request.spec.task.clone();
     for attempt in 0..widget_checks::FILLING_ATTEMPTS {
         let answer = think.chat(request.clone()).await?;
         let ChatAnswer::Reply(Value::Record(fields)) = &answer else {
-            return Ok(Reply::Ordinary(answer));
+            return Ok(if calendar_day.is_some() {
+                Reply::InvalidWidget
+            } else {
+                Reply::Ordinary(answer)
+            });
         };
-        if !matches!(fields.get("kind"), Some(Value::Text(kind)) if kind == "widget") {
+        if calendar_day.is_none()
+            && !matches!(fields.get("kind"), Some(Value::Text(kind)) if kind == "widget")
+        {
             return Ok(Reply::Ordinary(answer));
         }
         let filling = fields.get("widget").and_then(widget_json);
         let checked = match filling.as_ref() {
             Some(value) => match serde_json::from_value(value.clone()) {
-                Ok(selection) => fill(host, selection, scenarios),
+                Ok(selection) => fill(host, selection, scenarios, calendar_day),
                 Err(_) => Err(invalid_widget()),
             },
             None => Err(invalid_widget()),
@@ -177,10 +235,11 @@ pub(super) async fn answer(
 }
 
 fn widget_json(value: &Value) -> Option<Json> {
-    let Value::Optional(Some(value)) = value else {
-        return None;
+    let value = match value {
+        Value::Optional(Some(value)) => value.as_ref(),
+        value => value,
     };
-    let Value::Sum { variant, payload } = value.as_ref() else {
+    let Value::Sum { variant, payload } = value else {
         return None;
     };
     Some(match payload {
@@ -232,11 +291,16 @@ fn fill(
     host: &UserHost,
     selection: Selection,
     scenarios: &BTreeMap<String, Option<String>>,
+    calendar_day: Option<NaiveDate>,
 ) -> Result<ChatWidget> {
     Ok(match selection {
-        Selection::Day { date, groups } => ChatWidget::Day {
-            day: day(host, &date, groups)?,
-        },
+        Selection::Day { date, groups } => {
+            let date = calendar_day.map_or(date, |expected| expected.to_string());
+            ChatWidget::Day {
+                day: day(host, &date, groups)?,
+            }
+        }
+        _ if calendar_day.is_some() => return Err(invalid_widget()),
         Selection::Tasks => ChatWidget::Tasks,
         Selection::Lists => ChatWidget::Lists,
         Selection::Entity {
@@ -361,4 +425,30 @@ fn day(host: &UserHost, date: &str, groups: Vec<Group>) -> Result<ChatDay> {
         day,
         day_groups: legend,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dated_calendar_reads_resolve_one_civil_day() {
+        let date = |value: &str| value.parse::<NaiveDate>().unwrap();
+        let today = date("2027-01-01");
+        for (message, expected) in [
+            ("Покажи мне календарь за вчера", "2026-12-31"),
+            ("Открой, пожалуйста, календарь на завтра", "2027-01-02"),
+            ("Show my calendar for 2027-02-03.", "2027-02-03"),
+        ] {
+            assert_eq!(explicit_calendar_day(message, today), Some(date(expected)));
+        }
+        for message in [
+            "Перенеси встречу в календаре на завтра",
+            "Покажи календарь за сегодня и завтра",
+            "Покажи календарь за вчера и перенеси встречу",
+            "Покажи расписание сценариев за вчера",
+        ] {
+            assert_eq!(explicit_calendar_day(message, today), None);
+        }
+    }
 }
