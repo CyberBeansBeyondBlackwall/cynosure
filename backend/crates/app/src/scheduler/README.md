@@ -48,3 +48,7 @@ injected clock and requires approval of the exact scenario version before
 the scheduled time. Creation of the due run and disabling the scenario commit
 in the same database transaction. The run keeps its approved version after
 the scenario is disabled, so it can finish after a restart.
+
+The chat-authored meeting graph also supports `on_approval`. The request
+timestamp is kept in the checked graph, and the approval timestamp is the
+due time for the run and the start time sent to the worker.

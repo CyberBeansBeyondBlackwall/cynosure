@@ -12,8 +12,17 @@ pub(crate) const NAME_PREFIX: &str = "meeting-";
 pub(crate) const SIMULATION: &str = "chat-meeting-gist/v1";
 pub(crate) const STEPS: [&str; 5] = ["join", "wait", "store", "gist", "notify"];
 
+pub(crate) fn timing_label(at: DateTime<FixedOffset>, offset_ms: i64, on_approval: bool) -> String {
+    if on_approval {
+        return "Сразу после подтверждения".into();
+    }
+    let wall = (at - Duration::milliseconds(offset_ms)).with_timezone(&chrono_tz::Europe::Moscow);
+    wall.format("%d.%m.%Y в %H:%M МСК").to_string()
+}
+
 pub(crate) fn flow(
     at: DateTime<FixedOffset>,
+    on_approval: bool,
     inputs: Bindings,
     titles: BTreeMap<String, String>,
 ) -> Flow {
@@ -28,7 +37,7 @@ pub(crate) fn flow(
     };
     Flow {
         title: Some("Конспект встречи".into()),
-        trigger: Trigger::Once { at: at.to_rfc3339(), inputs },
+        trigger: Trigger::Once { at: at.to_rfc3339(), inputs, on_approval },
         entry: "join".into(),
         nodes: [
             ("join", plugin(crate::meeting_protocol::join_node())),
@@ -95,7 +104,12 @@ pub(crate) fn join_inputs(at: DateTime<FixedOffset>, link: &str, title: &str) ->
 }
 
 pub(crate) fn supports(candidate: &Flow) -> bool {
-    let Trigger::Once { at, inputs } = &candidate.trigger else {
+    let Trigger::Once {
+        at,
+        inputs,
+        on_approval,
+    } = &candidate.trigger
+    else {
         return false;
     };
     let (Some(Value::Text(link)), Some(Value::Text(title))) =
@@ -109,7 +123,7 @@ pub(crate) fn supports(candidate: &Flow) -> bool {
     let Some(expected) = join_inputs(at, link, title) else {
         return false;
     };
-    let mut expected = flow(at, expected, candidate.titles.clone());
+    let mut expected = flow(at, *on_approval, expected, candidate.titles.clone());
     expected.title.clone_from(&candidate.title);
     candidate.titles.len() == STEPS.len()
         && STEPS

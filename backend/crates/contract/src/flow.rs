@@ -113,7 +113,13 @@ pub enum Trigger {
     },
     /// A single scheduled occurrence at an RFC 3339 instant. The approved
     /// document supplies the entry bindings.
-    Once { at: String, inputs: Bindings },
+    Once {
+        at: String,
+        inputs: Bindings,
+        /// Run when approved. The timestamp is the request time.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        on_approval: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

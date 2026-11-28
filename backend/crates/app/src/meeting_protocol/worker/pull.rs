@@ -1,8 +1,9 @@
+use cynosure_contract::clock::Clock;
 use std::{
     fs,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use axum::{
@@ -20,13 +21,16 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::{Job, Launcher, MeetingPackage, Platform, Poll, write_atomically};
-use crate::Result;
+use crate::{DemoClock, Result};
 
 const LEASE_MS: i64 = 90_000;
 const PACKAGE_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Clone)]
-pub(super) struct Queue(PathBuf);
+pub(super) struct Queue {
+    path: PathBuf,
+    clock: Arc<dyn Clock>,
+}
 
 #[derive(Serialize, Deserialize)]
 struct Claim {
@@ -62,16 +66,16 @@ struct Failure {
     reason: String,
 }
 
-pub(super) fn wall_ms() -> Result<i64> {
-    Ok(SystemTime::now()
-        .duration_since(UNIX_EPOCH)?
-        .as_millis()
-        .try_into()?)
-}
-
 impl Queue {
     pub(super) fn open(path: &Path) -> Result<Self> {
-        let queue = Self(path.to_owned());
+        Self::with_clock(path, Arc::new(DemoClock::System))
+    }
+
+    pub(super) fn with_clock(path: &Path, clock: Arc<dyn Clock>) -> Result<Self> {
+        let queue = Self {
+            path: path.to_owned(),
+            clock,
+        };
         queue.connect()?.execute_batch(
             "CREATE TABLE IF NOT EXISTS meeting_capture (
                 id TEXT PRIMARY KEY,
@@ -88,7 +92,7 @@ impl Queue {
     }
 
     fn connect(&self) -> Result<Connection> {
-        let db = Connection::open(&self.0)?;
+        let db = Connection::open(&self.path)?;
         db.busy_timeout(Duration::from_secs(5))?;
         Ok(db)
     }
@@ -244,20 +248,26 @@ fn internal_error() -> StatusCode {
 }
 
 async fn queue_call<T: Send + 'static>(
-    f: impl FnOnce(i64) -> Result<T> + Send + 'static,
+    queue: Queue,
+    f: impl FnOnce(Queue, i64) -> Result<T> + Send + 'static,
 ) -> std::result::Result<T, StatusCode> {
-    tokio::task::spawn_blocking(move || f(wall_ms()?))
-        .await
-        .map_err(|_| internal_error())?
-        .map_err(|_| internal_error())
+    tokio::task::spawn_blocking(move || {
+        let now = queue.clock.now_ms();
+        f(queue, now)
+    })
+    .await
+    .map_err(|_| internal_error())?
+    .map_err(|_| internal_error())
 }
 
 async fn claim(State(queue): State<Queue>) -> std::result::Result<Response, StatusCode> {
     use axum::response::IntoResponse;
-    Ok(match queue_call(move |now| queue.claim(now)).await? {
-        Some(claim) => Json(claim).into_response(),
-        None => StatusCode::NO_CONTENT.into_response(),
-    })
+    Ok(
+        match queue_call(queue, |queue, now| queue.claim(now)).await? {
+            Some(claim) => Json(claim).into_response(),
+            None => StatusCode::NO_CONTENT.into_response(),
+        },
+    )
 }
 
 async fn heartbeat(
@@ -268,7 +278,11 @@ async fn heartbeat(
 ) -> std::result::Result<StatusCode, StatusCode> {
     let lease = lease(&headers)?;
     Ok(
-        if queue_call(move |now| queue.heartbeat(&id, &lease, now, body.progress)).await? {
+        if queue_call(queue, move |queue, now| {
+            queue.heartbeat(&id, &lease, now, body.progress)
+        })
+        .await?
+        {
             StatusCode::NO_CONTENT
         } else {
             StatusCode::CONFLICT
@@ -287,7 +301,10 @@ async fn upload(
     if package.has_audio() {
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
-    queue_call(move |now| queue.finish(&id, &lease, now, Outcome::Package(body, package))).await
+    queue_call(queue, move |queue, now| {
+        queue.finish(&id, &lease, now, Outcome::Package(body, package))
+    })
+    .await
 }
 
 async fn failure(
@@ -305,7 +322,10 @@ async fn failure(
     {
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
-    queue_call(move |now| queue.finish(&id, &lease, now, Outcome::Failure(body.reason))).await
+    queue_call(queue, move |queue, now| {
+        queue.finish(&id, &lease, now, Outcome::Failure(body.reason))
+    })
+    .await
 }
 
 pub(super) fn router(queue: Queue, token: &str) -> Result<Router> {

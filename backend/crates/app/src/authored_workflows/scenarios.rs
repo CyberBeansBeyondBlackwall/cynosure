@@ -57,7 +57,11 @@ pub struct ScenarioState {
 
 // Display only structural data. Never send prompts, bindings, slot selectors,
 // node IDs, or checker diagnostics to the browser from an approved document.
-pub(crate) fn graph(checked: &CheckedFlow, prior: Option<&Flow>) -> ScenarioGraph {
+pub(crate) fn graph(
+    checked: &CheckedFlow,
+    prior: Option<&Flow>,
+    meeting_clock_offset: i64,
+) -> ScenarioGraph {
     let flow = &checked.flow;
     let join_approved_by_proposal = super::meeting::supports(flow);
     let ids: BTreeMap<_, _> = flow
@@ -95,10 +99,16 @@ pub(crate) fn graph(checked: &CheckedFlow, prior: Option<&Flow>) -> ScenarioGrap
                 expression,
                 time_zone,
             } => schedule_label(expression, time_zone),
-            Trigger::Once { at, .. } => {
+            Trigger::Once {
+                at, on_approval, ..
+            } => {
                 let time = chrono::DateTime::parse_from_rfc3339(at)
                     .expect("checked one-shot trigger time");
-                format!("Один раз · {}", time.format("%d.%m.%Y в %H:%M (UTC%:z)"))
+                if join_approved_by_proposal {
+                    super::meeting::timing_label(time, meeting_clock_offset, *on_approval)
+                } else {
+                    format!("Один раз · {}", time.format("%d.%m.%Y в %H:%M (UTC%:z)"))
+                }
             }
         },
         entry: ids[&flow.entry],
@@ -242,7 +252,7 @@ impl UserHost {
                 graph: authored
                     .check(&snapshot)
                     .ok()
-                    .map(|checked| graph(&checked, old)),
+                    .map(|checked| graph(&checked, old, self.clock.offset_ms())),
             };
         let runs = self.chat.scenario_runs(actor, &current.1.version.name)?;
         Ok(ScenarioDetail {
@@ -328,7 +338,7 @@ mod tests {
     fn graph_from_workflow_json_keeps_cycles_and_protected_steps_without_prompts() {
         let registry = registry();
         let old = check_json(&document(1), &registry).unwrap().flow;
-        let shown = graph(&check_json(&document(2), &registry).unwrap(), Some(&old));
+        let shown = graph(&check_json(&document(2), &registry).unwrap(), Some(&old), 0);
         let step = |text: &str| {
             shown
                 .steps

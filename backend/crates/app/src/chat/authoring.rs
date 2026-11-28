@@ -27,10 +27,10 @@ pub(super) const ROUTE: &str = " For an explicit request to create, schedule or 
 
 pub(super) const SCHEDULE_ROUTE: &str = " For a request to schedule a daily in-chat email statistics report (processed automatically, waiting for the user's decision, and mail the user must answer), use kind workflow and value empty. For an explicit request to run the enabled recurring scenario now, such as «Запусти этот сценарий сейчас» following its proposal, use kind run_workflow and an empty value. For hypothetical requests, answer in text.";
 
-pub(super) const MEETING_ROUTE: &str = " For a request to join a specific future online meeting once and report the gist in chat, or a follow-up that supplies a missing detail for that request, use kind workflow and value empty. Send incomplete meeting requests to workflow as well so the author can ask one question.";
+pub(super) const MEETING_ROUTE: &str = " For a request to join a specific future online meeting once or to join it now, use kind workflow and value empty. Always route «сейчас» or «прямо сейчас» in a meeting request or follow-up to workflow, including a correction to the time on an earlier proposal. The workflow supports joining immediately after confirmation. Route incomplete requests as well so the author can ask for the missing detail. For external meeting links, speak only in real Moscow time and keep workspace dates out of the reply.";
 
 const MEETING_TASK: &str = r#"
-The user can also ask you to join one future online meeting and send its gist in chat. For this use {"op":"workflow_write","meeting":{"local_start":"2026-12-10T10:00","link":"https://telemost.yandex.ru/j/1000000000","title":"Встреча по статусам"},"titles":{"join":"Подключаюсь на встречу по статусам","wait":"Жду конца встречи","store":"Сохраняю расшифровку","gist":"Выделяю суть встречи","notify":"Рассказываю суть в чате"}}. Copy a single Telemost or MTS Link URL verbatim from the request or its clarification. Use the user's words for the meeting and all five short step titles. The host starts exactly once, disables the scenario at launch, and uses «Да» on the proposal to authorize joining and transcribing the named meeting. Then use workflow_try and workflow_propose. If there is no meeting URL, or the local date or time is missing, uncertain or in the past, ask one short clarifying question before writing. If both the link and time need clarification, ask for both in one question. Never guess or reuse a link from an unrelated chat turn. Do not ask for an end time: the call ending triggers the gist.
+The user can also ask you to join an online meeting now or later and send its gist in chat. For this use {"op":"workflow_write","meeting":{"local_start":"2026-11-28T11:40","link":"https://telemost.yandex.ru/j/1000000000","title":"Встреча по статусам"},"titles":{"join":"Подключаюсь на встречу по статусам","wait":"Жду конца встречи","store":"Сохраняю расшифровку","gist":"Выделяю суть встречи","notify":"Рассказываю суть в чате"}}. For a clock time, use meeting_now_msk as the real Moscow date and time reference (including «сегодня» and «завтра»). A time such as «в 11:40» with no date means today if that time is still ahead. For «через 10 минут», replace local_start with "delay_minutes":10. For «сейчас», send "delay_minutes":0 to join once the user confirms. Copy a single Telemost or MTS Link URL verbatim from the request or its clarification. Use the user's words for the meeting and all five short step titles. The host starts exactly once, disables the scenario at launch, and uses «Да» on the proposal to authorize joining and transcribing the named meeting. Then use workflow_try and workflow_propose. If there is no meeting URL, or the date or time is missing, uncertain or in the past, ask one short clarifying question before writing. If both the link and time need clarification, ask for both in one question. Never guess or reuse a link from an unrelated chat turn. Do not ask for an end time: the call ending triggers the gist.
 "#;
 
 const SCHEDULE_TASK: &str = r#"
@@ -92,7 +92,8 @@ enum Tool {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MeetingRequest {
-    local_start: String,
+    local_start: Option<String>,
+    delay_minutes: Option<u32>,
     link: String,
     title: String,
 }
@@ -149,15 +150,21 @@ pub(super) async fn author(
         .map(|link| host.chat.authored_turn_target(actor, link, before))
         .transpose()?
         .flatten();
-    if let Some(target) = &target {
+    let quoted_meeting_link = if let Some(target) = &target {
         if host.chat.authored_turn_replaced(target.source)? {
             return Ok(Some(
                 "У этого правила есть более новая карточка. Ответьте на неё, чтобы внести правку."
                     .into(),
             ));
         }
-        host.attributed_chat_flow(&target.snapshot)?;
-    }
+        let flow = host.attributed_chat_flow(&target.snapshot)?;
+        match &flow.trigger {
+            Trigger::Once { inputs, .. } if meeting::supports(&flow) => inputs.get("link").cloned(),
+            _ => None,
+        }
+    } else {
+        None
+    };
     let zone = host.chat_schedule_zone();
     let meeting_zone = host.chat_meeting_zone();
     let mut task = TASK.to_owned();
@@ -174,16 +181,18 @@ pub(super) async fn author(
     }
     if meeting_zone.is_some() {
         task.push_str(MEETING_TASK);
+        task.push_str(" Treat «прямо сейчас» exactly like «сейчас». If the user changes a previous proposal to now, use delay_minutes:0 even if the previous card displays another date. Ask only for a genuinely missing link or meeting detail. When speaking to the user about an external meeting, use real Moscow time and keep workspace clocks and dates out of the reply.");
     }
     if zone.or(meeting_zone).is_some() {
-        task.push_str(" Use now_local as the reference for the user's local date and time, including «сегодня», «завтра», and explicit offsets such as «через 10 минут».");
+        task.push_str(" For scenarios other than joining an online meeting, use now_local as the reference for the user's local date and time, including «сегодня», «завтра», and explicit offsets such as «через 10 минут».");
     }
     let change = ChatChange::from_trusted_chat(&user.id.0.to_string(), "Chat workflow request")?;
     let replay = replay(host).await?;
     let mut inputs = context;
-    if let Some(zone) = zone.or(meeting_zone) {
-        let now = chrono::DateTime::from_timestamp_millis(user.at_ms.parse()?)
-            .ok_or("invalid authoring clock")?;
+    let request_ms: i64 = user.at_ms.parse()?;
+    if let Some(zone) = zone {
+        let now =
+            chrono::DateTime::from_timestamp_millis(request_ms).ok_or("invalid authoring clock")?;
         inputs.insert(
             "now_local".into(),
             Value::Text(format!(
@@ -191,6 +200,18 @@ pub(super) async fn author(
                 now.with_timezone(&zone).to_rfc3339()
             )),
         );
+    }
+    if let Some(zone) = meeting_zone {
+        let now = chrono::DateTime::from_timestamp_millis(request_ms - host.clock.offset_ms())
+            .ok_or("invalid meeting clock")?;
+        inputs.insert(
+            "meeting_now_msk".into(),
+            Value::Text(now.with_timezone(&zone).to_rfc3339()),
+        );
+        if let Some(link) = &quoted_meeting_link {
+            inputs.insert("meeting_link_from_reply".into(), link.clone());
+            task.push_str(" For a time correction to the quoted meeting proposal, reuse meeting_link_from_reply.");
+        }
     }
     inputs.insert(
         "registry".into(),
@@ -246,6 +267,7 @@ pub(super) async fn author(
         user,
         actor,
         target,
+        quoted_meeting_link,
         edit,
         zone,
         change,
@@ -322,6 +344,7 @@ struct Turn<'a> {
     user: &'a ChatMessage,
     actor: &'a str,
     target: Option<AuthoredTurn>,
+    quoted_meeting_link: Option<Value>,
     edit: Option<crate::authored_workflows::WorkflowSnapshot>,
     zone: Option<chrono_tz::Tz>,
     change: ChatChange,
@@ -533,23 +556,33 @@ impl Turn<'_> {
                 "scheduled meeting capture is unavailable for this account",
             ));
         };
-        let Ok(local) =
-            chrono::NaiveDateTime::parse_from_str(&meeting.local_start, "%Y-%m-%dT%H:%M")
-        else {
-            return Ok(error(
-                "local_start must be a clear local date and time (YYYY-MM-DDTHH:MM); ask if unclear",
-            ));
+        let offset = self.host.clock.offset_ms();
+        let request_ms: i64 = self.user.at_ms.parse()?;
+        let (at_ms, on_approval) = match (&meeting.local_start, meeting.delay_minutes) {
+            (Some(start), None) => {
+                let Ok(local) = chrono::NaiveDateTime::parse_from_str(start, "%Y-%m-%dT%H:%M")
+                else {
+                    return Ok(error(
+                        "local_start must be Moscow date and time (YYYY-MM-DDTHH:MM)",
+                    ));
+                };
+                let Some(at) = local.and_local_timezone(zone).single() else {
+                    return Ok(error("the local time is ambiguous or does not exist"));
+                };
+                (at.timestamp_millis() + offset, false)
+            }
+            (None, Some(minutes)) => (request_ms + i64::from(minutes) * 60_000, minutes == 0),
+            _ => return Ok(error("supply either local_start or delay_minutes")),
         };
-        let Some(at) = local.and_local_timezone(zone).single() else {
-            return Ok(error(
-                "the local time is ambiguous or does not exist; ask for an unambiguous time",
-            ));
-        };
-        if at.timestamp_millis() <= self.host.clock.now_ms() {
+        if !on_approval && at_ms <= self.host.clock.now_ms() {
             return Ok(error(
                 "the requested time has passed; ask for a future time",
             ));
         }
+        let at = chrono::DateTime::from_timestamp_millis(at_ms)
+            .ok_or("invalid scheduled meeting time")?
+            .with_timezone(&zone)
+            .fixed_offset();
         if meeting::STEPS
             .iter()
             .any(|step| !titles.contains_key(*step))
@@ -559,7 +592,7 @@ impl Turn<'_> {
             ));
         }
         let title = meeting.title.trim();
-        let Some(inputs) = meeting::join_inputs(at.fixed_offset(), &meeting.link, title) else {
+        let Some(inputs) = meeting::join_inputs(at, &meeting.link, title) else {
             return Ok(error(
                 "a valid meeting title and a Telemost or MTS Link URL are required",
             ));
@@ -569,12 +602,10 @@ impl Turn<'_> {
                 "the meeting URL must come from the user; ask for the link if missing",
             ));
         }
+        let timing = meeting::timing_label(at, offset, on_approval);
         self.write_flow(
-            meeting::flow(at.fixed_offset(), inputs, titles),
-            Some(&format!(
-                "Одна встреча «{title}» · {}",
-                at.format("%d.%m.%Y %H:%M %:z")
-            )),
+            meeting::flow(at, on_approval, inputs, titles),
+            Some(&format!("Одна встреча «{title}» · {timing}")),
         )
     }
 
@@ -591,13 +622,18 @@ impl Turn<'_> {
         if names_link(self.user) {
             return Ok(true);
         }
+        if matches!(&self.quoted_meeting_link, Some(Value::Text(quoted)) if quoted == link) {
+            return Ok(true);
+        }
         let history = self
             .host
             .chat
             .history(Some(self.user.position.parse()?), 2)?;
         Ok(matches!(history.messages.as_slice(), [request, reply]
             if names_link(request)
-                && matches!(reply.body, ChatBody::Assistant { .. })
+                && (matches!(reply.body, ChatBody::Assistant { .. })
+                    || reply.body.pages().iter().any(|page| page.card.draft.as_ref()
+                        .is_some_and(|draft| draft.scenario.is_some())))
                 && reply.reply_to.is_some_and(|target| target.message == request.id)))
     }
 

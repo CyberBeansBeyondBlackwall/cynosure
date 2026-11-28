@@ -21,6 +21,10 @@ impl Clock for OffsetClock {
     fn now_ms(&self) -> i64 {
         self.wall.now_ms() + self.offset_ms
     }
+
+    fn offset_ms(&self) -> i64 {
+        self.offset_ms
+    }
 }
 
 /// Install the setting for this copy. On reopen, retain the stored offset.

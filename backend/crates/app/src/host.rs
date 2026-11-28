@@ -1034,7 +1034,9 @@ impl UserHost {
         let step = self.poll_run(run).await?;
         if let Status::AwaitingApproval(request) = step.status
             && request.node == crate::meeting_protocol::join_node()
-            && self.scheduled_meeting_inputs(run)?.as_ref() == Some(&request.inputs)
+            && self
+                .scheduled_meeting(run)?
+                .is_some_and(|meeting| meeting.inputs == request.inputs)
         {
             crate::meeting_protocol::approve_join(self, &request).await?;
         }

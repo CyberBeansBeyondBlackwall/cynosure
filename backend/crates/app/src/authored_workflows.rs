@@ -35,6 +35,11 @@ pub struct WorkflowSnapshot {
     pub document: String,
 }
 
+pub(crate) struct ScheduledMeeting {
+    pub(crate) inputs: cynosure_contract::types::Bindings,
+    pub(crate) approved_at: Option<i64>,
+}
+
 /// One trusted adapter per user. Lookup by full commit only; do not return a
 /// draft, resolve HEAD or parse/re-serialize the original document bytes.
 pub trait WorkflowVersions: Send + Sync {
@@ -179,7 +184,16 @@ impl Installed {
             matches!(node, cynosure_contract::flow::Node::Plugin { node, .. }
                 if node == &crate::meeting_protocol::join_node())
         });
-        if has_meeting_join && !meeting::supports(&checked.flow) {
+        if (has_meeting_join
+            || matches!(
+                checked.flow.trigger,
+                Trigger::Once {
+                    on_approval: true,
+                    ..
+                }
+            ))
+            && !meeting::supports(&checked.flow)
+        {
             return Err(WorkflowError::UnsupportedTrigger(
                 "joining a meeting requires the approved one-shot capture graph",
             )
@@ -392,7 +406,7 @@ impl UserHost {
         };
         self.chat.publish_workflow(
             &authored.config.actor,
-            self.clock.now_ms(),
+            self.clock.as_ref(),
             snapshot,
             checked,
             trial,
@@ -481,21 +495,17 @@ impl UserHost {
         let authored = self.authored_workflows.as_ref()?;
         authored
             .meeting_authoring()
-            .then_some(authored.scheduler_zone)
-            .flatten()
+            .then_some(chrono_tz::Europe::Moscow)
     }
 
-    pub(crate) fn scheduled_meeting_inputs(
-        &self,
-        run: &RunId,
-    ) -> Result<Option<cynosure_contract::types::Bindings>> {
+    pub(crate) fn scheduled_meeting(&self, run: &RunId) -> Result<Option<ScheduledMeeting>> {
         let Some(authored) = &self.authored_workflows else {
             return Ok(None);
         };
         if !authored.meeting_authoring() {
             return Ok(None);
         }
-        let Some(shown) = self
+        let Some((shown, due_ms)) = self
             .chat
             .approved_once_snapshot(&authored.config.actor, run)?
         else {
@@ -503,10 +513,15 @@ impl UserHost {
         };
         let checked = authored.recheck(&shown)?;
         match checked.flow.trigger {
-            Trigger::Once { inputs, .. }
-                if meeting::supports(&serde_json::from_str(&shown.document)?) =>
-            {
-                Ok(Some(inputs))
+            Trigger::Once {
+                inputs,
+                on_approval,
+                ..
+            } if meeting::supports(&serde_json::from_str(&shown.document)?) => {
+                Ok(Some(ScheduledMeeting {
+                    inputs,
+                    approved_at: on_approval.then_some(due_ms),
+                }))
             }
             Trigger::Once { .. } => Ok(None),
             _ => Err(WorkflowError::ChangedSnapshot.into()),
@@ -635,6 +650,9 @@ impl UserHost {
                     let cron = cynosure_base_types::parse_schedule_cron(expression)?;
                     crate::scheduler::next_after(&cron, time_zone.parse()?, last)?
                 }
+                Trigger::Once {
+                    on_approval: true, ..
+                } => last,
                 Trigger::Once { at, .. } => crate::scheduler::once_at_ms(at)?,
                 _ => return Err(WorkflowError::ChangedSnapshot.into()),
             };

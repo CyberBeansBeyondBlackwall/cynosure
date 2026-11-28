@@ -53,7 +53,7 @@ impl ChatStore {
     pub(crate) fn publish_workflow(
         &self,
         actor: &str,
-        at: i64,
+        clock: &dyn cynosure_contract::clock::Clock,
         snapshot: WorkflowSnapshot,
         checked: CheckedFlow,
         trial: Option<String>,
@@ -105,10 +105,10 @@ impl ChatStore {
             } else {
                 Uuid::new_v4()
             });
-            let card = proposal_card(&snapshot, &checked, previous, trial);
+            let card = proposal_card(&snapshot, &checked, previous, trial, clock.offset_ms());
             let msg = self.insert(
                 db,
-                at,
+                clock.now_ms(),
                 ChatBody::Decisions {
                     pages: vec![DecisionPage {
                         id: page,
@@ -555,11 +555,11 @@ impl ChatStore {
         &self,
         actor: &str,
         run: &RunId,
-    ) -> Result<Option<WorkflowSnapshot>> {
+    ) -> Result<Option<(WorkflowSnapshot, i64)>> {
         let db = self.0.lock().expect("chat database lock");
         Ok(db
             .query_row(
-                "SELECT a.name,a.commit_id,a.document
+                "SELECT a.name,a.commit_id,a.document,r.through_ms
                  FROM authored_once_start o JOIN authored_schedule_start r USING(run)
                  JOIN authored_run_pin pin USING(run)
                  JOIN checkpoints c USING(run)
@@ -570,7 +570,7 @@ impl ChatStore {
                    AND pin.name=a.name AND pin.commit_id=a.commit_id
                    AND json_extract(a.document,'$.trigger.kind')='once'",
                 params![run.0, actor],
-                |row| snapshot(row, 0),
+                |row| Ok((snapshot(row, 0)?, row.get(3)?)),
             )
             .optional()?)
     }
@@ -722,7 +722,12 @@ fn record(
     page: Option<&str>,
     trigger: Option<&Trigger>,
 ) -> Result<()> {
-    if let Some(Trigger::Once { at: scheduled, .. }) = trigger {
+    if let Some(Trigger::Once {
+        at: scheduled,
+        on_approval,
+        ..
+    }) = trigger
+    {
         let fired: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM authored_once_start o
              JOIN authored_schedule_start r USING(run)
@@ -734,7 +739,7 @@ fn record(
         )?;
         if action != "enable"
             || page.is_none()
-            || crate::scheduler::once_at_ms(scheduled)? < at
+            || (!on_approval && crate::scheduler::once_at_ms(scheduled)? < at)
             || fired
         {
             return Err(WorkflowError::Stale.into());
@@ -762,6 +767,7 @@ fn proposal_card(
     checked: &CheckedFlow,
     previous: Option<&WorkflowSnapshot>,
     trial: Option<String>,
+    meeting_clock_offset: i64,
 ) -> DecisionCard {
     let title = checked.flow.title.as_deref();
     let question = title.map_or_else(
@@ -792,6 +798,7 @@ fn proposal_card(
             scenario: Some(crate::authored_workflows::scenarios::graph(
                 checked,
                 prior.as_ref(),
+                meeting_clock_offset,
             )),
         }),
         yes_label: "Включить показанную версию".into(),
@@ -1067,7 +1074,7 @@ mod once_tests {
         let propose = |chat: &ChatStore| {
             chat.publish_workflow(
                 ACTOR,
-                at - 2_000,
+                &crate::DemoClock::Fixed(at - 2_000),
                 snapshot.clone(),
                 checked()?,
                 None,
@@ -1126,8 +1133,8 @@ mod once_tests {
         );
         assert!(chat.enabled_schedules(ACTOR)?.is_empty());
         assert_eq!(
-            chat.approved_once_snapshot(ACTOR, &run)?.as_ref(),
-            Some(&snapshot)
+            chat.approved_once_snapshot(ACTOR, &run)?,
+            Some((snapshot.clone(), at))
         );
         assert!(
             chat.approved_once_snapshot("fixture-other", &run)?

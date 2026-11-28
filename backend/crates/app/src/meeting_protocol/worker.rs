@@ -35,7 +35,6 @@ use crate::{Result, UserHost};
 pub struct WorkerConfig {
     root: PathBuf,
     zone: Tz,
-    translate_schedule: bool,
     launcher: Arc<dyn Launcher>,
 }
 
@@ -63,9 +62,7 @@ impl WorkerConfig {
     }
 
     pub fn remote(root: &Path, zone: Tz, queue: &Path) -> Result<Self> {
-        let mut config = Self::new(root, zone, Arc::new(pull::Queue::open(queue)?))?;
-        config.translate_schedule = true;
-        Ok(config)
+        Self::new(root, zone, Arc::new(pull::Queue::open(queue)?))
     }
 
     pub(crate) fn from_env(database: &Path) -> Result<Option<Self>> {
@@ -130,7 +127,6 @@ impl WorkerConfig {
         Ok(Self {
             root,
             zone,
-            translate_schedule: false,
             launcher,
         })
     }
@@ -315,9 +311,11 @@ impl Worker {
     ) -> Result<()> {
         let mut cursor = endpoint.cursor().await?;
         for command in endpoint.read_after(cursor, 16).await? {
-            let workspace_now = host.clock.now_ms();
             let run = &command.invocation().run;
-            let scope = host.scheduled_meeting_inputs(run)?.map(|_| run.clone());
+            let scheduled = host.scheduled_meeting(run)?;
+            let approved_at = scheduled.as_ref().and_then(|meeting| meeting.approved_at);
+            let clock_offset = scheduled.as_ref().map_or(0, |_| host.clock.offset_ms());
+            let scope = scheduled.map(|_| run.clone());
             let config = self.config.clone();
             let packages = packages.clone();
             let endpoint = endpoint.clone();
@@ -328,7 +326,8 @@ impl Worker {
                     &db,
                     command.inputs(),
                     scope.as_ref(),
-                    workspace_now,
+                    clock_offset,
+                    approved_at,
                 );
                 let tx = db.transaction_with_behavior(Immediate)?;
                 let outcome = match result {
@@ -460,10 +459,17 @@ fn submit(
     db: &rusqlite::Connection,
     inputs: &Bindings,
     scope: Option<&RunId>,
-    workspace_now: i64,
+    clock_offset: i64,
+    approved_at: Option<i64>,
 ) -> Result<(String, String)> {
     let mut scheduled = meeting(inputs)?;
     scheduled.in_zone(config.zone);
+    if let Some(approved_at) = approved_at {
+        let delay =
+            chrono::Duration::milliseconds(approved_at - scheduled.start.timestamp_millis());
+        scheduled.start += delay;
+        scheduled.end += delay;
+    }
     let schedule = serde_json::to_string(&scheduled)?;
     let mut digest = Sha256::new();
     digest.update(config.root.as_os_str().as_encoded_bytes());
@@ -481,12 +487,8 @@ fn submit(
     )?;
     if !seen {
         let job_path = config.root.join("jobs").join(format!("{id}.json"));
-        let shift = if config.translate_schedule && scope.is_some() {
-            // Authored scenarios use the workspace clock, which can run on a demo date.
-            chrono::Duration::milliseconds(pull::wall_ms()? - workspace_now)
-        } else {
-            chrono::Duration::zero()
-        };
+        // The shared worker consumes real timestamps. The workspace retains its own timeline.
+        let shift = chrono::Duration::milliseconds(clock_offset);
         write_json(
             &job_path,
             &Job {
@@ -494,8 +496,8 @@ fn submit(
                 platform: scheduled.platform,
                 link: scheduled.link,
                 title: scheduled.title,
-                scheduled_start: (scheduled.start + shift).to_rfc3339(),
-                expected_end: (scheduled.end + shift).to_rfc3339(),
+                scheduled_start: (scheduled.start - shift).to_rfc3339(),
+                expected_end: (scheduled.end - shift).to_rfc3339(),
             },
             true,
         )?;

@@ -390,7 +390,7 @@ To test a meeting scheduled from chat on a published regular-day checkpoint,
 copy the database into a linked worktree's ignored `tmp/` and provision a
 private worker directory there. Use `just serve-published-morning-meetings`
 with the copy, trusted Git executable, worker directory and Chrome seccomp
-profile. This mode uses the account time zone and real wall time. Ask in
+profile. This mode uses real wall time. Ask in
 chat to join a specific meeting and send a gist. The proposal shows the
 one-time date and the steps, and «Да» authorizes that version's join. The
 scenario disables itself when the scheduler starts it. After capture, the
@@ -415,8 +415,10 @@ request in the primary user's web chat. Starting with the same invitation
 resumes the same request. Pending jobs survive a stand restart. An expired heartbeat makes a job
 claimable again. The worker uploads transcript and metadata. A complete
 package publishes one meeting event, and a partial package is retained for
-diagnosis. In demo workspaces, schedule relative to the time displayed in
-the app. Capture runs after that same amount of wall-clock time.
+diagnosis. Chat meeting proposals show real Moscow time even in demo
+workspaces. A delay is measured from the request, and «сейчас» joins once
+approved. The workspace scheduler uses its own clock and sends real
+timestamps to the worker.
 
 ### Recording a demo take
 
