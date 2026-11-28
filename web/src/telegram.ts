@@ -110,8 +110,9 @@ export async function openTelegram() {
     if (bridge.isActive !== false)
       telegram.WebView?.postEvent?.("web_app_request_viewport");
   };
-  const activate = () => {
-    if (bridge.isExpanded !== true) bridge.expand?.();
+  const activate = (initial = false) => {
+    // Before the first viewport report the SDK assumes it is expanded.
+    if (initial || bridge.isExpanded !== true) bridge.expand?.();
     if (bridge.isVersionAtLeast?.("7.7") !== false)
       bridge.disableVerticalSwipes?.();
     syncTheme();
@@ -127,7 +128,7 @@ export async function openTelegram() {
     ["viewportChanged", syncLayout],
     ["safeAreaChanged", syncLayout],
     ["contentSafeAreaChanged", syncLayout],
-    ["activated", activate],
+    ["activated", () => activate()],
     ["deactivated", syncLayout],
   ] as const;
   for (const [event, sync] of events) bridge.onEvent?.(event, sync);
@@ -140,7 +141,7 @@ export async function openTelegram() {
     window.removeEventListener("focus", syncVisibility);
     for (const [event, sync] of events) bridge.offEvent?.(event, sync);
   };
-  activate();
+  activate(true);
   bridge.ready?.();
   const verified =
     typeof bridge.initData === "string" && bridge.initData

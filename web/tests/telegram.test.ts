@@ -44,7 +44,11 @@ test("Telegram refreshes viewport dimensions across lifecycle events", async () 
     const app = await openTelegram();
     expect(app).not.toBeNull();
     expect(height()).toBe("844px");
-    expect(calls.splice(0)).toEqual(["disableSwipes", requestViewport]);
+    expect(calls.splice(0)).toEqual([
+      "expand",
+      "disableSwipes",
+      requestViewport,
+    ]);
 
     bridge.isActive = false;
     bridge.isExpanded = false;
