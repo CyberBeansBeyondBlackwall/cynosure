@@ -53,7 +53,7 @@ button.todo-box {
   border-color: transparent;
   color: var(--paper);
 }
-.todo-row[data-state="dropped"] .todo-text {
+.todo-row[data-state="dropped"] .todo-body {
   text-decoration: line-through;
 }
 button.todo-drop {
