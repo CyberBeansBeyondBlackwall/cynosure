@@ -53,11 +53,11 @@ pub struct PriorMailEvidence {
     pub excerpt: String,
 }
 
-/// The host may provide static corrective feedback for a repairable typed answer.
+/// The host may provide corrective feedback for a repairable typed answer.
 /// Identity/authority violations must not supply feedback.
 pub struct FinalRejection {
     pub code: &'static str,
-    pub feedback: Option<&'static str>,
+    pub feedback: Option<std::borrow::Cow<'static, str>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]

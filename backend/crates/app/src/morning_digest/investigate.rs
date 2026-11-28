@@ -15,6 +15,7 @@ use cynosure_contract::{
     slot::{Slot, SlotChange, SlotName},
     think::{Effort, Think, ThinkRequest, ThinkSpec},
     types::{EntityId, Type, Value},
+    widget::{WidgetCode, WidgetDiagnostic},
 };
 use cynosure_llm_client::{
     FinalRejection, ModelStep, Step, StepFuture, ThinkError, ToolMode, ToolTurn,
@@ -63,7 +64,7 @@ Return, in Russian:
   - card: required only for a decision with mail_card_source, otherwise null. Use the original subject and excerpt, prepared request and memory to recover its wording. Use the displayed requester for grammatical number. Read relevant memory entities to link them. If the request already describes all important facts, return null for caption.
 - include: what must reach the summary today and why (subject and reason).
 - exclude: what you considered and leave out of the summary, and why: routine, already done, a duplicate of another item, nothing to do.
-Never invent people, ids or facts; say in the picture what you could not find.";
+Never invent people, ids or facts; say in the picture what you could not find. Return the full investigation, including every input decision id exactly once, even after feedback about a single card.";
 
 pub(crate) fn spec() -> ThinkSpec {
     ThinkSpec {
@@ -154,13 +155,14 @@ impl Draft {
 }
 
 /// Why a draft cannot be used, as feedback the model can act on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Problem {
     Decisions,
     UnknownEntity,
     Outcome,
     Waits,
-    MailCard,
+    MailCards(Vec<WidgetDiagnostic>),
+    MailCardCheck,
 }
 
 impl Problem {
@@ -178,10 +180,20 @@ impl Problem {
                 "morning_draft_outcome",
                 "\nAn outcome was empty, longer than one short line, pointed at the decision's own letter, or a decision had more than eight outcomes. Return the whole draft again.",
             ),
-            Self::MailCard => (
-                "invalid_morning_mail_card",
-                "\nFor each decision with mail_card_source, repair its card using the mail card rules. Use a concrete action-question, valid memory entity IDs and null for a redundant caption. Return the whole draft again.",
-            ),
+            Self::MailCards(issues) => {
+                let mut rejection =
+                    mail_card::reject_diagnostics("invalid_morning_mail_card", &issues);
+                if let Some(feedback) = &mut rejection.feedback {
+                    feedback.to_mut().push_str("\nThe decisions array must still include every pending decision from candidates exactly once. Use the decision IDs in the diagnostics to locate the affected cards.");
+                }
+                return rejection;
+            }
+            Self::MailCardCheck => {
+                return FinalRejection {
+                    code: "morning_mail_card_check",
+                    feedback: None,
+                };
+            }
             Self::Waits => (
                 "morning_draft_waits",
                 "\nwaits_for named an unknown decision, the decision itself, or formed a cycle. Return the whole draft again.",
@@ -189,7 +201,7 @@ impl Problem {
         };
         FinalRejection {
             code,
-            feedback: Some(feedback),
+            feedback: Some(feedback.into()),
         }
     }
 }
@@ -242,14 +254,27 @@ pub(crate) fn check(
             letters.insert(decision.id.as_str(), canonical(letter)?);
         }
     }
-    for finding in &draft.decisions {
+    let mut issues = Vec::new();
+    for (index, finding) in draft.decisions.iter().enumerate() {
         let decision = pending[finding.id.as_str()];
         match (&decision.mail_card_source, &finding.card) {
-            (Some(_), Some(card)) => card
-                .check(reader, decision.request.as_deref().unwrap_or_default())
-                .map_err(|_| Problem::MailCard)?,
+            (Some(_), Some(card)) => {
+                let found = card
+                    .diagnostics(reader, decision.request.as_deref().unwrap_or_default())
+                    .map_err(|_| Problem::MailCardCheck)?;
+                issues.extend(found.into_iter().map(|mut issue| {
+                    issue.pointer = format!("/decisions/{index}{}", issue.pointer);
+                    issue.message = format!("Decision {}. {}", finding.id, issue.message);
+                    issue
+                }));
+            }
             (None, None) => {}
-            _ => return Err(Problem::MailCard),
+            (Some(_), None) | (None, Some(_)) => issues.push(WidgetDiagnostic {
+                code: WidgetCode::DecisionQuestion,
+                pointer: format!("/decisions/{index}/card"),
+                message: format!("Decision {}. A card is required when the candidate has mail_card_source. Otherwise return null.", finding.id),
+                hint: None,
+            }),
         }
         if finding.outcomes.len() > MAX_OUTCOMES {
             return Err(Problem::Outcome);
@@ -270,6 +295,9 @@ pub(crate) fn check(
                 return Err(Problem::Waits);
             }
         }
+    }
+    if !issues.is_empty() {
+        return Err(Problem::MailCards(issues));
     }
     if cyclic(draft) {
         return Err(Problem::Waits);

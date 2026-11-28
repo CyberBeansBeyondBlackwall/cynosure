@@ -540,7 +540,7 @@ async fn observed_responses_recovers_with_same_mail_evidence_and_meters_each_tur
             if *value == Value::Bool(false) {
                 return Err(FinalRejection {
                     code: "unsupported_fixture_answer",
-                    feedback: Some("\nThe evidence supports a positive answer."),
+                    feedback: Some("\nThe evidence supports a positive answer.".into()),
                 });
             }
             Ok(())

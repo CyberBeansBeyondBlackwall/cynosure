@@ -1088,6 +1088,10 @@ button.todo-drop:not(:focus-visible) {
 }
 
 @media (max-width: 480px) {
+  .chat-question h3 {
+    font-size: 1rem;
+  }
+
   .delta-values .fields > div {
     grid-template-columns: 1fr;
   }

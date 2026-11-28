@@ -778,7 +778,7 @@ fn validate(
         return Err(FinalRejection {
             code: "ambiguous_mail_sender",
             feedback: Some(
-                "\nThe previous result attributed the sender to multiple observed entities. Return at most one supported sender link; omit the sender link if the evidence does not distinguish one.",
+                "\nThe previous result attributed the sender to multiple observed entities. Return at most one supported sender link; omit the sender link if the evidence does not distinguish one.".into(),
             ),
         });
     }
@@ -786,7 +786,7 @@ fn validate(
         return Err(FinalRejection {
             code: "invalid_summary_or_intent_text",
             feedback: Some(
-                "\nThe previous result had an empty summary or exceeded the text limits. Return a nonempty summary and keep summary and intent message at most 1600 characters each.",
+                "\nThe previous result had an empty summary or exceeded the text limits. Return a nonempty summary and keep summary and intent message at most 1600 characters each.".into(),
             ),
         });
     }
@@ -803,7 +803,12 @@ fn validate(
             {
                 return Err(mail_card::reject());
             }
-            card.check(&reader, message)?;
+            let issues = card
+                .diagnostics(&reader, message)
+                .map_err(|_| reject("mail_card_check"))?;
+            if !issues.is_empty() {
+                return Err(mail_card::reject_diagnostics("invalid_mail_card", &issues));
+            }
         }
         (Intent::Decision(_) | Intent::Starter(_), None) | (_, Some(_)) => {
             return Err(mail_card::reject());

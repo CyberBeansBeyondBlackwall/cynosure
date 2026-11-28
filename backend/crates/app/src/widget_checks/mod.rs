@@ -311,10 +311,111 @@ pub fn mail_card(
             ),
         );
     }
+    let length = title.chars().count();
+    if length > 60 {
+        checker.push(
+            WidgetCode::DecisionQuestion,
+            "/card/question".into(),
+            &format!("The title has {length} characters. The limit is 60."),
+            Some("Keep the action and its object. Move supporting details into the message or omit them if already visible."),
+        );
+    }
+    if has_second_clause(&title) {
+        checker.push(
+            WidgetCode::DecisionQuestion,
+            "/card/question".into(),
+            "The title contains a second clause.",
+            Some("Ask one question about one action and its object. Put the follow-up action or explanation in the message."),
+        );
+    }
     if let Some(caption) = caption {
         checker.caption("/card/extra", caption, &[&title, message])?;
+        let shown = flat(caption);
+        if !repeats(&shown, &title) && !repeats(&shown, message) && repeats_quantity(&title, &shown)
+        {
+            checker.push(
+                WidgetCode::RepeatedCaption,
+                "/card/extra".into(),
+                "A date or quantity in the caption is already in the title.",
+                Some("Keep each detail in one place. Omit the caption if it adds no decision-relevant fact."),
+            );
+        }
     }
     Ok(checker.out)
+}
+
+fn has_second_clause(title: &str) -> bool {
+    let mut quote_depth: usize = 0;
+    let outside_quotes: String = title
+        .chars()
+        .filter(|ch| match ch {
+            '«' => {
+                quote_depth += 1;
+                false
+            }
+            '»' => {
+                quote_depth = quote_depth.saturating_sub(1);
+                false
+            }
+            _ => quote_depth == 0,
+        })
+        .collect();
+    let body = outside_quotes
+        .trim()
+        .strip_suffix('?')
+        .unwrap_or(&outside_quotes);
+    let mut chars = body.chars().peekable();
+    let mut previous = ' ';
+    while let Some(ch) = chars.next() {
+        if matches!(ch, '?' | '!' | ';' | '—')
+            || (matches!(ch, ',' | ':')
+                && !(previous.is_ascii_digit() && chars.peek().is_some_and(char::is_ascii_digit)))
+        {
+            return true;
+        }
+        previous = ch;
+    }
+    if body
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .windows(2)
+        .any(|pair| {
+            let Some(word) = pair[0].strip_suffix('.') else {
+                return false;
+            };
+            word.chars().count() > 1
+                && !["тыс", "млн", "руб", "им", "ул", "г"].contains(&word)
+                && pair[1].starts_with(char::is_uppercase)
+        })
+    {
+        return true;
+    }
+    let mut tokens = words(body).peekable();
+    while let Some(word) = tokens.next() {
+        if matches!(word.as_str(), "и" | "или" | "либо")
+            && tokens.peek().is_some_and(|next| {
+                ["ть", "ти", "чь", "ться", "тись", "чься"]
+                    .iter()
+                    .any(|end| next.ends_with(end))
+                    && !["ость", "часть", "сеть", "печать"]
+                        .iter()
+                        .any(|end| next.ends_with(end))
+            })
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Catch a repeated date or quantity even in a caption with additional facts.
+fn repeats_quantity(title: &str, caption: &str) -> bool {
+    let title = content(title);
+    let caption = content(caption);
+    let digit = |word: &String| word.chars().all(|ch| ch.is_ascii_digit());
+    caption.windows(2).any(|pair| {
+        (digit(&pair[0]) || digit(&pair[1])) && title.windows(2).any(|other| other == pair)
+    })
 }
 
 /// A decision page as shown in a carousel; `pointer` is its root.

@@ -196,7 +196,7 @@ impl MemoryThink {
                     request
                         .spec
                         .task
-                        .push_str(reject.feedback.expect("feedback for a repair"));
+                        .push_str(&reject.feedback.expect("feedback for a repair"));
                     context.responses.truncate(response_count);
                     continue;
                 }

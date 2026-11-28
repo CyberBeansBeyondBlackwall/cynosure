@@ -9,7 +9,23 @@ use uuid::Uuid;
 
 use crate::widget_checks::{self, Entities};
 
-pub(crate) const PROMPT: &str = "For the mail card, return question as ordered parts, each with text and an optional entity ID. The parts concatenate exactly, so keep spaces and punctuation at part boundaries. Start with a Russian infinitive and name the concrete action and object the manager is being asked to agree to, e.g. «Согласовать оффер Сергею К.?» or «Согласовать скидку 12% «Ромашка-Ритейл»?». Keep material terms. Never title it «Проверить письмо?» or describe the internal review step. Link the inflected names of relevant people, meetings or tasks using their exact observed memory IDs, and use null when no such entity exists. Caption is optional: one short line with a fact that matters for the decision and is absent from the visible request and the question, otherwise null. requester_plural is the grammatical number of the original sender's display name: true for plurals like «Организаторы конференции», false for singular people or singular organization names like «Команда проекта».";
+pub(crate) const PROMPT: &str = "
+For a mail card, write a question the manager can scan at 390 px in at most two lines.
+Use at most 60 characters total, including spaces and the final question mark. Start with a Russian infinitive. Name only the action the main button agrees to and its concrete object. Use one clause. Avoid generic review titles like «Проверить письмо?».
+Keep a short date, amount or name in the question only when it identifies the action or its object. Put supporting amounts, dates, deliverables and scope in the visible message. Default to null for caption. Use it only for a decision-relevant fact missing from both the question and the visible message, short enough for one grey line.
+Examples:
+• Согласовать оффер Сергею К.?
+• Подтвердить «Ромашка-Ритейл» запуск до 25 декабря?
+• Поручить Ольге КП для «ТехноСтроя»?
+• Выступить на конференции 18 февраля?
+• Согласовать отпуск Ирины Т. 20–30 декабря?
+• Перенести 600 тыс. ₽ с маркетинга на партнёров?
+• Сдвинуть тезисы к совету директоров на 15 декабря?
+• Разобрать жалобу «ТехноСтроя» на планёрке?
+• Дать Сергею К. доступ к CRM?
+Return question as ordered parts. They concatenate exactly, so preserve spaces and punctuation at part boundaries. Link inflected names of relevant people, meetings or tasks by their exact observed memory IDs. Use null for entity when no matching entity was observed.
+Set requester_plural to the grammatical number of the displayed original sender. Use true for «Организаторы конференции» and false for singular people or «Команда проекта».
+Before returning, count the characters in each joined question and shorten any over 60. Check that each question contains one clause and any caption adds a new fact.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct MailCard {
@@ -46,7 +62,7 @@ pub(crate) fn schema() -> Type {
 pub(crate) fn reject() -> FinalRejection {
     FinalRejection {
         code: "invalid_mail_card",
-        feedback: Some(PROMPT),
+        feedback: Some(PROMPT.into()),
     }
 }
 
@@ -66,25 +82,50 @@ impl MailCard {
             .collect()
     }
 
-    pub(crate) fn check(
+    pub(crate) fn diagnostics(
         &self,
         entities: &dyn Entities,
         message: &str,
-    ) -> std::result::Result<(), FinalRejection> {
+    ) -> crate::Result<Vec<cynosure_contract::widget::WidgetDiagnostic>> {
         let caption = self.caption.as_ref().map(plain);
-        if widget_checks::mail_card(entities, &self.question(), caption.as_ref(), message)
-            .is_ok_and(|issues| issues.is_empty())
-        {
-            Ok(())
-        } else {
-            Err(reject())
+        let mut issues =
+            widget_checks::mail_card(entities, &self.question(), caption.as_ref(), message)?;
+        for issue in &mut issues {
+            if issue.pointer.starts_with("/card/extra") {
+                issue.pointer = "/card/caption".into();
+            } else if let Some(path) = issue.pointer.strip_suffix("/label") {
+                issue.pointer = format!("{path}/text");
+            } else if let Some(path) = issue.pointer.strip_suffix("/id") {
+                issue.pointer = format!("{path}/entity");
+            }
         }
+        Ok(issues)
     }
 
     pub(crate) fn apply(&self, page: &mut DecisionPage) {
         page.card.question = self.question();
         page.card.extra = self.caption.as_ref().map(plain);
         page.requester_plural = Some(self.requester_plural);
+    }
+}
+
+pub(crate) fn reject_diagnostics(
+    code: &'static str,
+    issues: &[cynosure_contract::widget::WidgetDiagnostic],
+) -> FinalRejection {
+    FinalRejection {
+        code,
+        feedback: Some(
+            format!(
+                "\nReturn a complete replacement answer that meets the original schema and includes every required item. Correct these fields in that answer:\n{}",
+                issues
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            )
+            .into(),
+        ),
     }
 }
 

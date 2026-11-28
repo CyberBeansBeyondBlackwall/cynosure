@@ -574,3 +574,37 @@ fn mail_title_asks_about_a_concrete_action() {
         &[(WidgetCode::RepeatedCaption, "/card/extra")],
     );
 }
+
+#[test]
+fn mail_titles_check_visible_length_clauses_and_repeated_details() {
+    let at_limit = format!("Согласовать {}?", "я".repeat(47));
+    assert_eq!(at_limit.chars().count(), 60);
+    expect(
+        &mail_card(&known(), &plain(&at_limit), None, "").unwrap(),
+        &[],
+    );
+    for invalid in [
+        at_limit.replacen('?', "я?", 1),
+        "Согласовать оффер, чтобы Сергей вышел в июне?".into(),
+        "Подготовить и согласовать КП для клиента?".into(),
+        "Согласовать оффер. Дать доступ к CRM?".into(),
+    ] {
+        expect(
+            &mail_card(&known(), &plain(invalid), None, "").unwrap(),
+            &[(WidgetCode::DecisionQuestion, "/card/question")],
+        );
+    }
+
+    let title = plain("Перенести созвон с Ириной Т. на 20 декабря?");
+    expect(&mail_card(&known(), &title, None, "").unwrap(), &[]);
+    expect(
+        &mail_card(
+            &known(),
+            &title,
+            Some(&plain("20 декабря утром клиент пришлёт смету")),
+            "",
+        )
+        .unwrap(),
+        &[(WidgetCode::RepeatedCaption, "/card/extra")],
+    );
+}

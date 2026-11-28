@@ -9,7 +9,7 @@ use cynosure_contract::{
 use cynosure_memory_store::{MemoryReader, SlotFilter, SlotLookup};
 
 use super::{DigestDay, DigestMeeting, DigestOverdue};
-use crate::{Result, mail};
+use crate::{Result, mail, widget_checks};
 
 pub(super) fn timestamp(fields: &Bindings, key: &str) -> Result<DateTime<Utc>> {
     let Some(Value::Time(at)) = fields.get(key) else {
@@ -259,7 +259,15 @@ pub(super) async fn candidates(
             let original = &e.original;
             asked_by.insert(original.letter_source.clone(), id.clone());
             decision.requester = original.requester().map(Into::into);
-            if page.requester_plural.is_none() {
+            if page.requester_plural.is_none()
+                || !widget_checks::mail_card(
+                    &reader,
+                    &page.card.question,
+                    page.card.extra.as_ref(),
+                    decision.request.as_deref().unwrap_or_default(),
+                )?
+                .is_empty()
+            {
                 decision.mail_card_source =
                     Some(format!("{}\n{}", original.subject, original.body_excerpt));
             }
