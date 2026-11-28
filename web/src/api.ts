@@ -1,5 +1,4 @@
 import type {
-  ApiError,
   EntityDetail,
   EntityPage,
   Source,
@@ -10,22 +9,36 @@ import { apiPath, inTelegram } from "./web-context";
 
 export type Result<T> =
   | { ok: true; value: T; headers?: Headers }
-  | { ok: false; status: number; message: string; headers?: Headers };
-export const failure = (status: number, message: string): Result<never> => ({
+  | { ok: false; status: number; headers?: Headers };
+export const failure = (status: number, headers?: Headers): Result<never> => ({
   ok: false,
   status,
-  message,
+  headers,
 });
+
+export const retryable = (status: number) =>
+  status === 0 ||
+  status === 408 ||
+  status === 425 ||
+  status === 429 ||
+  status >= 500;
+export const retryDelay = (attempt: number) =>
+  Math.min(30_000, 1000 * 2 ** attempt);
+
+type RequestOptions = Pick<RequestInit, "signal" | "headers"> & {
+  readOnly?: boolean;
+  onRetry?: () => void;
+};
 
 // Only the same-origin Rust app produces these DTOs. Dynamic JSON values stay
 // JSON throughout rendering; no response is ever inserted as HTML.
-export async function request<T>(
-  path: `/api/${string}`,
+async function fetchResult<T>(
+  path: string,
   body?: object,
-  options?: Pick<RequestInit, "signal" | "headers">,
+  options?: RequestOptions,
 ): Promise<Result<T>> {
   try {
-    const r = await fetch(apiPath(path), {
+    const r = await fetch(path, {
       ...(inTelegram && { mode: "same-origin", redirect: "error" }),
       cache: "no-store",
       signal: options?.signal,
@@ -36,35 +49,43 @@ export async function request<T>(
         body: JSON.stringify(body),
       }),
     });
-    if (!r.ok) {
-      const error: Partial<ApiError> | null = inTelegram
-        ? null
-        : await r.json().catch(() => null);
-      const message = inTelegram
-        ? r.status === 401 || r.status === 403
-          ? "Не удалось подтвердить доступ к приложению."
-          : "Не удалось выполнить запрос. Попробуйте ещё раз."
-        : typeof error?.error === "string"
-          ? error.error
-          : `HTTP ${r.status}`;
-      return {
-        ok: false,
-        status: r.status,
-        message,
-        headers: r.headers,
-      };
-    }
+    if (!r.ok) return failure(r.status, r.headers);
     return {
       ok: true,
       headers: r.headers,
       value: r.status === 204 ? undefined : await r.json(),
     };
   } catch (error) {
-    return failure(
-      error instanceof SyntaxError ? 502 : 0,
-      "Не удалось получить ответ от приложения.",
-    );
+    return failure(error instanceof SyntaxError ? 502 : 0);
   }
+}
+
+export async function request<T>(
+  path: `/api/${string}`,
+  body?: object,
+  options?: RequestOptions,
+): Promise<Result<T>> {
+  const url = apiPath(path);
+  // The durable outbox owns write retries and preserves the action ID on replay.
+  if (body && !options?.readOnly) return fetchResult<T>(url, body, options);
+  const read = () =>
+    fetchResult<T>(url, body, {
+      ...options,
+      signal: options?.signal ?? AbortSignal.timeout(10_000),
+    });
+  let result = await read();
+  for (
+    let attempt = 0;
+    attempt < 2 && !result.ok && retryable(result.status);
+    attempt++
+  ) {
+    if (options?.signal?.aborted) break;
+    options?.onRetry?.();
+    await new Promise((resolve) => setTimeout(resolve, retryDelay(attempt)));
+    if (options?.signal?.aborted) break;
+    result = await read();
+  }
+  return result;
 }
 
 export function get<T>(

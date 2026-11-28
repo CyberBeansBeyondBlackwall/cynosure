@@ -1,7 +1,7 @@
 import { h, type VNode } from "snabbdom";
 import { type Result, request } from "./api";
 import { sectionTitle } from "./chat-cards";
-import { alert, button, muted } from "./ui";
+import { button, loadFeedback, muted } from "./ui";
 import "./assistant-profile.css";
 
 export type ProfileSection = "instructions" | "rules";
@@ -54,7 +54,7 @@ export function profileUnavailable(
   if (result.ok) return [];
   return result.status === 404
     ? [muted("Настройки ассистента не подключены.")]
-    : [alert(result.message), button("Повторить загрузку", retry)];
+    : [loadFeedback(result.status), button("Повторить загрузку", retry)];
 }
 
 export function learnedRules(text: string, editRule: (index: number) => void) {

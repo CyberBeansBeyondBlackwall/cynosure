@@ -8,7 +8,7 @@ import type {
   TodoStatus,
   WorkflowRuleUpdate,
 } from "../generated/api";
-import type { Result } from "./api";
+import { type Result, retryable, retryDelay } from "./api";
 import type { ProfileAction, ProfileSection } from "./assistant-profile";
 
 export const scopeHeader = "x-cynosure-outbox-scope";
@@ -225,7 +225,7 @@ export function chatOutbox(
   let working = false;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let notice: ReturnType<typeof setTimeout> | undefined;
-  let backoff = 1000;
+  let retryAttempt = 0;
   let wasOffline = !navigator.onLine;
   const lock = <T>(name: string, apply: () => T) =>
     navigator.locks
@@ -347,14 +347,7 @@ export function chatOutbox(
             accountChanged(result.headers?.get(retiredScopeHeader) ?? null);
             break;
           }
-          if (
-            !result.ok &&
-            (result.status === 0 ||
-              result.status === 408 ||
-              result.status === 425 ||
-              result.status === 429 ||
-              result.status >= 500)
-          ) {
+          if (!result.ok && retryable(result.status)) {
             if (
               head.kind === "decision" &&
               head.due !== undefined &&
@@ -372,11 +365,10 @@ export function chatOutbox(
             retry = setTimeout(() => {
               retry = undefined;
               void flush();
-            }, backoff);
-            backoff = Math.min(30_000, backoff * 2);
+            }, retryDelay(retryAttempt++));
             break;
           }
-          backoff = 1000;
+          retryAttempt = 0;
           await update((rows) => {
             const rejected = new Set<string>();
             return rows.flatMap((row) => {
@@ -407,7 +399,7 @@ export function chatOutbox(
   function online() {
     clearTimeout(retry);
     retry = undefined;
-    backoff = 1000;
+    retryAttempt = 0;
     notify();
     void flush();
   }

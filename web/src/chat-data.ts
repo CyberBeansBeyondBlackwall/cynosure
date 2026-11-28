@@ -18,7 +18,9 @@ export const chatApi = {
   automation: () => get<AutomationRule | null>("chat/automation", {}),
   workflowRules: () => get<WorkflowRule[]>("workflows/rules", {}),
   offer: (target: ChatLink) =>
-    request<AutomationCase | null>("/api/chat/automation/offer", target),
+    request<AutomationCase | null>("/api/chat/automation/offer", target, {
+      readOnly: true,
+    }),
   ruleLinks: (id: string) =>
     get<number[]>(`chat/automation/links/${encodeURIComponent(id)}`, {}),
   history: (before: string | null, options?: RequestOptions) =>

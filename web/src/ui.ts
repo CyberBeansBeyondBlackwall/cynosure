@@ -35,6 +35,20 @@ export const linkEntity = (id: string, label = id) =>
 export const muted = (text: string) => h("p.muted", text);
 export const alert = (text: string) =>
   h("p.feedback.error", { attrs: { role: "alert" } }, text);
+export type LoadState = number | "opening" | "retrying";
+type LoadContext = { open?: boolean; missing?: string };
+function loadMessage(state: LoadState, context: LoadContext) {
+  if (state === "opening") return "Открываю…";
+  const action = context.open ? "открыть" : "загрузить";
+  if (state === "retrying") return `Не получилось ${action}, пробую ещё раз…`;
+  if (state === 401 || state === 403)
+    return "Не удалось подтвердить доступ к приложению.";
+  if (state === 404 && context.missing) return context.missing;
+  return `Не получилось ${action}. Попробуйте ещё раз.`;
+}
+export const loadFeedback = (state: LoadState, context: LoadContext = {}) =>
+  h("p.muted", { attrs: { role: "status" } }, loadMessage(state, context));
+
 export function response(
   remote:
     | Model["entities"]
@@ -45,7 +59,7 @@ export function response(
 ): VNode {
   if (remote && "ok" in remote && !remote.ok)
     return h("div", [
-      alert(remote.status === 404 ? "Запись не найдена." : remote.message),
+      loadFeedback(remote.status, { missing: "Запись не найдена." }),
       ...(retry ? [button("Повторить загрузку", retry)] : []),
     ]);
   return h("p.muted", { attrs: { role: "status" } }, "Загрузка…");

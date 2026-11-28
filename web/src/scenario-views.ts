@@ -10,7 +10,7 @@ import { type Result, request } from "./api";
 import { chatIcon } from "./chat-icon";
 import type { chatTime } from "./chat-time";
 import { type GraphRow, layoutScenario } from "./scenario-graph";
-import { alert, button } from "./ui";
+import { button, loadFeedback } from "./ui";
 import "./scenario-views.css";
 
 const path = (revision: string): `/api/${string}` =>
@@ -103,12 +103,12 @@ export function scenarioChip(jump: () => void) {
 
 export function scenarioList(
   changes: ScenarioChange[] | undefined,
-  error: string | null,
+  error: number | null,
   open: (name: string) => void,
   now: number,
   calendar: ReturnType<typeof chatTime>,
 ) {
-  if (error) return [alert(error)];
+  if (error !== null) return [loadFeedback(error)];
   if (!changes) return [h("p.muted", "Загрузка…")];
   const latest = changes.filter((c) => c.latest);
   return [
@@ -225,7 +225,7 @@ export function scenarioDetails(
   edit: () => void,
 ) {
   if (!result) return [h("p.muted", "Загрузка…")];
-  if (!result.ok) return [alert(result.message)];
+  if (!result.ok) return [loadFeedback(result.status, { open: true })];
   const { current, prior, runs } = result.value;
   const today = calendar.day(Number(change.at_ms)) === calendar.day(now);
   const sub = h("p.scenario-sub.muted", changedAt(change, now, calendar));

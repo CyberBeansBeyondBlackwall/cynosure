@@ -21,7 +21,7 @@ import type {
   TodoView,
   WorkflowRuleUpdate,
 } from "../generated/api";
-import { failure, type Result, request } from "./api";
+import { failure, type Result, request, retryable } from "./api";
 import {
   activityLabels,
   assistantAvatar,
@@ -114,7 +114,7 @@ import {
 } from "./scenario-views";
 import { sheetGestures, sheetStack } from "./sheet-stack";
 import { slashComposer } from "./slash-menu";
-import { alert, button } from "./ui";
+import { alert, button, type LoadState, loadFeedback } from "./ui";
 import { apiPath, inTelegram } from "./web-context";
 
 type PreferenceSheet = {
@@ -140,7 +140,7 @@ type Sheet =
       fallback?: DayDetails;
     }
   | WorkSheet
-  | { kind: "calendar"; details: DayDetails; pending?: boolean }
+  | { kind: "calendar"; details: DayDetails; pending?: boolean; error?: number }
   | { kind: "mail-notice"; data?: Result<MailNoticeLetter> }
   | { kind: "assistant" }
   | { kind: "offer"; target: ChatLink }
@@ -304,14 +304,14 @@ export function mountChat(
     return visible?.ok ? visible.value[section] : undefined;
   }
   let todos: TodoView | undefined;
-  let todoError: string | null = null;
+  let todoError: number | null = null;
   let todoRead = 0;
   async function refreshTodos(quiet = false) {
     const revision = ++todoRead;
     const result = await todoApi.view();
     if (!active || revision !== todoRead) return result;
     if (result.ok) todos = result.value;
-    if (result.ok || !quiet) todoError = result.ok ? null : result.message;
+    if (result.ok || !quiet) todoError = result.ok ? null : result.status;
     render();
     return result;
   }
@@ -414,9 +414,9 @@ export function mountChat(
     else void submit("/задачи");
   }
   let rule: AutomationRule | null = null;
-  let ruleError: string | null = null;
+  let ruleError: number | null = null;
   let scenarios: ScenarioChange[] | undefined;
-  let scenarioError: string | null = null;
+  let scenarioError: number | null = null;
   const scenarioDetailsByRevision = new Map<string, Result<ScenarioDetail>>();
   const scenarioLoading = new Map<string, Promise<Result<ScenarioDetail>>>();
   let refreshingScenarios: ReturnType<typeof scenarioApi.changes> | undefined;
@@ -464,10 +464,12 @@ export function mountChat(
   const isUnread = (message: ChatMessage) =>
     unread(message) && !pending(`read:${message.id}`);
   const interactiveOffers = new Set<string>();
-  let backlogError: string | null = null;
+  let backlogError: number | null = null;
   let error: string | null = null;
   let before: string | null = null;
   const entryLink = telegram ? telegram.link : deepLink(location.search);
+  let entryLinkError: number | null = null;
+  const linkStates = new Map<string, LoadState>();
 
   const end = () => {
     if (thread) thread.scrollTop = thread.scrollHeight;
@@ -483,19 +485,39 @@ export function mountChat(
     render();
     anchor(link.message)?.scrollIntoView({ block: "start" });
   }
-  async function resolveLink(link: ChatLink): Promise<ChatLink | null> {
+  async function resolveLink(
+    link: ChatLink,
+    onRetry?: () => void,
+  ): Promise<Result<ChatLink>> {
     const through = log.cursor;
-    const found = await chatApi.message(link);
-    if (!active) return null;
+    const found = await chatApi.message(link, { onRetry });
+    if (!found.ok) return found;
+    if (active) log.put(found.value, through);
+    return { ok: true, value: { ...link, message: found.value.id } };
+  }
+  const linkFeedback = (state: LoadState) =>
+    loadFeedback(state === 400 ? 404 : state, {
+      open: true,
+      missing: "Сообщение или карточка не найдены.",
+    });
+  async function openLinkedMessage(link: ChatLink, source: string) {
+    const state = linkStates.get(source);
+    if (state === "opening" || state === "retrying") return;
+    linkStates.set(source, "opening");
+    render();
+    const found = await resolveLink(link, () => {
+      if (!active || linkStates.get(source) === "retrying") return;
+      linkStates.set(source, "retrying");
+      render();
+    });
+    if (!active) return;
     if (found.ok) {
-      log.put(found.value, through);
-      return { ...link, message: found.value.id };
+      linkStates.delete(source);
+      jump(found.value);
+    } else {
+      linkStates.set(source, found.status);
+      render();
     }
-    error =
-      found.status === 404 || found.status === 400
-        ? "Сообщение или карточка не найдены."
-        : found.message;
-    return null;
   }
   function firstPending() {
     for (const message of log.ordered()) {
@@ -657,10 +679,10 @@ export function mountChat(
     // Drop all in-memory views before opening the current account.
     location.reload();
   }
-  function syncFailure(read: { status: number; message: string }) {
+  function syncFailure(read: { status: number; headers?: Headers }) {
     return read.status === 401 || read.status === 412
-      ? failure(read.status, read.message)
-      : failure(read.status === 0 ? 0 : 503, read.message);
+      ? failure(read.status, read.headers)
+      : failure(read.status === 0 ? 0 : 503);
   }
   async function deliver(entry: Entry): Promise<Result<unknown>> {
     const through = log.cursor;
@@ -844,14 +866,14 @@ export function mountChat(
           ) {
             telegram.onLoadAuthFailure();
             return;
-          } else if (result.status === 0) {
-            const previous = telegram ? null : rememberedScope();
-            if (!scope && previous && !navigator.onLine) useScope(previous);
-            offline = true;
-            backlogError = "История чата пока недоступна.";
           } else {
-            if (!telegram) rememberScope(null);
-            backlogError = result.message;
+            if (result.status === 0) {
+              const previous = telegram ? null : rememberedScope();
+              if (!scope && previous && !navigator.onLine) useScope(previous);
+              offline = true;
+            }
+            if (!telegram && !retryable(result.status)) rememberScope(null);
+            backlogError = result.status;
           }
           render();
           if (navigator.onLine && result.status === 0) retryLoad();
@@ -859,7 +881,7 @@ export function mountChat(
         }
         const verified = result.headers?.get(scopeHeader);
         if (!verified) {
-          backlogError = "Не удалось подтвердить аккаунт чата.";
+          backlogError = 401;
           render();
           return;
         }
@@ -886,7 +908,9 @@ export function mountChat(
       if (!active) return;
       const first = log.ordered().find(isUnread);
       ready = true;
-      if (target) jump(target);
+      entryLinkError = target && !target.ok ? target.status : null;
+      if (target?.ok) jump(target.value);
+      else if (entryLinkError !== null) render();
       else if (first) jump({ message: first.id, page: null });
       else {
         render();
@@ -1076,7 +1100,7 @@ export function mountChat(
     const fresh = await chatApi.automation();
     if (!active) return;
     if (fresh.ok) rule = fresh.value;
-    ruleError = fresh.ok ? null : fresh.message;
+    ruleError = fresh.ok ? null : fresh.status;
     render();
   }
   function loadScenarioDetail(revision: string) {
@@ -1102,7 +1126,7 @@ export function mountChat(
     refreshingScenarios ??= (async () => {
       const result = await scenarioApi.changes();
       if (!active) return result;
-      const nextError = result.ok ? null : result.message;
+      const nextError = result.ok ? null : result.status;
       const changed =
         scenarioError !== nextError ||
         (result.ok &&
@@ -1229,6 +1253,7 @@ export function mountChat(
     if (!active || sheet !== opening) return;
     if (!identity.ok) {
       opening.pending = false;
+      if (identity.status !== 404) opening.error = identity.status;
       render();
       return;
     }
@@ -1340,7 +1365,12 @@ export function mountChat(
           : open.fallback && data?.status === 404
             ? meetingFallback(open.fallback)
             : data
-              ? [alert("Не удалось открыть карточку.")]
+              ? [
+                  loadFeedback(data.status, {
+                    open: true,
+                    missing: "Карточка недоступна.",
+                  }),
+                ]
               : [h("p.muted", { attrs: { role: "status" } }, "Загрузка…")];
         break;
       }
@@ -1358,7 +1388,12 @@ export function mountChat(
           ];
         } else {
           content = data
-            ? [alert("Не удалось открыть письмо.")]
+            ? [
+                loadFeedback(data.status, {
+                  open: true,
+                  missing: "Письмо недоступно.",
+                }),
+              ]
             : [h("p.muted", { attrs: { role: "status" } }, "Загрузка…")];
         }
         break;
@@ -1393,6 +1428,9 @@ export function mountChat(
           ...(open.pending
             ? [h("p.muted", { attrs: { role: "status" } }, "Загрузка…")]
             : []),
+          ...(open.error === undefined
+            ? []
+            : [loadFeedback(open.error, { open: true })]),
         ];
         break;
       case "work-details":
@@ -1610,12 +1648,12 @@ export function mountChat(
       }
     }
     if (
-      ruleError &&
+      ruleError !== null &&
       (open.kind === "assistant" ||
         open.kind === "offer" ||
         open.kind === "edit-rule")
     )
-      content.push(alert(ruleError));
+      content.push(loadFeedback(ruleError));
     const playEnter = entering;
     entering = false;
     const fixed = !["decision-edit", "offer", "edit-rule"].includes(open.kind);
@@ -1952,6 +1990,7 @@ export function mountChat(
       scenarioCommand ||
       decisionsCommand;
     const linked = commandWidget ? null : message.reply_to;
+    const linkedState = linkStates.get(id);
     const widget =
       body.kind === "morning" ||
       body.kind === "decisions" ||
@@ -1991,22 +2030,24 @@ export function mountChat(
                   {
                     attrs: { href: href(linked) },
                     on: {
-                      click: async (e: MouseEvent) => {
+                      click: (e: MouseEvent) => {
                         if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey)
                           return;
                         e.preventDefault();
-                        const target =
-                          !linked.page && log.get(linked.message)
-                            ? linked
-                            : await resolveLink(linked);
-                        if (!active) return;
-                        if (target) jump(target);
-                        else render();
+                        if (!linked.page && log.get(linked.message)) {
+                          linkStates.delete(id);
+                          jump(linked);
+                        } else {
+                          void openLinkedMessage(linked, id);
+                        }
                       },
                     },
                   },
                   [chatIcon("reply"), h("span", quote(linked))],
                 ),
+                ...(linkedState === undefined
+                  ? []
+                  : [linkFeedback(linkedState)]),
               ]
             : []),
           content,
@@ -2153,14 +2194,15 @@ export function mountChat(
           [
             ...(!ready
               ? [
-                  backlogError
-                    ? alert(backlogError)
+                  backlogError !== null
+                    ? loadFeedback(backlogError)
                     : h("p.muted", { attrs: { role: "status" } }, "Загрузка…"),
-                  ...(backlogError
+                  ...(backlogError !== null
                     ? [button("Повторить загрузку", () => void load())]
                     : []),
                 ]
               : []),
+            ...(entryLinkError === null ? [] : [linkFeedback(entryLinkError)]),
             ...(ready && !rows.length
               ? [h("p.muted", "В чате пока нет сообщений.")]
               : []),
@@ -2348,6 +2390,8 @@ export function mountChat(
                       ? "Запуск демо"
                       : "Изменение решения";
     const status = entryStatus(entry);
+    const linkSource = `queued:${entry.id}`;
+    const linkedState = linkStates.get(linkSource);
     return h("div.chat-queued", { key: entry.id, attrs: { role: "status" } }, [
       h("div", label),
       ...(target
@@ -2355,16 +2399,16 @@ export function mountChat(
             button(
               [chatIcon("reply"), h("span", "К карточке")],
               () => {
-                if (log.get(target.message)) jump(target);
-                else if (ready)
-                  void resolveLink(target).then((link) => {
-                    if (link) jump(link);
-                  });
+                if (log.get(target.message)) {
+                  linkStates.delete(linkSource);
+                  jump(target);
+                } else if (ready) void openLinkedMessage(target, linkSource);
               },
               !ready,
             ),
           ]
         : []),
+      ...(linkedState === undefined ? [] : [linkFeedback(linkedState)]),
       ...(status ? [h("small", status)] : []),
       ...(entry.failed
         ? [button("Скрыть", () => void outbox?.dismiss(entry.id))]

@@ -10,6 +10,7 @@ import { get, type Result, request } from "./api";
 import { sectionTitle } from "./chat-cards";
 import { chatIcon } from "./chat-icon";
 import { entityLink } from "./entity-sheet";
+import { loadFeedback } from "./ui";
 import "./chat-todo.css";
 
 export const todoApi = {
@@ -151,7 +152,7 @@ export function todoWidget(
   a: Actions,
   lists: () => void,
   message: string,
-  error: string | null,
+  error: number | null,
   retry: () => void,
 ) {
   return h(
@@ -159,14 +160,8 @@ export function todoWidget(
     { attrs: { id: `todo-${message}`, "data-todo": "tasks" } },
     [
       sectionTitle("Задачи", "task", Boolean(view?.active)),
-      ...(error
-        ? [
-            h("p.muted", { attrs: { role: "status" } }, [
-              error,
-              " ",
-              todoLink("Обновить", retry),
-            ]),
-          ]
+      ...(error !== null
+        ? [loadFeedback(error), todoLink("Обновить", retry)]
         : []),
       ...(view
         ? [
@@ -180,7 +175,7 @@ export function todoWidget(
               `: по понедельникам ${view.monday.length} · жду от других ${view.waiting.length}`,
             ]),
           ]
-        : !error
+        : error === null
           ? [h("p.muted", "Загрузка…")]
           : []),
     ],
@@ -257,7 +252,12 @@ export function todoDetails(
     ...note,
     open.letter?.ok
       ? h("p.todo-letter", open.letter.value.body)
-      : h("p.muted", open.letter?.message ?? "Загрузка письма…"),
+      : open.letter
+        ? loadFeedback(open.letter.status, {
+            open: true,
+            missing: "Письмо недоступно.",
+          })
+        : h("p.muted", "Загрузка письма…"),
     ...(content.reply_url
       ? [
           h(

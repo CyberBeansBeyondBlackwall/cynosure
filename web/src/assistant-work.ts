@@ -10,7 +10,7 @@ import type {
 import { get, type Result, request } from "./api";
 import { rich, sectionTitle } from "./chat-cards";
 import { chatIcon } from "./chat-icon";
-import { alert, button } from "./ui";
+import { button, loadFeedback } from "./ui";
 import "./assistant-work.css";
 
 export const workApi = {
@@ -74,10 +74,7 @@ export function workView(
       ),
     );
   else if (!result.ok)
-    children.push(
-      alert("Не удалось загрузить работу ассистента."),
-      button("Повторить", retry),
-    );
+    children.push(loadFeedback(result.status), button("Повторить", retry));
   else {
     const report = result.value;
     const group = (title: string, rows: WorkReceipt[]) =>
@@ -215,7 +212,10 @@ export function workSheet(
             : row.mail
               ? [
                   mail
-                    ? alert("Письмо недоступно.")
+                    ? loadFeedback(mail.status, {
+                        open: true,
+                        missing: "Письмо недоступно.",
+                      })
                     : h("p.muted", { attrs: { role: "status" } }, "Загрузка…"),
                 ]
               : []),

@@ -13,7 +13,7 @@ import {
   px,
 } from "./day-layout";
 import type { MeetingTuple } from "./entity-sheet";
-import { alert } from "./ui";
+import { loadFeedback } from "./ui";
 
 export type DayDetails = {
   title: string;
@@ -200,7 +200,7 @@ export function dayCommandView(
       : day
         ? day.status === 404
           ? h("p.chat-section-empty.muted", "Утренней сводки ещё не было.")
-          : alert(day.message)
+          : loadFeedback(day.status)
         : h("p.muted", { attrs: { role: "status" } }, "Загрузка…"),
   ]);
 }

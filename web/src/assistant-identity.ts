@@ -1,7 +1,7 @@
 import { h } from "snabbdom";
 import { request } from "./api";
 import { entryStatus, type Outbox } from "./chat-outbox";
-import { alert, muted } from "./ui";
+import { loadFeedback, muted } from "./ui";
 import { inTelegram } from "./web-context";
 
 export const defaultAssistantName = "Сайя";
@@ -29,7 +29,7 @@ export function assistantIdentity(
   let loaded = false;
   let loading = false;
   let draft: string | undefined;
-  let error: string | undefined;
+  let error: number | undefined;
   let version = 0;
   const entry = () => outbox()?.latest("name");
   const shown = () => {
@@ -51,7 +51,7 @@ export function assistantIdentity(
       loaded = true;
       error = undefined;
     } else {
-      error = result.message;
+      error = result.status;
     }
     repaint();
   }
@@ -75,9 +75,9 @@ export function assistantIdentity(
       const pending = Boolean(action && !action.failed);
       const status = action && entryStatus(action);
       if (!loaded)
-        return error
+        return error !== undefined
           ? [
-              alert(error),
+              loadFeedback(error),
               h(
                 "button",
                 {
