@@ -245,13 +245,20 @@ export function chatOutbox(
   function read(): Entry[] {
     return JSON.parse(localStorage.getItem(key) ?? "[]");
   }
+  function canReportDelay(entry: Entry, rows: Entry[]) {
+    // A queued predecessor may still own the server revision. A successor
+    // supersedes this answer's deadline while that successor is pending.
+    return (
+      !entry.failed &&
+      !entry.delayReported &&
+      !rows.some((row) => row.id === entry.after || row.after === entry.id)
+    );
+  }
   function scheduleDeadlines() {
     clearTimeout(notice);
     const serverNow = clock();
     const deadlines = entries.map((entry) =>
-      !entry.failed &&
-      !entry.delayReported &&
-      !entries.some((row) => row.after === entry.id)
+      canReportDelay(entry, entries)
         ? noticeRemaining(entry, serverNow)
         : Infinity,
     );
@@ -279,10 +286,8 @@ export function chatOutbox(
       const updated = rows.map((entry) => {
         if (
           entry.kind !== "decision" ||
-          entry.failed ||
-          entry.delayReported ||
-          !overdue(entry, now) ||
-          rows.some((row) => row.after === entry.id)
+          !canReportDelay(entry, rows) ||
+          !overdue(entry, now)
         )
           return entry;
         body.push({

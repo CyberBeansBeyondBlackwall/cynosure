@@ -1,7 +1,9 @@
 import { expect, test } from "@playwright/test";
-import type { ChatHistory, TodoView } from "../generated/api";
+import type { ChatHistory, TodoStatus, TodoView } from "../generated/api";
 
-test("dropping a task strikes its title and why text", async ({ page }) => {
+test("dropped task text is struck through and pending ticks can be reversed", async ({
+  page,
+}) => {
   const id = "00000000-0000-4000-8000-000000000001";
   const history: ChatHistory = {
     messages: [
@@ -50,17 +52,40 @@ test("dropping a task strikes its title and why text", async ({ page }) => {
     waiting: [],
     overflow: 0,
   };
+  const scope = (await page.request.get("/api/chat")).headers()[
+    "x-cynosure-outbox-scope"
+  ];
+  if (!scope) throw new Error("Missing synthetic fixture outbox scope");
+  await page.route("**/api/chat/events?*", (route) => route.abort());
   await page.route(/\/api\/chat\?/, (route) =>
     route.fulfill({
-      headers: { "x-cynosure-outbox-scope": "synthetic" },
+      headers: { "x-cynosure-outbox-scope": scope },
       json: history,
     }),
   );
-  await page.route("**/api/todo", (route) => route.fulfill({ json: view }));
+  const writes: { id: string; from: TodoStatus; to: TodoStatus }[] = [];
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/api/todo", async (route) => {
+    const request = route.request();
+    if (request.method() === "POST") {
+      const update = request.postDataJSON() as (typeof writes)[number];
+      writes.push(update);
+      await hold;
+      const task = view.actions.find((row) => row.id === update.id);
+      if (!task || task.status !== update.from)
+        return route.fulfill({ status: 409 });
+      task.status = update.to;
+      return route.fulfill({ status: 204 });
+    }
+    return route.fulfill({ json: view });
+  });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
 
-  const tasks = page.locator("#todo-" + id);
+  const tasks = page.locator(`#todo-${id}`);
   const dropped = tasks.locator('.todo-row[data-state="dropped"] .todo-body');
   await expect(dropped).toContainText("Ответить на письмо");
   await expect(dropped).toContainText("Нужен ответ руководителя");
@@ -68,4 +93,27 @@ test("dropping a task strikes its title and why text", async ({ page }) => {
   await expect(
     tasks.locator('.todo-row[data-state="done"] .todo-body'),
   ).toHaveCSS("text-decoration-line", "none");
+
+  const task = tasks
+    .locator(".todo-row")
+    .filter({ hasText: "Проверить ответ" });
+  try {
+    await task.getByRole("checkbox", { name: "Снять отметку" }).click();
+    await expect(task).toHaveAttribute("data-state", "open");
+    await task.getByRole("checkbox", { name: "Отметить сделанным" }).click();
+    await expect(task).toHaveAttribute("data-state", "done");
+  } finally {
+    release();
+  }
+  await expect
+    .poll(() => writes.slice())
+    .toEqual([
+      { id: "second", from: "done", to: "open" },
+      { id: "second", from: "open", to: "done" },
+    ]);
+  await expect
+    .poll(() => view.actions.find((row) => row.id === "second")?.status)
+    .toBe("done");
+  await page.reload();
+  await expect(task).toHaveAttribute("data-state", "done");
 });

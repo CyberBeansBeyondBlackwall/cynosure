@@ -144,7 +144,6 @@ async function capture(page: Page, card: Locator, phase: string) {
 
 test("chat decisions use the real owners, preserve replies, refresh a stale tab, and keep Memory separate", async ({
   page,
-  context,
   browser,
   baseURL,
 }) => {
@@ -214,7 +213,14 @@ test("chat decisions use the real owners, preserve replies, refresh a stale tab,
   ).toHaveCount(0);
   await staleContext.close();
 
-  const live = await context.newPage();
+  const live = await browser.newPage({
+    baseURL,
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+    timezoneId: "Europe/Moscow",
+    serviceWorkers: "block",
+  });
   await live.goto(href(approval));
   await expect(live.locator(`[data-page="${approval.page}"]`)).toHaveAttribute(
     "data-state",
@@ -247,19 +253,101 @@ test("chat decisions use the real owners, preserve replies, refresh a stale tab,
   };
   const outcome = card.locator(".chat-outcome");
   const change = card.getByRole("button", { name: "изменить", exact: true });
-  const heightBeforeNo = (await card.boundingBox())?.height;
-  await card.getByRole("button", { name: "Нет", exact: true }).click();
-  await expect(card).toHaveAttribute("data-state", "rejected");
-  await expect(outcome).toHaveText("Отклонено · изменить");
-  expect((await card.boundingBox())?.height).toBe(heightBeforeNo);
-  await change.click();
-  await expect(card).toHaveAttribute("data-state", "pending");
-  const height = (await card.boundingBox())?.height;
-  await card.getByRole("button", { name: "Да", exact: true }).click();
-  await expect(live.locator(`[data-page="${approval.page}"]`)).toHaveAttribute(
-    "data-state",
-    "approved",
+  const yes = card.getByRole("button", { name: "Да", exact: true });
+  const no = card.getByRole("button", { name: "Нет", exact: true });
+  const ids: string[] = [];
+  live.on("request", (request) => {
+    if (
+      request.method() === "POST" &&
+      request.url().endsWith("/api/chat/decisions")
+    )
+      ids.push(request.headers()["x-cynosure-action-id"] ?? "");
+  });
+  await expect
+    .poll(async () => (await state()).decision?.card.draft?.text)
+    .toBe(edited);
+  await live.reload();
+  await expect(card.locator(".chat-draft-text").first()).toHaveText(edited);
+  const editedRevision = (await state()).decision?.revision;
+  const unansweredHeight = (await card.boundingBox())?.height;
+  const approvedAgain = live.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      response.url().endsWith("/api/chat/decisions"),
   );
+  await yes.click();
+  await expect(card).toHaveAttribute("data-state", "approved");
+  expect((await card.boundingBox())?.height).toBe(unansweredHeight);
+  const firstAnswer = await approvedAgain;
+  expect(firstAnswer.request().postDataJSON().target.revision).toBe(
+    editedRevision,
+  );
+  expect(firstAnswer.status()).toBe(204);
+  await expect
+    .poll(async () => (await state()).decision?.state)
+    .toBe("approved");
+
+  // Keep each reopen in flight while the user chooses the next action.
+  async function changeTo(button: Locator, next: "approved" | "rejected") {
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const path = "**/api/chat/decisions/revise";
+    const reopenIds: string[] = [];
+    await live.route(path, async (route) => {
+      reopenIds.push(route.request().headers()["x-cynosure-action-id"] ?? "");
+      await hold;
+      if (next === "rejected" && reopenIds.length === 1)
+        return route.fulfill({ status: 503, json: {} });
+      await route.continue();
+    });
+    try {
+      await change.click();
+      await expect.poll(() => reopenIds.length).toBe(1);
+      await expect(card).toHaveAttribute("data-state", "pending");
+      await expect(yes).toBeEnabled();
+      await expect(no).toBeEnabled();
+      if (next === "approved") {
+        await card.getByRole("button", { name: "Обсудить" }).click();
+        await expect(live.locator(".chat-reply")).toBeVisible();
+        await live
+          .getByRole("textbox", { name: "Сообщение" })
+          .fill("Уточнение после изменения решения");
+        await live.getByRole("button", { name: "Отправить" }).click();
+      }
+      await button.click();
+      await expect(card).toHaveAttribute("data-state", next);
+    } finally {
+      release();
+    }
+    await expect.poll(async () => (await state()).decision?.state).toBe(next);
+    expect(reopenIds).toHaveLength(next === "rejected" ? 2 : 1);
+    expect(reopenIds[0]).toMatch(/^[a-f\d-]{36}$/);
+    expect(new Set(reopenIds).size).toBe(1);
+    await live.unroute(path);
+  }
+
+  await changeTo(no, "rejected");
+  await live.reload();
+  await expect(outcome).toHaveText("Отклонено · изменить");
+
+  await changeTo(yes, "approved");
+  for (const id of ids) expect(id).toMatch(/^[a-f\d-]{36}$/);
+  expect(new Set(ids).size).toBe(3);
+  await live.reload();
+  await expect(card).toHaveAttribute("data-state", "approved");
+  const messages = (await history(page)).messages;
+  expect(
+    messages.find(
+      (m) =>
+        m.body.kind === "user" &&
+        m.body.text === "Уточнение после изменения решения",
+    )?.reply_to,
+  ).toEqual({
+    message: approval.message,
+    page: approval.page,
+  });
   await expect(
     page.getByRole("button", { name: /^[0-9]+ решени/ }),
   ).toHaveCount(0);
@@ -267,7 +355,7 @@ test("chat decisions use the real owners, preserve replies, refresh a stale tab,
   await expect(change).toHaveCSS("clip-path", "none");
   await expect(change).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await expect(outcome).toHaveText("Выполню в 12:01 · изменить");
-  expect((await card.boundingBox())?.height).toBe(height);
+  const height = (await card.boundingBox())?.height;
   await expect
     .poll(async () => (await state()).decision?.change_until)
     .toBe(Date.parse("2026-12-08T12:01:00+03:00"));
@@ -305,6 +393,7 @@ test("chat decisions use the real owners, preserve replies, refresh a stale tab,
   });
   expect(staleReopen.status()).toBe(409);
   await capture(live, card, "completed");
+  await live.close();
   const result = await page.request.get(
     "/api/memory/entities?q=night-shift%40example.invalid",
   );

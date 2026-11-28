@@ -7,6 +7,7 @@ import type {
   DecisionPage,
   TextPart,
 } from "../generated/api";
+import type { DecisionAction } from "./chat-decisions";
 import { chatIcon } from "./chat-icon";
 import { movesLabel } from "./decision-words";
 import { scenarioGraph } from "./scenario-views";
@@ -82,7 +83,7 @@ export type CardActions = {
   decide: (page: DecisionPage, answer: ChatAnswer | "undo" | "reopen") => void;
   edit: (page: DecisionPage) => void;
   when: (ms: number) => string;
-  blocked: (page: DecisionPage, action?: "reopen") => boolean;
+  blocked: (page: DecisionPage, action: DecisionAction) => boolean;
   status: (page: DecisionPage) => string | undefined;
   /** The wait line of a repeated request, said from the message's time. */
   waiting: (page: DecisionPage) => string | undefined;
@@ -196,7 +197,7 @@ function decision(page: DecisionPage, active: boolean, a: CardActions) {
                         class: { "chat-card-control-hidden": !pending },
                         attrs: {
                           type: "button",
-                          disabled: !pending || a.blocked(page),
+                          disabled: !pending || a.blocked(page, "edit"),
                         },
                         on: { click: () => a.edit(page) },
                       },
@@ -224,7 +225,7 @@ function decision(page: DecisionPage, active: boolean, a: CardActions) {
                   {
                     attrs: {
                       type: "button",
-                      disabled: a.blocked(page),
+                      disabled: a.blocked(page, "yes"),
                       title: card.yes_label,
                     },
                     on: { click: () => a.decide(page, "yes") },
@@ -244,7 +245,7 @@ function decision(page: DecisionPage, active: boolean, a: CardActions) {
                   {
                     attrs: {
                       type: "button",
-                      disabled: a.blocked(page),
+                      disabled: a.blocked(page, "no"),
                       title: card.no_label,
                     },
                     on: { click: () => a.decide(page, "no") },
@@ -272,7 +273,7 @@ function decision(page: DecisionPage, active: boolean, a: CardActions) {
                                 type: "button",
                                 disabled: a.blocked(
                                   page,
-                                  canChange ? "reopen" : undefined,
+                                  canChange ? "reopen" : "undo",
                                 ),
                               },
                               on: {

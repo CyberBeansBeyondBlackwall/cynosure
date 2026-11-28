@@ -66,7 +66,11 @@ import {
   dayView,
   meetingFallback,
 } from "./chat-day";
-import { openDecisionGroups } from "./chat-decisions";
+import {
+  canFollowDecision,
+  openDecisionGroups,
+  projectDecision,
+} from "./chat-decisions";
 import { chatIcon, chatTicks } from "./chat-icon";
 import {
   accountHeaders,
@@ -77,7 +81,6 @@ import {
   entryStatus,
   forgetRetiredScope,
   type Outbox,
-  overdue,
   rememberedScope,
   rememberScope,
   retiredScopeHeader,
@@ -939,44 +942,7 @@ export function mountChat(
     if (!offline) void load();
   }
   function shownDecision(page: DecisionPage): DecisionPage {
-    const entry = pending(`decision:${page.id}`);
-    if (!entry) return page;
-    if (
-      entry.kind === "decision" &&
-      entry.body.target.revision === page.revision
-    ) {
-      return {
-        ...page,
-        state: entry.body.answer === "yes" ? "approved" : "rejected",
-        change_until: entry.due,
-        receipt: overdue(entry, serverNow())
-          ? { kind: "delayed" }
-          : page.receipt,
-      };
-    }
-    if (
-      entry.kind === "revise" &&
-      (entry.body.target.revision === page.revision ||
-        (entry.after && entry.body.target.revision === page.revision + 1))
-    ) {
-      const { body } = entry;
-      const draft = page.card.draft;
-      return {
-        ...page,
-        state: "pending",
-        change_until: undefined,
-        receipt: undefined,
-        ...(body.action === "edit" && draft
-          ? {
-              card: { ...page.card, draft: { ...draft, text: body.text } },
-              previous_drafts: [...page.previous_drafts, draft],
-            }
-          : {}),
-      };
-    }
-    return entry.kind === "undo" && entry.body.revision === page.revision
-      ? { ...page, state: "pending", undoable: false }
-      : page;
+    return projectDecision(page, outbox?.entries() ?? [], serverNow());
   }
   async function answer(
     message: ChatMessage,
@@ -985,18 +951,15 @@ export function mountChat(
   ) {
     if (!outbox) return;
     const current = pending(`decision:${page.id}`);
-    const after =
-      answer === "reopen" &&
-      current?.kind === "decision" &&
-      current.due !== undefined
-        ? current
-        : undefined;
-    if (current && !after) return;
+    if (
+      !canFollowDecision(typeof answer === "object" ? "edit" : answer, current)
+    )
+      return;
     const open = sheet;
     const target = {
       message: message.id,
       page: page.id,
-      revision: after ? after.body.target.revision + 1 : page.revision,
+      revision: page.revision,
     };
     if (answer === "yes" || answer === "no") {
       if (!offline && navigator.onLine) interactiveOffers.add(page.id);
@@ -1007,6 +970,7 @@ export function mountChat(
       if (
         !(await outbox.enqueue({
           kind: "decision",
+          after: current?.id,
           body: { target, answer },
           due,
           noticeGraceMs,
@@ -1026,7 +990,7 @@ export function mountChat(
       ? outbox.enqueue({ kind: "undo", body: target })
       : outbox.enqueue({
           kind: "revise",
-          after: after?.id,
+          after: current?.id,
           body:
             answer === "reopen"
               ? { action: "reopen", target }
@@ -1837,8 +1801,11 @@ export function mountChat(
       command === "/день" &&
       body.kind === "service" &&
       plain(body.text) === "День";
-    const deck = (source = message, shown = pages(source.body)) =>
-      decisionDeck(shown.map(shownDecision), selected.get(source.id), {
+    const deck = (
+      source = message,
+      shown = pages(source.body).map(shownDecision),
+    ) =>
+      decisionDeck(shown, selected.get(source.id), {
         profile,
         select: (page) => {
           selected.set(source.id, page);
@@ -1846,13 +1813,8 @@ export function mountChat(
         },
         discuss: (page) => discuss({ message: source.id, page: page.id }),
         decide: (page, selection) => void answer(source, page, selection),
-        blocked: (page, action) => {
-          if (!outbox) return true;
-          const entry = pending(`decision:${page.id}`);
-          return Boolean(
-            entry && !(action === "reopen" && entry.kind === "decision"),
-          );
-        },
+        blocked: (page, action) =>
+          !outbox || !canFollowDecision(action, pending(`decision:${page.id}`)),
         status: (page) => actionStatus(`decision:${page.id}`),
         waiting: (page) =>
           page.repeats
