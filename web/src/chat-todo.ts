@@ -133,12 +133,10 @@ function group(
   title: string,
   rows: TodoRow[],
   a: Actions,
-  description?: string,
   mutable: (r: TodoRow) => boolean = () => true,
 ) {
   return h("div.todo-group", [
     h("h3.todo-label", title),
-    ...(description ? [h("small.todo-why", description)] : []),
     ...(rows.length
       ? rows.map((row) => rowView(row, a, mutable(row)))
       : [h("p.chat-section-empty.muted", "Пока пусто.")]),
@@ -218,20 +216,8 @@ export function todoLists(view: TodoView | undefined, a: Actions): VNode[] {
   if (!view) return [h("p.muted", "Списки пока недоступны.")];
   const admitted = new Set(view.actions.map((row) => row.id));
   return [
-    group(
-      "По понедельникам",
-      view.monday,
-      a,
-      "Крупные дела поднимаются по расписанию",
-      (row) => admitted.has(row.id),
-    ),
-    group(
-      "Жду от других",
-      view.waiting,
-      a,
-      "Поручения из сценария напоминаний",
-      () => false,
-    ),
+    group("По понедельникам", view.monday, a, (row) => admitted.has(row.id)),
+    group("Жду от других", view.waiting, a, () => false),
   ];
 }
 

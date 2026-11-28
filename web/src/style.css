@@ -421,8 +421,7 @@ button.header-settings {
 }
 .chat-meta button,
 .chat-inline,
-.chat-service button,
-.chat-outcome button {
+.chat-service button {
   background: none;
   border: 0;
   color: inherit;
@@ -730,7 +729,7 @@ button.todo-drop {
 :where(:root[data-keyboard-focus]) button.todo-drop:focus-visible {
   clip-path: none;
 }
-.chat-answer button:not(.chat-discuss, .primary) {
+.chat-answer:not(.chat-outcome) button:not(.chat-discuss, .primary) {
   background: var(--sunk);
 }
 :where(:root:not([data-pointer-pressed]))
@@ -764,24 +763,19 @@ button.todo-drop {
 }
 .chat-outcome {
   display: flex;
-  justify-content: space-between;
   color: var(--outcome, var(--muted));
   font-weight: 600;
-  font-size: 13px;
 }
-.chat-answer.chat-outcome button:last-child {
-  padding: 5px 16px;
-  font-size: 13px;
-  font-weight: 400;
-  color: var(--ink);
-  background: var(--raised);
-  border: 0;
-  text-decoration: none;
+.chat-outcome-action {
+  white-space: nowrap;
 }
-:where(:root:not([data-pointer-pressed]))
-  .chat-answer.chat-outcome
-  button:last-child:hover:not(:disabled) {
-  background: var(--sunk);
+.chat-outcome .chat-inline {
+  clip-path: none;
+  overflow-wrap: normal;
+}
+/* Reserve space for pending-only controls so an answer keeps the card height. */
+.chat-card-control-hidden {
+  visibility: hidden;
 }
 .chat-section-empty {
   margin: 0;
@@ -1178,8 +1172,7 @@ a[href^="tel:"] {
 .theme-toggle,
 .live-morning-toggle,
 .chat-section-title,
-.chat-pending button,
-.chat-outcome button {
+.chat-pending button {
   font-family: var(--display);
   text-transform: uppercase;
   letter-spacing: 0.08em;

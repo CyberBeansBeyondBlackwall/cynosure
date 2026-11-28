@@ -10,7 +10,6 @@ import type {
 import { chatIcon } from "./chat-icon";
 import { movesLabel } from "./decision-words";
 import { scenarioGraph } from "./scenario-views";
-import { button } from "./ui";
 
 export type OpenProfile = (id: ChatEntityId, label: string) => void;
 export const plain = (parts: TextPart[]) =>
@@ -95,34 +94,32 @@ function draft(d: ChatDraft, open: OpenProfile, edit?: VNode, edited = false) {
     h("div.chat-draft-text", d.text),
   ]);
 }
-function decisionOutcome(page: DecisionPage, when: CardActions["when"]) {
+export function decisionOutcome(page: DecisionPage, when: CardActions["when"]) {
   const { card, state, receipt, change_until: due } = page;
   if (state === "pending") return "";
   if (card.draft?.scenario && state === "approved") return "Сценарий включён";
   if (card.draft?.scenario && state === "rejected") return "Сценарий отклонён";
   if (page.kind === "draft_review" && state === "approved")
-    return "Черновик одобрен · это не отправка";
+    return "Черновик одобрен";
   if (
     page.kind !== "exact_approval" ||
     state === "revising" ||
     state === "closed"
   )
     return outcomes[state];
-  const action = plain(decisionQuestion(card)).replace(/[?]$/, "");
-  if (receipt?.kind === "failed") return `Не удалось: ${receipt.action}`;
+  if (receipt?.kind === "failed") return "Не удалось выполнить";
   if (receipt?.kind === "completed")
-    return `${receipt.action} · ${when(receipt.at_ms)}`;
+    return `Выполнено в ${when(receipt.at_ms)}`;
   if (state === "rejected")
-    return `Не буду ${action.charAt(0).toLocaleLowerCase("ru")}${action.slice(1)}`;
-  return due !== undefined
-    ? card.yes_label === "Отправить"
-      ? `Отправлю в ${when(due)}`
-      : `Выполню в ${when(due)} · ${action}`
-    : `Подтверждено, результата пока нет: ${action}`;
+    return due === undefined ? "Отклонено" : "Не буду выполнять";
+  if (due === undefined) return "Подтверждено, результата пока нет";
+  const verb = card.yes_label === "Отправить" ? "Отправлю" : "Выполню";
+  return `${verb} в ${when(due)}`;
 }
 function decision(page: DecisionPage, active: boolean, a: CardActions) {
   const { card, state, change_until: due } = page;
-  const editing = page.editable && state === "pending";
+  const pending = state === "pending";
+  const canChange = due !== undefined && !page.receipt;
   const question = decisionQuestion(card);
   // Older approvals stored the review question in the draft field.
   const legacyQuestion =
@@ -135,7 +132,7 @@ function decision(page: DecisionPage, active: boolean, a: CardActions) {
       ? card.extra
       : undefined;
   const waiting = a.waiting(page);
-  const moves = state === "pending" ? a.moves(page) : [];
+  const moves = a.moves(page);
   return h(
     "div.chat-card",
     {
@@ -158,7 +155,8 @@ function decision(page: DecisionPage, active: boolean, a: CardActions) {
               h(
                 "button.chat-inline.content-link.chat-moves",
                 {
-                  attrs: { type: "button" },
+                  class: { "chat-card-control-hidden": !pending },
+                  attrs: { type: "button", disabled: !pending },
                   on: { click: () => a.openMoves(page, moves) },
                 },
                 movesLabel(moves.length),
@@ -170,11 +168,15 @@ function decision(page: DecisionPage, active: boolean, a: CardActions) {
               draft(
                 card.draft,
                 a.profile,
-                editing
+                page.editable
                   ? h(
                       "button.chat-inline.chat-draft-edit",
                       {
-                        attrs: { type: "button", disabled: a.blocked(page) },
+                        class: { "chat-card-control-hidden": !pending },
+                        attrs: {
+                          type: "button",
+                          disabled: !pending || a.blocked(page),
+                        },
                         on: { click: () => a.edit(page) },
                       },
                       "редактировать",
@@ -201,10 +203,8 @@ function decision(page: DecisionPage, active: boolean, a: CardActions) {
         ),
       ]),
       h(
-        state === "pending"
-          ? "div.chat-answer"
-          : "div.chat-answer.chat-outcome",
-        state === "pending"
+        pending ? "div.chat-answer" : "div.chat-answer.chat-outcome",
+        pending
           ? [
               h(
                 "button.primary",
@@ -247,25 +247,29 @@ function decision(page: DecisionPage, active: boolean, a: CardActions) {
                     ? [chatIcon("cross")]
                     : []),
                 decisionOutcome(page, a.when),
+                ...(canChange || page.undoable
+                  ? [
+                      " ",
+                      h("span.chat-outcome-action", [
+                        "· ",
+                        h(
+                          "button.chat-inline",
+                          {
+                            attrs: {
+                              type: "button",
+                              disabled: a.blocked(page),
+                            },
+                            on: {
+                              click: () =>
+                                a.decide(page, canChange ? "reopen" : "undo"),
+                            },
+                          },
+                          canChange ? "изменить" : "отменить",
+                        ),
+                      ]),
+                    ]
+                  : []),
               ]),
-              ...(due !== undefined
-                ? [
-                    button(
-                      "изменить",
-                      () => a.decide(page, "reopen"),
-                      a.blocked(page),
-                    ),
-                  ]
-                : []),
-              ...(page.undoable
-                ? [
-                    button(
-                      "отменить",
-                      () => a.decide(page, "undo"),
-                      a.blocked(page),
-                    ),
-                  ]
-                : []),
             ],
       ),
     ],

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import type { DecisionCard } from "../generated/api";
-import { decisionQuestion, plain } from "../src/chat-cards";
+import type { DecisionCard, DecisionPage } from "../generated/api";
+import { decisionOutcome, decisionQuestion, plain } from "../src/chat-cards";
 import { movesLabel, sinceLabel, waitLine } from "../src/decision-words";
 
 test("the moves link agrees in number with its count", () => {
@@ -115,4 +115,47 @@ test("saved mail titles keep their links and use an action in the infinitive", (
       }),
     ),
   ).toBe("Подтвердить запрос по письму «Отчёт за неделю»?");
+});
+
+test("decision outcomes report state without repeating the question or receipt action", () => {
+  const page: DecisionPage = {
+    id: "p1",
+    revision: 1,
+    kind: "exact_approval",
+    card: {
+      question: [{ kind: "text", text: "Подтвердить запуск?" }],
+      draft: null,
+      extra: null,
+      yes_label: "Подтвердить действие",
+      no_label: "Отказать",
+    },
+    previous_drafts: [],
+    state: "approved",
+    undoable: false,
+  };
+  const deadline = 1;
+  const executed = 2;
+  const when = (ms: number) => (ms === deadline ? "09:03" : "09:04");
+  const cases: [Partial<DecisionPage>, string][] = [
+    [{ change_until: deadline }, "Выполню в 09:03"],
+    [
+      {
+        change_until: deadline,
+        card: { ...page.card, yes_label: "Отправить" },
+      },
+      "Отправлю в 09:03",
+    ],
+    [{ state: "rejected", change_until: deadline }, "Не буду выполнять"],
+    [{ state: "rejected" }, "Отклонено"],
+    [
+      { receipt: { kind: "completed", action: "Запуск", at_ms: executed } },
+      "Выполнено в 09:04",
+    ],
+    [{ receipt: { kind: "failed", action: "Запуск" } }, "Не удалось выполнить"],
+    [{ state: "revising" }, "На доработке"],
+    [{ state: "closed" }, "Закрыто"],
+    [{}, "Подтверждено, результата пока нет"],
+  ];
+  for (const [outcome, label] of cases)
+    expect(decisionOutcome({ ...page, ...outcome }, when)).toBe(label);
 });
