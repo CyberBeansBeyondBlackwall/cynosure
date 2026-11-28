@@ -24,6 +24,7 @@ const REFRESH: &str = include_str!("../../tests/fixtures/chatgpt/refresh.json");
 
 fn request() -> ThinkRequest {
     ThinkRequest {
+        assistant_name: None,
         invocation: InvocationRef {
             run: RunId("not-on-wire".into()),
             invocation: InvocationId("also-local".into()),
@@ -198,6 +199,7 @@ async fn executes_multiple_typed_calls_and_replays_outputs_with_original_call_id
                 && tool.get("function").is_none()
         }));
         let instructions = body["instructions"].as_str().unwrap();
+        assert!(instructions.contains(r#""Лада""#));
         for expected in [
             "Before suggesting a new slot name or tag",
             "list_slot_names",
@@ -237,7 +239,9 @@ async fn executes_multiple_typed_calls_and_replays_outputs_with_original_call_id
         }
         reply(req, 200, "text/event-stream", ANSWER);
     });
-    assert_eq!(agent.think(request()).await.unwrap(), Value::Bool(true));
+    let mut request = request();
+    request.assistant_name = Some("Лада".into());
+    assert_eq!(agent.think(request).await.unwrap(), Value::Bool(true));
     worker.join().unwrap();
     let conn = rusqlite::Connection::open(db).unwrap();
     let n: u32 = conn

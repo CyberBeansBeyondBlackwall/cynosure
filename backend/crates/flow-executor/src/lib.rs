@@ -535,6 +535,7 @@ impl Executor {
                 let value = self
                     .think
                     .think(ThinkRequest {
+                        assistant_name: None,
                         invocation: state.invocation(run),
                         spec: spec.clone(),
                         inputs,

@@ -8,6 +8,7 @@ import {
   styleModule,
   type VNode,
 } from "snabbdom";
+import { assistantAvatar } from "./assistant-identity";
 import { mountChat } from "./chat";
 import { liveMorning } from "./live-morning";
 import { memoryView } from "./memory";
@@ -64,9 +65,15 @@ function send(message: Message) {
   for (const effect of effects) void effect().then(send);
 }
 
-function render(view: VNode, memory: boolean, settings?: VNode) {
-  lastView = [view, memory, settings];
-  const busy = !memory && demo.busy();
+function render(
+  view: VNode,
+  memory: boolean,
+  settings?: VNode,
+  name = "Cynosure",
+  activity = "",
+) {
+  lastView = [view, memory, settings, name, activity];
+  const busy = !memory && (activity || demo.busy());
   const demoStatus = !memory && demo.status();
   node = patch(
     node,
@@ -74,10 +81,22 @@ function render(view: VNode, memory: boolean, settings?: VNode) {
       h("header", [
         h("div.top", [
           h("div.header-identity", [
-            h("span.brand", "Cynosure"),
-            ...(busy
-              ? [h("div.header-status", { attrs: { role: "status" } }, busy)]
-              : []),
+            ...(memory ? [] : [assistantAvatar(32)]),
+            h("div.header-label", [
+              h("span.brand", name),
+              ...(busy
+                ? [
+                    h("div.header-status", { attrs: { role: "status" } }, [
+                      busy,
+                      h(
+                        "span.header-dots",
+                        { attrs: { "aria-hidden": "true" } },
+                        [h("span"), h("span"), h("span")],
+                      ),
+                    ]),
+                  ]
+                : []),
+            ]),
           ]),
           ...(memory
             ? [
@@ -110,7 +129,7 @@ function navigate() {
     // Leave the debug route synchronously; its in-flight requests must not repaint chat.
     model = { ...model, route };
     closeChat = mountChat(
-      (view, settings) => render(view, false, settings),
+      (view, settings, name, busy) => render(view, false, settings, name, busy),
       inTelegram
         ? undefined
         : (repaint) =>

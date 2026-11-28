@@ -1,6 +1,7 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import type { ChatDecision, ChatHistory } from "../generated/api";
 import { href, pages } from "../src/chat-data";
+import { toggleTheme } from "./theme";
 
 test.use({
   viewport: { width: 390, height: 844 },
@@ -24,12 +25,6 @@ async function captureOffline(page: Page, theme: string, phase: string) {
   const directory = process.env.CYNOSURE_OFFLINE_EVIDENCE;
   if (directory)
     await page.screenshot({ path: `${directory}/${theme}-${phase}.png` });
-}
-
-async function toggleTheme(page: Page) {
-  await page.getByRole("button", { name: "Настройки" }).click();
-  await page.locator("button.theme-toggle").click();
-  await page.keyboard.press("Escape");
 }
 
 for (const theme of ["dark", "light"]) {
@@ -173,8 +168,8 @@ test("chat decisions use the real owners, preserve replies, refresh a stale tab,
   ).toBeVisible();
   await page.goto("/");
   await expect(
-    page.getByRole("link", { name: "Чат", exact: true }),
-  ).toHaveAttribute("aria-current", "page");
+    page.getByRole("banner").getByRole("button"),
+  ).toHaveAccessibleName("Настройки");
   await page.getByRole("button", { name: "2 решения" }).click();
   await block(tag.message).getByRole("button", { name: "Обсудить" }).click();
   await expect(page.locator(".chat-reply")).toContainText("Добавить метку");

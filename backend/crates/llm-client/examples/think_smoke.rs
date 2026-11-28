@@ -26,6 +26,7 @@ async fn smoke() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let client = ConfiguredThink::from_env()?;
     let result = client
         .think(ThinkRequest {
+            assistant_name: None,
             invocation: InvocationRef {
                 run: RunId("manual-smoke".into()),
                 invocation: InvocationId("synthetic-color".into()),

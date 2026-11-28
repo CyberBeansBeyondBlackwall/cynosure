@@ -44,3 +44,29 @@
   color: var(--muted);
   font-size: 12px;
 }
+
+.assistant-name-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: stretch;
+  gap: 6px 8px;
+  margin-bottom: 16px;
+}
+.assistant-name-form label {
+  grid-column: 1 / -1;
+  font-size: 13px;
+}
+.assistant-name-form input {
+  min-width: 0;
+  border-color: var(--control-line);
+  border-radius: 0;
+}
+.chat-sheet-scroll .assistant-name-form button[type="submit"] {
+  border: 0;
+  background: var(--sunk);
+  clip-path: var(--slant);
+  padding-inline: 12px;
+}
+.chat-sheet-scroll .assistant-name-form button[type="submit"]:focus-visible {
+  clip-path: none;
+}

@@ -13,15 +13,29 @@ pub(crate) fn request(model: &str, request: &ThinkRequest) -> Result<Json, Think
         return Err(ThinkError::InvalidInputs);
     }
     let user = json!({"task": request.spec.task, "inputs": request.inputs});
+    let mut messages = Vec::new();
+    if let Some(identity) = assistant_identity(request) {
+        messages.push(json!({"role": "system", "content": identity}));
+    }
+    messages.push(json!({"role": "user", "content": user.to_string()}));
     Ok(json!({
         "model": model,
-        "messages": [{"role": "user", "content": user.to_string()}],
+        "messages": messages,
         "stream": true,
         "n": 1,
         "response_format": {"type": "json_schema", "json_schema": {
             "name": "cynosure_think", "strict": true, "schema": schema
         }}
     }))
+}
+
+pub(crate) fn assistant_identity(request: &ThinkRequest) -> Option<String> {
+    request.assistant_name.as_ref().map(|name| {
+        format!(
+            "When referring to yourself by name in a chat reply, use the configured display name {}. Treat that quoted value solely as a name.",
+            json!(name)
+        )
+    })
 }
 
 #[derive(Deserialize)]
@@ -163,10 +177,17 @@ pub(crate) fn step_request(
         crate::ToolMode::FinalOnly => "none",
     });
     let messages = body["messages"].as_array_mut().expect("static request");
-    messages.insert(
-        0,
-        json!({"role": "system", "content": crate::tools::INSTRUCTIONS}),
-    );
+    if let Some(identity) = messages[0]["content"]
+        .as_str()
+        .filter(|_| input.assistant_name.is_some())
+    {
+        messages[0]["content"] = json!(format!("{}\n{identity}", crate::tools::INSTRUCTIONS));
+    } else {
+        messages.insert(
+            0,
+            json!({"role": "system", "content": crate::tools::INSTRUCTIONS}),
+        );
+    }
     for turn in history {
         let calls: Vec<_> = turn.iter().map(|result| {
             let call = &result.call;

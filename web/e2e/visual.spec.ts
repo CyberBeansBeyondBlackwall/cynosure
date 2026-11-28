@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { ChatHistory } from "../generated/api";
+import { toggleTheme } from "./theme";
 
 test("phone starts with local Oswald in both scripts and remembers the selected theme", async ({
   page,
@@ -76,6 +77,7 @@ test("phone starts with local Oswald in both scripts and remembers the selected 
       expect(font.glyphCount).toBeGreaterThan(0);
     }
   }
+  await page.keyboard.press("Tab");
   await switcher.focus();
   await expect(switcher).toHaveCSS("outline-color", "rgb(255, 172, 180)");
   await page.keyboard.press("Space");
@@ -112,11 +114,7 @@ for (const theme of ["dark", "light"] as const) {
       await route.fulfill({ response, json: history });
     });
     await page.goto("/");
-    if (theme === "light") {
-      await page.getByRole("button", { name: "Настройки" }).click();
-      await page.getByRole("button", { name: "Светлая тема" }).click();
-      await page.keyboard.press("Escape");
-    }
+    if (theme === "light") await toggleTheme(page);
     const composer = page.getByRole("textbox", { name: "Сообщение" });
     const send = page.getByRole("button", { name: "Отправить" });
     await composer.fill("/раб");

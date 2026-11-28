@@ -121,6 +121,12 @@ async function api(page: Page, prefix: string) {
           "synthetic_session=opaque",
         );
       switch (url.pathname.slice(prefix.length)) {
+        case "/api/chat/automation":
+          return r.fulfill({ contentType: "application/json", body: "null" });
+        case "/api/assistant-profile":
+          return r.fulfill({ status: 404, json: { error: "not provisioned" } });
+        case "/api/assistant-name":
+          return r.fulfill({ json: { name: "Сайя" } });
         case "/api/chat":
           return r.fulfill({
             json: history,

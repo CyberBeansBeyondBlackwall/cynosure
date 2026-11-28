@@ -41,6 +41,10 @@ impl Effort {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThinkRequest {
+    /// Host-selected display name for a conversational reply. Kept separate
+    /// from task and input text so provider adapters can set the identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assistant_name: Option<String>,
     pub invocation: InvocationRef,
     pub spec: ThinkSpec,
     /// Values resolved by the executor against the spec's input ports.

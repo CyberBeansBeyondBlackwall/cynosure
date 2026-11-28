@@ -1,4 +1,5 @@
 mod access;
+mod assistant_name;
 mod assistant_work;
 mod chat;
 mod day;
@@ -126,6 +127,10 @@ fn build_router(
     let api = Router::new()
         .merge(demo.map(live_morning::routes).unwrap_or_default())
         .merge(profile_routes())
+        .route(
+            "/assistant-name",
+            get(assistant_name::read).post(assistant_name::change),
+        )
         .route("/assistant-work", get(assistant_work::report))
         .route(
             "/assistant-work/messages/{message}",

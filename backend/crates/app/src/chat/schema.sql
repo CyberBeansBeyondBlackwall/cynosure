@@ -1,3 +1,8 @@
+CREATE TABLE IF NOT EXISTS assistant_settings (
+    singleton INTEGER PRIMARY KEY CHECK (singleton=1),
+    name TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS chat_event (
     seq INTEGER PRIMARY KEY,
     id TEXT NOT NULL,

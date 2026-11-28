@@ -6,6 +6,7 @@ import type {
   EntityProfile,
   ProfileRelated,
 } from "../generated/api";
+import { toggleTheme } from "./theme";
 
 // Synthetic day: every name, address and meeting is made up for this test.
 const line = (text: string) => ({ text, source: "synthetic" });
@@ -202,8 +203,7 @@ for (const theme of ["dark", "light"] as const) {
   }) => {
     await mock(page);
     await page.goto("/");
-    if (theme === "light")
-      await page.getByRole("button", { name: "Светлая тема" }).click();
+    if (theme === "light") await toggleTheme(page);
     const shots = process.env.CYNOSURE_SHEETS_SCREENSHOTS;
     const morning = page.locator(".chat-widget").first();
     const legend = morning.getByRole("list", { name: "Группы встреч" });

@@ -1,3 +1,4 @@
+mod activity;
 mod mail_decisions;
 mod mail_drain;
 pub use mail_decisions::{
@@ -337,6 +338,7 @@ pub struct UserHost {
     pub(crate) authored_workflows: Option<crate::authored_workflows::Installed>,
     pub(crate) demo_starters: Option<crate::demo_starters::Installed>,
     pub chat: crate::chat::ChatStore,
+    pub(crate) activity: Arc<activity::Activity>,
     pub(crate) todo: crate::todo::Store,
     pub(crate) todo_waiting: Option<crate::assignment_followup::Scope>,
     chat_think: Arc<dyn Think>,
@@ -639,7 +641,17 @@ impl UserHost {
             &storage.path,
             storage.clock.clone(),
         )?);
-        let steps: Arc<dyn Think> = Arc::new(crate::mail_rule::Steps(think.clone()));
+        let activity = Arc::new(activity::Activity::default());
+        let executor_think: Arc<dyn Think> = if triage.is_some() && ingestion.is_none() {
+            Arc::new(activity::MailThink {
+                inner: think.clone(),
+                activity: activity.clone(),
+                run_prefix: mail_run_prefix.clone(),
+            })
+        } else {
+            think.clone()
+        };
+        let steps: Arc<dyn Think> = Arc::new(crate::mail_rule::Steps(executor_think));
         let morning_model = storage.morning_model.clone().unwrap_or(steps.clone());
         let (executor, approvals) = Executor::wire(
             journal.clone(),
@@ -676,6 +688,7 @@ impl UserHost {
             chat_think: think,
             chat_replies: Default::default(),
             chat_sync: Default::default(),
+            activity,
             memory,
             executor,
             approvals,
@@ -774,10 +787,7 @@ impl UserHost {
     }
 
     pub(crate) fn is_mail_run(&self, run: &RunId) -> bool {
-        run.0
-            .strip_prefix(&self.mail_run_prefix)
-            .and_then(|s| s.strip_prefix(':'))
-            .is_some_and(|s| s.parse::<u64>().is_ok())
+        activity::is_mail_run(&self.mail_run_prefix, run)
     }
 
     // A decision at a human hold does not stop later mail. A still-running

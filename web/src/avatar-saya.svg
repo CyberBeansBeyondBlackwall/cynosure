@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="Сайя">
+  <!-- Сайя: a slanted face (the brand's cut), smiling chevron eyes and a red accent; warm by expression, sharp by form -->
+  <rect width="32" height="32" fill="#1d1d1c"/>
+  <polygon points="9,7 27,7 23,25 5,25" fill="#f2f2f1"/>
+  <path d="M10.5 16.5l2-2.5 2 2.5M17.5 16.5l2-2.5 2 2.5" fill="none" stroke="#1d1d1c" stroke-width="1.8" stroke-linecap="square" stroke-linejoin="miter"/>
+  <polygon points="13.2,19.5 18.6,19.5 18.1,21.2 12.7,21.2" fill="#b42336"/>
+</svg>

@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "rm -rf dist && bun build index.html --outdir dist --minify --external '/fonts/*' && mkdir -p dist/fonts dist/src && cp src/icon.svg dist/src/ && cp src/fonts/*.woff2 src/fonts/OFL.txt dist/fonts/ && bun scripts/build-shell.ts",
+    "build": "rm -rf dist && bun build index.html --outdir dist --minify --external '/fonts/*' && mkdir -p dist/fonts dist/src && cp src/icon.svg src/avatar-saya.svg dist/src/ && cp src/fonts/*.woff2 src/fonts/OFL.txt dist/fonts/ && bun scripts/build-shell.ts",
     "check": "tsc --noEmit && biome ci .",
     "test": "bun test tests"
   },

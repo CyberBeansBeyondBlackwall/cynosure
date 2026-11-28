@@ -22,6 +22,11 @@ import type {
 } from "../generated/api";
 import type { Result } from "./api";
 import {
+  activityLabels,
+  assistantAvatar,
+  assistantIdentity,
+} from "./assistant-identity";
+import {
   type AssistantProfile,
   learnedRules,
   type ProfileAction,
@@ -136,7 +141,7 @@ const localTime = new Intl.DateTimeFormat("ru", { timeStyle: "short" });
 const instant = (m: ChatMessage) => new Date(Number(m.at_ms));
 
 export function mountChat(
-  paint: (v: VNode, settings: VNode) => void,
+  paint: (v: VNode, settings: VNode, name: string, busy: string) => void,
   themeControl: ((repaint: () => void) => VNode) | undefined,
   telegram?: {
     link: ChatLink | null;
@@ -348,6 +353,7 @@ export function mountChat(
   const ruleLinks = new Map<string, number[]>();
   const loadingLinks = new Set<string>();
   let stream: EventSource | undefined;
+  let activity: string = "";
   let observer: IntersectionObserver | undefined;
   let thread: HTMLElement | undefined;
   let reply: ChatLink | null = null;
@@ -358,6 +364,9 @@ export function mountChat(
   let ready = false;
   let loading = false;
   let scope: string | null = null;
+  const identity = assistantIdentity(render, () =>
+    scope ? accountHeaders(scope) : {},
+  );
   let outbox: ReturnType<typeof chatOutbox> | undefined;
   const interactiveOffers = new Set<string>();
   let backlogError: string | null = null;
@@ -452,12 +461,22 @@ export function mountChat(
         if (follow) end();
       }
     });
+    stream.addEventListener(
+      "assistant-activity",
+      (event: MessageEvent<string>) => {
+        const value = event.data;
+        if (!Object.hasOwn(activityLabels, value)) return;
+        activity = activityLabels[value as keyof typeof activityLabels];
+        render();
+      },
+    );
     stream.addEventListener("open", () => {
       offline = false;
       void outbox?.flush();
       render();
     });
     stream.addEventListener("error", () => {
+      activity = "";
       offline = true;
       render();
     });
@@ -567,7 +586,10 @@ export function mountChat(
         useScope(verified);
         if (!telegram) rememberScope(verified);
         log.history(result.value);
-        if (!stream) connect(result.value.cursor);
+        if (!stream) {
+          connect(result.value.cursor);
+          void identity.refresh();
+        }
         before = result.value.next_before;
       } while (before !== null);
       offline = false;
@@ -788,6 +810,7 @@ export function mountChat(
     show({ kind });
     void refreshRule();
     if (kind === "assistant") {
+      if (scope) void identity.refresh();
       void refreshScenarios();
       void refreshPreferences();
     }
@@ -1095,9 +1118,10 @@ export function mountChat(
           content.push(button("Загрузить текущую версию", reloadPreferences));
         break;
       }
-      case "assistant":
+      case "assistant": {
         title = "Настройки";
         content = [
+          ...identity.editor(),
           ...profileSummary(
             preferences,
             () => void refreshPreferences(),
@@ -1105,15 +1129,15 @@ export function mountChat(
             (index) => openPreference("rules", index),
             () => openPreference("rules"),
           ),
-          sectionTitle("Сценарии"),
         ];
+        const scenarioItems = [sectionTitle("Сценарии")];
         if (rule) {
           const at = new Date(Number(rule.changed_at_ms));
           const changed =
             at.toDateString() === new Date().toDateString()
               ? "изменено сегодня"
               : `изменено ${localDay.format(at)}`;
-          content.push(
+          scenarioItems.push(
             h("div", [
               h("p", rule.label),
               h(
@@ -1124,15 +1148,27 @@ export function mountChat(
             ]),
           );
         }
-        // One «Сценарии» section: the learned rule, then accepted scenarios.
-        content.push(
+        scenarioItems.push(
           ...scenarioList(scenarios, scenarioError, openScenario),
-          ...(themeControl ? [sectionTitle("Тема"), themeControl(render)] : []),
-          sectionTitle("Каналы"),
-          h("p", inTelegram ? "Telegram Mini App" : "Веб-чат"),
+        );
+        content.push(
+          h("section.profile-preference", scenarioItems),
+          ...(themeControl
+            ? [
+                h("section.profile-preference", [
+                  sectionTitle("Тема"),
+                  themeControl(render),
+                ]),
+              ]
+            : []),
+          h("section.profile-preference", [
+            sectionTitle("Каналы"),
+            h("p", inTelegram ? "Telegram Mini App" : "Веб-чат"),
+          ]),
           h("a.chat-inline", { attrs: { href: "#memory" } }, "Память"),
         );
         break;
+      }
       case "scenario": {
         title = open.name;
         const change = latestScenario(open.name);
@@ -1508,6 +1544,9 @@ export function mountChat(
           content,
         ]),
         h("div.chat-meta", [
+          ...(!isUser && !isService && !widget
+            ? [assistantAvatar(16, identity.name())]
+            : []),
           h(
             "time",
             { attrs: { datetime: instant(message).toISOString() } },
@@ -1748,6 +1787,8 @@ export function mountChat(
         },
         [chatIcon("settings")],
       ),
+      identity.name(),
+      offline ? "" : activity,
     );
     watch();
   }

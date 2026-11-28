@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { AssistantWork, ChatHistory } from "../generated/api";
+import { toggleTheme } from "./theme";
 
 for (const theme of ["dark", "light"] as const) {
   test(`synthetic work report links, bulk groups and plan at 390×844 in ${theme}`, async ({
@@ -94,8 +95,7 @@ for (const theme of ["dark", "light"] as const) {
       }),
     );
     await page.goto("/");
-    if (theme === "light")
-      await page.getByRole("button", { name: "Светлая тема" }).click();
+    if (theme === "light") await toggleTheme(page);
     const section = page.locator(".assistant-work");
     // The run was triggered: the plan item reads in the past tense.
     const plan = section.locator(".work-plan").first();

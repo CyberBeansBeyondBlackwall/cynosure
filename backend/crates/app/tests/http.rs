@@ -143,6 +143,46 @@ fn open(storage: &UserStorage) -> Arc<UserHost> {
 }
 
 #[tokio::test]
+async fn assistant_name_is_validated_and_persists_for_the_selected_user() {
+    let dir = scratch();
+    let alice_db = storage(&dir, "alice.sqlite");
+    let route = "/api/assistant-name";
+    let get_name = |server: &Server| {
+        let url = format!("{}{route}", server.url);
+        let http = server.http.clone();
+        async move {
+            http.get(url)
+                .send()
+                .await
+                .unwrap()
+                .json::<serde_json::Value>()
+                .await
+                .unwrap()
+        }
+    };
+    let alice = Server::start_as("alice", open(&alice_db), dir.path().into()).await;
+    assert_eq!(get_name(&alice).await, json!({ "name": "Сайя" }));
+    assert_eq!(
+        alice
+            .post(route, &json!({ "name": "Сайя\nЛада" }))
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST,
+    );
+    let saved = alice.post(route, &json!({ "name": "  Лада  " })).await;
+    assert_eq!(
+        saved.json::<serde_json::Value>().await.unwrap(),
+        json!({ "name": "Лада" })
+    );
+    drop(alice);
+    let alice = Server::start_as("alice", open(&alice_db), dir.path().into()).await;
+    let bob_db = storage(&dir, "bob.sqlite");
+    let bob = Server::start_as("bob", open(&bob_db), dir.path().into()).await;
+    assert_eq!(get_name(&alice).await, json!({ "name": "Лада" }));
+    assert_eq!(get_name(&bob).await, json!({ "name": "Сайя" }));
+}
+
+#[tokio::test]
 async fn chat_send_retry_is_durable_and_outbox_writes_cannot_change_accounts() {
     let dir = scratch();
     let alice_db = storage(&dir, "alice.sqlite");

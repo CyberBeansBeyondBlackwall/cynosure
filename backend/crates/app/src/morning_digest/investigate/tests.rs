@@ -303,6 +303,7 @@ async fn research_reads_memory_stores_the_draft_and_links_and_orders_the_summary
     };
     let run = RunId("morning-research".into());
     let request = ThinkRequest {
+        assistant_name: None,
         invocation: InvocationRef {
             run: run.clone(),
             invocation: InvocationId("compose".into()),
@@ -404,6 +405,7 @@ async fn a_draft_that_cites_an_unknown_entity_goes_back_once_then_fails() {
     };
     let run = RunId("morning-bad".into());
     let request = ThinkRequest {
+        assistant_name: None,
         invocation: InvocationRef {
             run: run.clone(),
             invocation: InvocationId("compose".into()),

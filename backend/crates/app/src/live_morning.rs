@@ -127,6 +127,7 @@ impl Demo {
         }
 
         if self.import_pending {
+            let _activity = host.activity.mail.begin();
             let mut processed = 0;
             while let Some((run, _)) = host.next_mail().await? {
                 if matches!(

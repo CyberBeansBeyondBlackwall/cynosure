@@ -249,6 +249,7 @@ impl Think for Scripted {
 
 fn request(run: &str) -> ThinkRequest {
     ThinkRequest {
+        assistant_name: None,
         invocation: InvocationRef {
             run: RunId(run.into()),
             invocation: InvocationId("compose-1".into()),

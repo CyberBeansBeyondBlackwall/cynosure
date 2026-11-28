@@ -99,7 +99,21 @@ pub(super) async fn events(
     let stream = async_stream::try_stream! {
         let mut tick = tokio::time::interval(Duration::from_millis(250));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut previous = None;
         loop {
+            let activity = if user.host.activity.reply.running() {
+                "reply"
+            } else if user.host.activity.mail.running() {
+                "mail"
+            } else if user.host.compose.holds_decisions() {
+                "summary"
+            } else {
+                "idle"
+            };
+            if previous != Some(activity) {
+                previous = Some(activity);
+                yield Event::default().event("assistant-activity").data(activity);
+            }
             let host = user.host.clone();
             let changes = blocking(move || host.chat.changes(cursor,128).map_err(WebError::internal)).await?;
             if changes.is_empty() { tick.tick().await; }

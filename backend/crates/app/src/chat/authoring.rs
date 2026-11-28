@@ -160,6 +160,7 @@ pub(super) async fn author(
             Value::Text(serde_json::to_string(&receipts)?),
         );
         let req = ThinkRequest {
+            assistant_name: None,
             invocation: InvocationRef {
                 run: RunId(format!("chat-authoring/{}", user.id.0)),
                 invocation: InvocationId(format!("turn-{index}")),

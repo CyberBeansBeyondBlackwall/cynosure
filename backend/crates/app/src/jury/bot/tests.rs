@@ -267,6 +267,7 @@ async fn mocked_openrouter_records_calls_and_only_admin_receives_usage() -> Resu
     let server = tokio::spawn(async move { axum::serve(listener, router).await });
     let monitor = Usage::new(state.database.clone(), "mock-key", "2, 1, 1")?;
     let request = ThinkRequest {
+        assistant_name: None,
         invocation: InvocationRef {
             run: RunId("chat-reply/example-id".into()),
             invocation: InvocationId("answer".into()),

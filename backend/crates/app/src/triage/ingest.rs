@@ -246,6 +246,7 @@ impl Ingestion {
                         "unrelated analysis pending; cannot drive the reserved mail retry".into(),
                     );
                 }
+                let _activity = host.activity.mail.begin();
                 let reply = self.analyze(host, &cmd).await?;
                 self.endpoint.reply(&cmd, reply).await?;
             }
@@ -616,6 +617,7 @@ fn request(invocation: &InvocationRef, event: &Bindings, regular_day: bool) -> T
         .into(),
     );
     ThinkRequest {
+        assistant_name: None,
         invocation: invocation.clone(),
         spec: ThinkSpec {
             task: if regular_day {

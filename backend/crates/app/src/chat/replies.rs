@@ -41,6 +41,7 @@ pub(super) async fn step_with_authoring_phase(
     let ChatBody::User { text, .. } = &user.body else {
         return Err("chat reply queue contains a non-user message".into());
     };
+    let _activity = host.activity.reply.begin();
     let at = || host.clock.now_ms();
     if acknowledgement(text) {
         host.chat
@@ -98,6 +99,7 @@ pub(super) async fn step_with_authoring_phase(
         task
     };
     let request = ThinkRequest {
+        assistant_name: Some(host.chat.assistant_name()?),
         invocation: InvocationRef {
             run: RunId(format!("chat-reply/{}", user.id.0)),
             invocation: InvocationId("answer".into()),
@@ -416,9 +418,11 @@ mod tests {
             )?
             .unwrap();
         assert!(step(&host, &NoModel).await.is_err());
+        host.chat.set_assistant_name("Лада")?;
         drop(host);
         let host = UserHost::open(&storage, Arc::new(NoModel), |_| Ok(()))?;
         let model = Script(|req: ThinkRequest| {
+            assert_eq!(req.assistant_name.as_deref(), Some("Лада"));
             let Value::Text(history) = &req.inputs["history"] else {
                 panic!("missing history")
             };

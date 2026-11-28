@@ -109,6 +109,7 @@ pub fn set(store: &MemoryStore, entity: &EntityId, name: &str, type_id: &str, va
 
 pub fn request() -> ThinkRequest {
     ThinkRequest {
+        assistant_name: None,
         invocation: InvocationRef { run: RunId("synthetic-run".into()), invocation: InvocationId("synthetic-invocation".into()) },
         spec: ThinkSpec {
             effort: None,

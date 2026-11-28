@@ -28,6 +28,7 @@ pub(super) async fn revise(
     ];
     let revised = think
         .think(ThinkRequest {
+            assistant_name: None,
             invocation,
             spec: ThinkSpec {
                 effort: None,

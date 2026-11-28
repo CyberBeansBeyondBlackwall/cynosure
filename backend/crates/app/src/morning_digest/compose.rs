@@ -901,6 +901,7 @@ impl Compose {
             research::STEPS,
         )?;
         let ask = ThinkRequest {
+            assistant_name: None,
             invocation: request.invocation.clone(),
             spec: research::spec(),
             inputs: [("candidates".into(), candidates.encode())].into(),

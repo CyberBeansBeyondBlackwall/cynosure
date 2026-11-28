@@ -41,6 +41,29 @@ impl ChatStore {
         Ok(result)
     }
 
+    pub(crate) fn assistant_name(&self) -> Result<String> {
+        let db = self.0.lock().expect("chat database lock");
+        let name = db
+            .query_row(
+                "SELECT name FROM assistant_settings WHERE singleton=1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(name.unwrap_or_else(|| "Сайя".into()))
+    }
+
+    pub(crate) fn set_assistant_name(&self, name: &str) -> Result<()> {
+        self.write(|db| {
+            db.execute(
+                "INSERT INTO assistant_settings VALUES (1,?1)
+                 ON CONFLICT(singleton) DO UPDATE SET name=excluded.name",
+                [name],
+            )?;
+            Ok(())
+        })
+    }
+
     pub fn history(&self, before: Option<i64>, limit: u32) -> Result<ChatHistory> {
         let mut db = self.0.lock().expect("chat database lock");
         let tx = db.transaction()?;

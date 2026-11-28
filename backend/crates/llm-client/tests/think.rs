@@ -22,6 +22,7 @@ const SUCCESS: &str = concat!(include_str!("fixtures/success.sse"), "\n");
 
 fn request(response: Type) -> ThinkRequest {
     ThinkRequest {
+        assistant_name: None,
         invocation: InvocationRef {
             run: RunId("synthetic-run".into()),
             invocation: InvocationId("synthetic-invocation".into()),
@@ -246,7 +247,8 @@ async fn http_tool_call_round_trip_preserves_typed_arguments_and_correlation() {
         Attribute, FieldMatch, MemoryTool, ModelStep, SlotMatch, Step, ToolMode, ToolResult,
     };
 
-    let req = request(Type::Bool);
+    let mut req = request(Type::Bool);
+    req.assistant_name = Some("Лада".into());
     let (client, server) = mock("200 OK", JSON, include_str!("fixtures/tool-call.json"));
     let Step::Calls(calls) = client.step(&req, &[], ToolMode::Allow).await.unwrap() else {
         panic!("expected calls");
@@ -300,7 +302,9 @@ async fn http_tool_call_round_trip_preserves_typed_arguments_and_correlation() {
             "read_source"
         ]
     );
+    assert_eq!(body["messages"][0]["role"], "system");
     let instructions = body["messages"][0]["content"].as_str().unwrap();
+    assert!(instructions.contains(r#""Лада""#));
     for expected in [
         "Before suggesting a new slot name or tag",
         "list_slot_names",

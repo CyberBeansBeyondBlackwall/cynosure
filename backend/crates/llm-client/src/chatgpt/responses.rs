@@ -61,11 +61,19 @@ pub(super) fn request(
     } else {
         Vec::new()
     };
+    let mut instructions = if mode == ToolMode::Allow || !history.is_empty() {
+        tools::INSTRUCTIONS
+    } else {
+        "Return the final answer in the requested result schema."
+    }
+    .to_owned();
+    if let Some(identity) = crate::wire::assistant_identity(request) {
+        instructions.push('\n');
+        instructions.push_str(&identity);
+    }
     let mut body = json!({
         "model": model,
-        "instructions": if mode == ToolMode::Allow || !history.is_empty() {
-            tools::INSTRUCTIONS
-        } else { "Return the final answer in the requested result schema." },
+        "instructions": instructions,
         "input": input,
         "stream": true, "store": false,
         "include": ["reasoning.encrypted_content"],

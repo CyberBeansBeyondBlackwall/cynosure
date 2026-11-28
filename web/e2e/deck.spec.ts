@@ -7,6 +7,7 @@ import type {
   DecisionPage,
   EntityProfile,
 } from "../generated/api";
+import { toggleTheme } from "./theme";
 
 const id = "00000000-0000-4000-8000-000000000001";
 const person = "00000000-0000-4000-8000-000000000002";
@@ -425,7 +426,7 @@ test("dark morning digest is one surface and the day grid places typed calendar 
     "color",
     "rgb(127, 208, 222)",
   );
-  await page.getByRole("button", { name: "Светлая тема" }).click();
+  await toggleTheme(page);
   await expect(widget).toHaveCSS("background-color", "rgb(255, 255, 255)");
   await expect(decision).toHaveCSS("color", "rgb(167, 68, 18)");
   await expect(chip).toHaveCSS("background-color", "rgb(167, 68, 18)");
