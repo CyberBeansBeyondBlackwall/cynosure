@@ -300,7 +300,15 @@ impl MemoryStore {
             {
                 return Ok(id);
             }
-            let id = mint(db)?;
+            let id = if let Some(identify) = self.reservation_id {
+                let id = identify(namespace, key);
+                if is_reserved(db, &id)? || projection::canonical(db, &id)?.is_some() {
+                    return Err(Error::Invalid("reservation identity already in use"));
+                }
+                id
+            } else {
+                mint(db)?
+            };
             db.execute(
                 "INSERT INTO memory_reservation VALUES (?1, ?2, ?3)",
                 params![namespace, key, id.0],

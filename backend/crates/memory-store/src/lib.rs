@@ -14,7 +14,10 @@ use std::{
 };
 
 use cynosure_base_types::{ComponentCatalog, ComponentError, SlotError};
-use cynosure_contract::{clock::Clock, types::ComponentName};
+use cynosure_contract::{
+    clock::Clock,
+    types::{ComponentName, EntityId},
+};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 
 pub use read::MemoryReader;
@@ -59,6 +62,7 @@ pub struct MemoryStore {
     flow_components: BTreeSet<ComponentName>,
     structure_enabled: bool,
     clock: Option<Arc<dyn Clock>>,
+    reservation_id: Option<fn(&str, &str) -> EntityId>,
 }
 
 fn connect(path: &Path, create: bool) -> Result<Connection> {
@@ -95,6 +99,12 @@ impl MemoryStore {
         clock: Arc<dyn Clock>,
     ) -> Result<Self> {
         Self::open_inner(path.as_ref(), catalog, flow_components, Some(clock))
+    }
+
+    /// Provide stable identities for trusted reservations in a disposable replay database.
+    pub fn with_reservation_ids(mut self, identify: fn(&str, &str) -> EntityId) -> Self {
+        self.reservation_id = Some(identify);
+        self
     }
 
     fn open_inner(
@@ -134,6 +144,7 @@ impl MemoryStore {
             flow_components,
             structure_enabled,
             clock,
+            reservation_id: None,
         })
     }
 

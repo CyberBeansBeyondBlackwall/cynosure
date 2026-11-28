@@ -1,9 +1,15 @@
 import { h } from "snabbdom";
 
-const endpoint = "/api/debug/live-morning";
 type Phase = "idle" | "running" | "done" | "failed";
 
-export function liveMorning(repaint: () => void) {
+export function demoAction(
+  endpoint: string,
+  label: string,
+  running: string,
+  failed: string,
+  repaint: () => void,
+  canStart = () => true,
+) {
   let phase: Phase | undefined;
   let pending = false;
   let disconnected = false;
@@ -52,6 +58,7 @@ export function liveMorning(repaint: () => void) {
 
   return {
     discover: () => void request(false),
+    done: () => phase === "done",
     control: () =>
       phase &&
       h(
@@ -59,28 +66,28 @@ export function liveMorning(repaint: () => void) {
         {
           attrs: {
             type: "button",
-            disabled: phase !== "idle" || pending || disconnected,
+            disabled:
+              phase !== "idle" || pending || disconnected || !canStart(),
           },
           on: {
             click: () => {
-              if (phase !== "idle" || pending || disconnected) return;
+              if (phase !== "idle" || pending || disconnected || !canStart())
+                return;
               pending = true;
               repaint();
               void request(true);
             },
           },
         },
-        "демо: утро",
+        label,
       ),
-    busy: () => (pending || phase === "running" ? "собираю сводку…" : null),
+    busy: () => (pending || phase === "running" ? running : null),
     status: () =>
       (disconnected || phase === "failed") &&
       h(
         "div.live-morning-status",
         { attrs: { role: "status" } },
-        disconnected
-          ? "Проверяем состояние демо…"
-          : "Не удалось запустить утро. Подробности в журнале сервера.",
+        disconnected ? "Проверяем состояние демо…" : failed,
       ),
   };
 }

@@ -56,13 +56,18 @@ fn harness(store: Store) -> (ChatGptThink, tiny_http::Server) {
     let base = format!("http://{}", server.server_addr());
     (
         ChatGptThink {
-            http: transport::client().unwrap(),
             model: "synthetic-model".into(),
             reasoning_effort: None,
-            store,
-            refresh: Mutex::new(()),
-            responses_url: format!("{base}/responses"),
-            token_url: format!("{base}/oauth/token"),
+            transport: super::Transport::Live(
+                Box::new(super::Live {
+                    http: transport::client().unwrap(),
+                    store,
+                    refresh: Mutex::new(()),
+                    responses_url: format!("{base}/responses"),
+                    token_url: format!("{base}/oauth/token"),
+                }),
+                None,
+            ),
         },
         server,
     )
@@ -292,7 +297,10 @@ async fn denied_refresh_surfaces_only_status_without_overwriting_credentials() {
     let err = client.think(request()).await.unwrap_err();
     assert_eq!(err.downcast_ref(), Some(&ThinkError::AuthStatus(403)));
     assert_eq!(err.to_string(), "ChatGPT token exchange returned HTTP 403");
-    assert_eq!(client.store.load().unwrap().access_token, "fixture-access");
+    let Transport::Live(live, _) = &client.transport else {
+        panic!("expected the fixture transport");
+    };
+    assert_eq!(live.store.load().unwrap().access_token, "fixture-access");
     worker.join().unwrap();
 }
 
@@ -835,6 +843,62 @@ fn tool_reply_inspection_classifies_limits_but_never_repairs_unsafe_siblings() {
                 .filter(|i| i["type"] == "function_call_output")
                 .count(),
             output_count
+        );
+    }
+}
+
+#[tokio::test]
+async fn recording_replays_metered_responses_and_rejects_missing_requests() {
+    let (temp, store) = seeded_store();
+    let path = temp.path().join("run.jsonl");
+    let (mut client, server) = harness(store);
+    let Transport::Live(_, writer) = &mut client.transport else {
+        panic!("expected the fixture transport");
+    };
+    *writer = Some(recording::Writer::open(&path).unwrap());
+    let worker = std::thread::spawn(move || {
+        for result in [true, false] {
+            let (req, _) = incoming(&server, "/responses", Some("fixture-access"));
+            let output = json!([{
+                "type": "message", "role": "assistant",
+                "content": [{"type":"output_text", "text": json!({"result":result}).to_string()}],
+            }]);
+            let frame = json!({
+                "type": "response.completed",
+                "response": {"status":"completed", "output":output, "usage":{
+                    "input_tokens":7, "output_tokens":3,
+                    "output_tokens_details":{"reasoning_tokens":1},
+                }},
+            });
+            reply(req, 200, "text/event-stream", &format!("data: {frame}\n\n"));
+        }
+    });
+    let first = client.think_metered(request()).await.unwrap();
+    let second = client.think_metered(request()).await.unwrap();
+    worker.join().unwrap();
+    assert_ne!(first.value, second.value);
+    assert_eq!(first.usage.unwrap().input_tokens, 7);
+    assert_eq!(first.usage.unwrap().reasoning_tokens, Some(1));
+
+    for _ in 0..2 {
+        let replay = ChatGptThink {
+            model: client.model.clone(),
+            reasoning_effort: None,
+            transport: Transport::Replay(recording::Replay::open(&path).unwrap()),
+        };
+        let mut unknown = request();
+        unknown.spec.task.push('?');
+        let err = replay.think_metered(unknown).await.unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<ThinkError>(),
+            Some(&ThinkError::ReplayMiss)
+        );
+        assert_eq!(replay.think_metered(request()).await.unwrap(), first);
+        assert_eq!(replay.think_metered(request()).await.unwrap(), second);
+        let err = replay.think_metered(request()).await.unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<ThinkError>(),
+            Some(&ThinkError::ReplayMiss)
         );
     }
 }

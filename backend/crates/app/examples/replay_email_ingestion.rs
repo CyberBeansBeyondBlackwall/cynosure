@@ -39,15 +39,14 @@ async fn main() -> Result<()> {
     }
     let model = cynosure_llm_client::ChatGptThink::from_env()
         .map_err(|_| "invalid ChatGPT model configuration")?;
-    const REPLAY_MAX_STEPS: u32 = 8;
-    use cynosure_app::triage::replay;
+    use cynosure_app::triage::replay::{self, REGULAR_DAY_MAX_STEPS};
     let report = if let Some(expected_id) = retry {
         replay::retry_frontier(
             archive.as_ref(),
             db.as_ref(),
             &expected_id,
             Arc::new(model),
-            REPLAY_MAX_STEPS,
+            REGULAR_DAY_MAX_STEPS,
         )
         .await?
     } else if option.as_deref() == Some("--regular-day") {
@@ -55,7 +54,7 @@ async fn main() -> Result<()> {
             archive.as_ref(),
             db.as_ref(),
             Arc::new(model),
-            REPLAY_MAX_STEPS,
+            REGULAR_DAY_MAX_STEPS,
         )
         .await?
     } else {
@@ -63,7 +62,7 @@ async fn main() -> Result<()> {
             archive.as_ref(),
             db.as_ref(),
             Arc::new(model),
-            REPLAY_MAX_STEPS,
+            REGULAR_DAY_MAX_STEPS,
             repeat_visibility,
         )
         .await?

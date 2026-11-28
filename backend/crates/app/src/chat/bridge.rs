@@ -399,8 +399,14 @@ async fn new_pages(
     }
     pages.extend(structures);
     let mut new = vec![];
-    for (a, p) in pages {
+    for (a, mut p) in pages {
         if !host.chat.seen(&a)? {
+            if host.demo_replay {
+                p.id = PageId(crate::demo_starters::stable_id(
+                    "decision-page",
+                    &serde_json::to_string(&a)?,
+                ));
+            }
             new.push((a, p));
         }
     }

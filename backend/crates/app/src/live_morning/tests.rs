@@ -260,3 +260,114 @@ async fn click_runs_one_checked_morning_and_preserves_pending_decisions() {
     normal_server.abort();
     live_server.abort();
 }
+
+struct ShootModel;
+
+impl cynosure_llm_client::ModelStep for ShootModel {
+    fn step<'a>(
+        &'a self,
+        _: &'a ThinkRequest,
+        _: &'a [cynosure_llm_client::ToolTurn],
+        _: cynosure_llm_client::ToolMode,
+    ) -> cynosure_llm_client::StepFuture<'a> {
+        Box::pin(async {
+            Ok(cynosure_llm_client::Step::Final(Value::Record(
+                [
+                    ("summary".into(), Value::Text("Synthetic letter".into())),
+                    ("card".into(), Value::Optional(None)),
+                    ("links".into(), Value::List(vec![])),
+                    (
+                        "intent".into(),
+                        Value::Record(
+                            [
+                                ("kind".into(), Value::Text("archive_newsletter".into())),
+                                ("message".into(), Value::Text("Synthetic effect".into())),
+                                ("reference".into(), Value::Optional(None)),
+                            ]
+                            .into(),
+                        ),
+                    ),
+                ]
+                .into(),
+            )))
+        })
+    }
+}
+
+impl Think for ShootModel {
+    fn think(&self, request: ThinkRequest) -> ContractFuture<'_, Value> {
+        if request.inputs.contains_key("transcript") {
+            Box::pin(async {
+                Ok(Value::Record(
+                    ["decisions", "tasks", "questions"]
+                        .into_iter()
+                        .map(|name| (name.into(), Value::List(vec![])))
+                        .collect(),
+                ))
+            })
+        } else {
+            Box::pin(async move { morning_digest::StubModel.think(request).await })
+        }
+    }
+}
+
+async fn wait_for_demo(mut phase: impl FnMut() -> Phase) {
+    tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            match phase() {
+                Phase::Done => break,
+                Phase::Failed => panic!("demo stopped"),
+                _ => tokio::time::sleep(Duration::from_millis(20)).await,
+            }
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fresh_regular_day_takes_produce_identical_threads() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("archive.zip");
+    archive(&path);
+    let model = Arc::new(ShootModel);
+    let mut snapshots = Vec::new();
+    for take in 0..2 {
+        let db = dir.path().join(format!("take-{take}.sqlite"));
+        triage::replay::run_regular_day(&path, &db, model.clone(), 3).await?;
+        let package = include_str!("../../tests/fixtures/meeting.json")
+            .replace("2026-12-10T09:30:00Z", "2026-12-09T12:00:00+03:00")
+            .replace("2026-12-10T10:00:00Z", "2026-12-09T12:30:00+03:00");
+        let meeting = MeetingTake::new(meeting_protocol::MeetingPackage::parse(&package)?)?;
+        let demo = checkpoint(&db, model.clone(), None, Some(meeting)).await?;
+        assert_eq!(demo.start_meeting(), None);
+        assert_eq!(demo.start(), Phase::Running);
+        wait_for_demo(|| demo.phase()).await;
+        assert_eq!(demo.start_meeting(), Some(Phase::Running));
+        wait_for_demo(|| demo.meeting_phase().unwrap()).await;
+        assert_eq!(demo.start_meeting(), Some(Phase::Done));
+        let thread = serde_json::to_value(demo.host.chat.history(None, 100)?)?;
+        assert_eq!(
+            thread["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|message| message["body"]["kind"] == "morning")
+                .count(),
+            1
+        );
+        let draft = thread["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|msg| msg["body"]["pages"].as_array())
+            .flatten()
+            .find_map(|page| page["card"]["draft"]["text"].as_str())
+            .expect("published meeting draft");
+        assert!(draft.contains("Встреча закончилась 09.12.2026 12:30"));
+        assert!(draft.contains("Черновик готов 10.12.2026 08:05"));
+        snapshots.push(thread);
+    }
+    assert_eq!(snapshots[0], snapshots[1]);
+    Ok(())
+}

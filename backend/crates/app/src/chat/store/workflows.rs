@@ -82,9 +82,13 @@ impl ChatStore {
             }
             let current = latest(db, actor, &snapshot.version.name)?;
             let previous = current.as_ref().filter(|a| a.enabled).map(|a| &a.snapshot);
-            let page = PageId(Uuid::new_v4());
+            let page = PageId(if self.1 {
+                crate::demo_starters::stable_id("workflow-page", &next_position(db)?.to_string())
+            } else {
+                Uuid::new_v4()
+            });
             let card = proposal_card(&snapshot, &checked, previous, trial);
-            let msg = insert(
+            let msg = self.insert(
                 db,
                 at,
                 ChatBody::Decisions {

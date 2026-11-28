@@ -1,7 +1,7 @@
 use cynosure_contract::chat::{ChatBody, MessageId};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::{ChatStore, insert};
+use super::ChatStore;
 use crate::{
     Result,
     automation::{AutomationCase, AutomationMode, AutomationRule},
@@ -53,7 +53,7 @@ impl ChatStore {
                 ON CONFLICT(case_id) DO UPDATE SET mode=excluded.mode, revision=revision+1, changed_at_ms=excluded.changed_at_ms",
                 params![AutomationCase::ID, mode_json, at])?;
             let mode_text = match mode { AutomationMode::Auto => "записывать в историю без вопроса", AutomationMode::Ask => "сначала спрашивать" };
-            let message = insert(db, at, ChatBody::Service { text: cynosure_contract::chat::plain(format!("Правило изменено: {} — {mode_text}.", AutomationCase::LABEL)) }, None, None)?;
+            let message = self.insert(db, at, ChatBody::Service { text: cynosure_contract::chat::plain(format!("Правило изменено: {} — {mode_text}.", AutomationCase::LABEL)) }, None, None)?;
             link_rule(db, message.id, -1)?;
             rule(db)
         })

@@ -349,3 +349,34 @@ starter versions before the first delivery. Mail triage and internal meeting
 moves use local effects. The scheduler checks deadlines at 09:00 Moscow time.
 After replay settles, make a private database copy and use the checkpoint command
 above. If a replay pauses, resume with the same options and database.
+
+### Shoot from a recorded regular day
+
+Use a private directory under the current worktree’s ignored `tmp/` for the
+database, recording, and any exported chat. Set `CYNOSURE_MODEL_RECORD` to a
+new JSONL path in that directory and keep it set for both the regular-day mail
+command above and `just live-morning-checkpoint`. Use `gpt-6.2-sol` with the
+default reasoning configuration for the mail command. Each line contains the
+ChatGPT request body, the base64-encoded SSE response or a transport error,
+and provider-reported token counts when available. Keep the recording private.
+
+To record the meeting card, run
+`just live-morning-checkpoint DB_COPY 0 tmp/demo/meeting.json` with the same
+`CYNOSURE_MODEL_RECORD`. Use a complete Cynosure meeting package with an end
+time before the shoot. A synthetic package in
+`backend/crates/app/tests/fixtures/meeting.json` shows the input format.
+Press **демо: утро**, wait for the summary, then press **демо: протокол**.
+The demo clock shows the morning at 08:00 MSK and the draft at 08:05 MSK.
+
+For each take, run:
+
+```sh
+just demo-shoot ARCHIVE tmp/demo/run.jsonl tmp/demo/meeting.json
+```
+
+The loopback launcher creates a fresh disposable database and processes
+December 7–9 before it opens the chat. It uses the same debug actions for the
+December 10 morning and meeting. It matches complete ChatGPT request bodies
+and consumes repeated matches in recorded order. A missing request fails
+explicitly. The replay adapter has no credentials or HTTP client. Capture a
+new recording when a prompt, response schema, or model input changes.

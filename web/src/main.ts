@@ -10,7 +10,7 @@ import {
 } from "snabbdom";
 import { assistantAvatar } from "./assistant-identity";
 import { mountChat } from "./chat";
-import { liveMorning } from "./live-morning";
+import { demoAction } from "./live-morning";
 import { memoryView } from "./memory";
 import { initial, type Message, routeFromHash, update } from "./model";
 import { openTelegram } from "./telegram";
@@ -30,9 +30,25 @@ let model = initial;
 let closeChat: (() => void) | undefined;
 let telegram: Awaited<ReturnType<typeof openTelegram>> = null;
 let lastView: Parameters<typeof render> | undefined;
-const demo = liveMorning(() => {
+function repaintDemo() {
   if (lastView) render(...lastView);
-});
+}
+const morningDemo = demoAction(
+  "/api/debug/live-morning",
+  "демо: утро",
+  "собираю сводку…",
+  "Не удалось запустить утро. Подробности в журнале сервера.",
+  repaintDemo,
+);
+const meetingDemo = demoAction(
+  "/api/debug/meeting-protocol",
+  "демо: протокол",
+  "готовлю черновик протокола…",
+  "Не удалось подготовить протокол. Подробности в журнале сервера.",
+  repaintDemo,
+  morningDemo.done,
+);
+const demoActions = [morningDemo, meetingDemo];
 
 type Theme = "dark" | "light";
 const themeKey = "cynosure-theme";
@@ -73,8 +89,10 @@ function render(
   activity = "",
 ) {
   lastView = [view, memory, settings, name, activity];
-  const busy = !memory && (activity || demo.busy());
-  const demoStatus = !memory && demo.status();
+  const actions = memory ? [] : demoActions;
+  const busy =
+    !memory &&
+    (activity || actions.map((action) => action.busy()).find(Boolean));
   node = patch(
     node,
     h("div#app", { class: { "chat-app": !memory } }, [
@@ -108,9 +126,12 @@ function render(
                   ),
                 ]),
               ]
-            : [demo.control() || null, settings ?? null]),
+            : [
+                ...actions.map((action) => action.control() || null),
+                settings ?? null,
+              ]),
         ]),
-        ...(demoStatus ? [demoStatus] : []),
+        ...actions.map((action) => action.status() || null),
       ]),
       view,
     ]),
@@ -188,7 +209,7 @@ async function start() {
   }
   window.addEventListener("hashchange", navigate);
   navigate();
-  if (!inTelegram) demo.discover();
+  if (!inTelegram) for (const action of demoActions) action.discover();
 }
 void start();
 

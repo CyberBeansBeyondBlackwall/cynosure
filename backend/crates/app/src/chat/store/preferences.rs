@@ -21,7 +21,7 @@ impl ChatStore {
             if exists.is_some() {
                 return Ok(());
             }
-            let message = insert(
+            let message = self.insert(
                 db,
                 at,
                 ChatBody::Service { text: plain(text) },

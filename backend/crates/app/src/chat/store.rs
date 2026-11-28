@@ -15,14 +15,38 @@ use crate::{Result, assistant_work::AssistantWork};
 
 /// One journal per provisioned user database. The latest version of each
 /// message is projected from its journal; nothing restores from process state.
-pub struct ChatStore(Mutex<Connection>);
+pub struct ChatStore(Mutex<Connection>, bool);
 
 impl ChatStore {
     pub(crate) fn open(path: &Path) -> Result<Self> {
+        Self::open_with_ids(path, false)
+    }
+
+    pub(crate) fn open_with_ids(path: &Path, stable: bool) -> Result<Self> {
         let db = Connection::open(path)?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.execute_batch(include_str!("schema.sql"))?;
-        Ok(Self(Mutex::new(db)))
+        let scope = stable.then(|| {
+            crate::demo_starters::stable_id("mail-decision-scope", "")
+                .simple()
+                .to_string()
+        });
+        db.execute(
+            "INSERT OR IGNORE INTO mail_decision_scope VALUES (1, coalesce(?1, lower(hex(randomblob(16)))))",
+            [scope],
+        )?;
+        Ok(Self(Mutex::new(db), stable))
+    }
+
+    fn insert(
+        &self,
+        db: &Connection,
+        at: i64,
+        body: ChatBody,
+        reply_to: Option<ChatLink>,
+        notification: Option<String>,
+    ) -> Result<ChatMessage> {
+        insert(db, at, body, reply_to, notification, self.1)
     }
 
     pub(crate) fn install_authored_event_guard(&self) -> Result<()> {
@@ -156,9 +180,9 @@ impl ChatStore {
                 read_by_assistant: command.is_some(),
                 reaction: None,
             };
-            let user = insert(db, at, body, send.reply_to, None)?;
+            let user = self.insert(db, at, body, send.reply_to, None)?;
             if let Some(title) = command {
-                insert(
+                self.insert(
                     db,
                     at,
                     ChatBody::Service { text: plain(title) },
@@ -187,7 +211,7 @@ impl ChatStore {
             if let Some(message) = sent(db, key)? {
                 return Ok(message);
             }
-            let user = insert(
+            let user = self.insert(
                 db,
                 at,
                 ChatBody::User {
@@ -198,7 +222,7 @@ impl ChatStore {
                 None,
                 None,
             )?;
-            let result = insert(
+            let result = self.insert(
                 db,
                 at,
                 ChatBody::Service {
@@ -311,7 +335,7 @@ impl ChatStore {
                 return Ok(());
             };
             if let Some(body) = output {
-                insert(
+                self.insert(
                     db,
                     at,
                     body,
@@ -473,7 +497,7 @@ impl ChatStore {
                     projected.repeats = mail_decisions::metadata(db, authority)?;
                 }
             }
-            let message = insert(db, at, body, None, notification)?;
+            let message = self.insert(db, at, body, None, notification)?;
             for (origin, page) in moved {
                 db.execute(
                     "INSERT INTO chat_page_move VALUES (?1,?2,?3,?4)",
@@ -823,18 +847,29 @@ fn count(db: &Connection) -> Result<u32> {
     )?)
 }
 
+fn next_position(db: &Connection) -> Result<i64> {
+    Ok(
+        db.query_row("SELECT COALESCE(MAX(seq),0)+1 FROM chat_event", [], |r| {
+            r.get(0)
+        })?,
+    )
+}
+
 fn insert(
     db: &Connection,
     at: i64,
     body: ChatBody,
     reply_to: Option<ChatLink>,
     notification: Option<String>,
+    stable: bool,
 ) -> Result<ChatMessage> {
-    let position: i64 = db.query_row("SELECT COALESCE(MAX(seq),0)+1 FROM chat_event", [], |r| {
-        r.get(0)
-    })?;
+    let position = next_position(db)?;
     let m = ChatMessage {
-        id: MessageId(Uuid::new_v4()),
+        id: MessageId(if stable {
+            crate::demo_starters::stable_id("chat-message", &position.to_string())
+        } else {
+            Uuid::new_v4()
+        }),
         position: position.to_string(),
         at_ms: at.to_string(),
         read_by_user: matches!(body, ChatBody::User { .. }),
@@ -948,7 +983,7 @@ mod tests {
             ..pending.clone()
         };
         let origin = chat.write(|db| {
-            let message = insert(
+            let message = chat.insert(
                 db,
                 1,
                 ChatBody::Decisions {

@@ -103,6 +103,10 @@ pub enum ThinkError {
     Audit,
     #[error("memory tool worker stopped")]
     ToolWorker,
+    #[error("could not read or write the private model recording")]
+    Recording,
+    #[error("model replay has no recorded response for this request")]
+    ReplayMiss,
 }
 
 impl ThinkError {
@@ -139,6 +143,8 @@ impl ThinkError {
             Self::MemoryResultTooLarge => "memory_result_too_large",
             Self::Audit => "audit",
             Self::ToolWorker => "tool_worker",
+            Self::Recording => "recording",
+            Self::ReplayMiss => "replay_miss",
         }
     }
 }

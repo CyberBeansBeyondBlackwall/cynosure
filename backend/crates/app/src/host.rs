@@ -87,6 +87,7 @@ pub struct UserStorage {
     timed_notice_fixture: bool,
     pub(crate) authored_workflows: Option<crate::authored_workflows::AuthoredWorkflows>,
     pub(crate) demo_starters: bool,
+    demo_replay: bool,
     morning_model: Option<Arc<dyn Think>>,
     morning_research: Option<Arc<dyn cynosure_llm_client::ModelStep>>,
     #[cfg(unix)]
@@ -113,6 +114,7 @@ impl UserStorage {
             timed_notice_fixture: false,
             authored_workflows: None,
             demo_starters: false,
+            demo_replay: false,
             morning_model: None,
             morning_research: None,
             #[cfg(unix)]
@@ -171,6 +173,11 @@ impl UserStorage {
         self
     }
 
+    pub(crate) fn with_demo_replay(mut self) -> Self {
+        self.demo_replay = true;
+        self
+    }
+
     pub fn with_todo_cap(mut self, cap: u32) -> Self {
         self.todo_cap = cap;
         self
@@ -211,6 +218,14 @@ impl UserStorage {
         register_structure_components(&mut catalog)?;
         let store =
             MemoryStore::open_with_clock(&self.path, catalog.clone(), allowed, self.clock.clone())?;
+        let store = if self.demo_replay {
+            store.with_reservation_ids(|namespace, key| {
+                let id = crate::demo_starters::stable_id(&format!("entity/{namespace}"), key);
+                EntityId(id.to_string())
+            })
+        } else {
+            store
+        };
         if let Some(instructions) = self.instructions() {
             store.put_source(crate::demo_import::PROFILE_SOURCE, instructions)?;
         }
@@ -336,6 +351,7 @@ pub struct UserHost {
     #[cfg(unix)]
     preference_repo: Option<Arc<crate::workflow_repo::WorkflowRepo>>,
     pub(crate) authored_workflows: Option<crate::authored_workflows::Installed>,
+    pub(crate) demo_replay: bool,
     pub(crate) demo_starters: Option<crate::demo_starters::Installed>,
     pub chat: crate::chat::ChatStore,
     pub(crate) activity: Arc<activity::Activity>,
@@ -484,6 +500,26 @@ impl UserHost {
             false,
             Some(options),
             None,
+        )
+    }
+
+    pub(crate) fn open_shoot(
+        storage: &UserStorage,
+        settled_mail: IngestionModel,
+        model: Arc<dyn Think>,
+    ) -> Result<Arc<Self>> {
+        Self::assemble(
+            storage,
+            |_| Ok(crate::meeting_protocol::ground_meeting_steps(model)),
+            |_| Ok(()),
+            true,
+            Some(crate::meeting_protocol::Options { worker: None }),
+            Some(IngestionConfig {
+                model: settled_mail,
+                max_steps: 1,
+                intake: None,
+                diagnose_repeat_visibility: false,
+            }),
         )
     }
 
@@ -673,7 +709,7 @@ impl UserHost {
         if let Some(scheduler) = &scheduler {
             scheduler.validate(&executor)?;
         }
-        let chat = crate::chat::ChatStore::open(&storage.path)?;
+        let chat = crate::chat::ChatStore::open_with_ids(&storage.path, storage.demo_replay)?;
         if authored_workflows.is_some() {
             chat.install_authored_event_guard()?;
         }
@@ -682,6 +718,7 @@ impl UserHost {
             preference_repo: storage.preference_repo.clone(),
             authored_workflows,
             demo_starters,
+            demo_replay: storage.demo_replay,
             chat,
             todo: crate::todo::Store::open(&storage.path, storage.todo_cap)?,
             todo_waiting: storage.todo_waiting.clone(),

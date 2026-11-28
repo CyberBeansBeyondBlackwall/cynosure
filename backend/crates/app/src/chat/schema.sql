@@ -110,7 +110,6 @@ CREATE TABLE IF NOT EXISTS mail_decision_scope (
     singleton INTEGER PRIMARY KEY CHECK (singleton=1),
     scope TEXT NOT NULL
 ) STRICT;
-INSERT OR IGNORE INTO mail_decision_scope VALUES (1, lower(hex(randomblob(16))));
 
 CREATE TABLE IF NOT EXISTS mail_decision_repeat (
     letter_source TEXT PRIMARY KEY,

@@ -144,6 +144,17 @@ pub(crate) fn is_regular_day(db: &std::path::Path) -> Result<bool> {
         )?)
 }
 
+pub(crate) fn stable_id(namespace: &str, key: &str) -> uuid::Uuid {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"cynosure-regular-day-v1");
+    hash.update((namespace.len() as u64).to_be_bytes());
+    hash.update(namespace);
+    hash.update(key);
+    let digest = hash.finalize();
+    uuid::Builder::from_custom_bytes(digest[..16].try_into().expect("16 digest bytes")).into_uuid()
+}
+
 pub(crate) fn configure(mut storage: UserStorage) -> Result<UserStorage> {
     storage.demo_starters = true;
     let mut deadlines = mail_flow(DEADLINES, "Контроль сроков");

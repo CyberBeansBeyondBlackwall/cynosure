@@ -1,4 +1,5 @@
 mod auth;
+mod recording;
 mod responses;
 mod store;
 
@@ -21,9 +22,18 @@ const RESPONSES_URL: &str = "https://chatgpt.com/backend-api/codex/responses";
 /// Credentials are loaded per call from the same app data store as login.
 /// Subscription credentials never go to a caller-selected endpoint.
 pub struct ChatGptThink {
-    http: reqwest::Client,
     model: String,
     reasoning_effort: Option<&'static str>,
+    transport: Transport,
+}
+
+enum Transport {
+    Live(Box<Live>, Option<recording::Writer>),
+    Replay(recording::Replay),
+}
+
+struct Live {
+    http: reqwest::Client,
     store: Store,
     refresh: Mutex<()>,
     responses_url: String,
@@ -46,21 +56,54 @@ impl ChatGptThink {
         Ok(client)
     }
 
+    /// A replay adapter has no credentials, HTTP client, or live fallback.
+    pub fn replay(model: &str, path: &std::path::Path) -> Result<Self, ThinkError> {
+        Ok(Self {
+            model: model.into(),
+            reasoning_effort: None,
+            transport: Transport::Replay(recording::Replay::open(&recording::private_path(path)?)?),
+        })
+    }
+
     pub fn new(model: &str) -> Result<Self, ThinkError> {
         if model.trim().is_empty() {
             return Err(ThinkError::Configuration("CYNOSURE_LLM_MODEL"));
         }
+        let transport = match (
+            std::env::var_os("CYNOSURE_MODEL_RECORD"),
+            std::env::var_os("CYNOSURE_MODEL_REPLAY"),
+        ) {
+            (None, Some(path)) => return Self::replay(model, path.as_ref()),
+            (record, None) => {
+                let writer = record
+                    .map(|path| recording::Writer::open(&recording::private_path(path.as_ref())?))
+                    .transpose()?;
+                Transport::Live(
+                    Box::new(Live {
+                        http: transport::client()?,
+                        store: Store::app()?,
+                        refresh: Mutex::new(()),
+                        responses_url: RESPONSES_URL.into(),
+                        token_url: auth::TOKEN_URL.into(),
+                    }),
+                    writer,
+                )
+            }
+            (Some(_), Some(_)) => {
+                return Err(ThinkError::Configuration(
+                    "choose either CYNOSURE_MODEL_RECORD or CYNOSURE_MODEL_REPLAY",
+                ));
+            }
+        };
         Ok(Self {
-            http: transport::client()?,
-            model: model.to_owned(),
+            model: model.into(),
             reasoning_effort: None,
-            store: Store::app()?,
-            refresh: Mutex::new(()),
-            responses_url: RESPONSES_URL.into(),
-            token_url: auth::TOKEN_URL.into(),
+            transport,
         })
     }
+}
 
+impl Live {
     async fn post(&self, body: &Json, tokens: &Tokens) -> Result<Vec<u8>, ThinkError> {
         // Codex Responses can return SSE without a text/event-stream media
         // type. The requested protocol is always SSE; validate its framing
@@ -98,7 +141,9 @@ impl ChatGptThink {
         // failures, or SSE errors are retried.
         self.post(body, &next).await
     }
+}
 
+impl ChatGptThink {
     async fn turn(
         &self,
         request: &ThinkRequest,
@@ -126,9 +171,26 @@ impl ChatGptThink {
             context,
         )?;
         context.stage = crate::ResearchStage::ModelTransport;
-        let body = self.send(&body).await?;
+        let (reply, writer) = match &self.transport {
+            Transport::Replay(replay) => {
+                let reply = replay.answer(&body);
+                if matches!(reply, Err(ThinkError::ReplayMiss)) {
+                    eprintln!("{}", ThinkError::ReplayMiss);
+                }
+                (reply, None)
+            }
+            Transport::Live(live, writer) => (live.send(&body).await, writer.as_ref()),
+        };
+        let envelope = reply.as_deref().ok().map(responses::completed_with_usage);
+        if let Some(writer) = writer {
+            let usage = envelope.as_ref().and_then(|result| result.as_ref().ok()?.1);
+            writer.save(body, &reply, usage)?;
+        }
+        let Some(envelope) = envelope else {
+            return Err(reply.unwrap_err());
+        };
         context.stage = crate::ResearchStage::ModelEnvelope;
-        let (items, usage) = responses::completed_with_usage(&body)?;
+        let (items, usage) = envelope?;
         context.usage = usage;
         context.stage = crate::ResearchStage::ModelDecode;
         if context.inspect_tool_reply {

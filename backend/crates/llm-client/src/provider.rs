@@ -22,6 +22,13 @@ impl ConfiguredThink {
         const PROVIDER: &str = "CYNOSURE_LLM_PROVIDER";
         match std::env::var(PROVIDER).as_deref() {
             Err(std::env::VarError::NotPresent) | Ok("openai") => {
+                if std::env::var_os("CYNOSURE_MODEL_RECORD").is_some()
+                    || std::env::var_os("CYNOSURE_MODEL_REPLAY").is_some()
+                {
+                    return Err(ThinkError::Configuration(
+                        "record and replay modes require the ChatGPT adapter",
+                    ));
+                }
                 OpenAiThink::from_env().map(Self::OpenAi)
             }
             Ok("chatgpt") => ChatGptThink::from_env().map(Self::ChatGpt),

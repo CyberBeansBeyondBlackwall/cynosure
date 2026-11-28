@@ -112,6 +112,8 @@ pub async fn run_with_repeat_visibility(
     .await
 }
 
+pub const REGULAR_DAY_MAX_STEPS: u32 = 8;
+
 pub async fn run_regular_day(
     archive: &Path,
     db: &Path,
@@ -145,7 +147,7 @@ async fn run_configured(
     ))));
     let storage = UserStorage::new(db, clock.clone())?;
     let storage = if regular_day {
-        crate::demo_starters::configure(storage)?
+        crate::demo_starters::configure(storage.with_demo_replay())?
     } else {
         storage
     };
@@ -230,7 +232,7 @@ pub async fn retry_frontier(
     let regular_day = crate::demo_starters::is_regular_day(&db)?;
     let storage = UserStorage::new(db, clock.clone())?;
     let storage = if regular_day {
-        crate::demo_starters::configure(storage)?
+        crate::demo_starters::configure(storage.with_demo_replay())?
     } else {
         storage
     };

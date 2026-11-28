@@ -164,6 +164,10 @@ impl MeetingPackage {
         &self.meeting_id
     }
 
+    pub(crate) fn complete_before(&self, at: DateTime<FixedOffset>) -> bool {
+        self.is_complete() && self.meeting.end < at
+    }
+
     pub fn in_zone(&mut self, zone: Tz) {
         self.meeting.in_zone(zone);
     }

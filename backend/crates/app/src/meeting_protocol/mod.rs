@@ -363,16 +363,29 @@ async fn dispatch_command(host: &UserHost, command: &ReceivedCommand) -> Result<
             let protocol = model::decode(grounded)?;
             let sources = evidence(&input["event"])?;
             protocol.validate(&sources)?;
-            let metadata = host
+            let installed = host
                 .meeting_protocol
                 .as_ref()
-                .ok_or("meeting protocol not installed")?
-                .packages
-                .metadata(&sources)?;
+                .ok_or("meeting protocol not installed")?;
+            let metadata = installed.packages.metadata(&sources)?;
             let message = render(&protocol, &sources, metadata.as_ref())?;
+            let draft_text = if let Some(meeting) = metadata.as_ref().filter(|_| host.demo_replay) {
+                let ready = chrono::DateTime::from_timestamp_millis(host.clock.now_ms())
+                    .ok_or("invalid draft time")?
+                    .with_timezone(&chrono_tz::Europe::Moscow);
+                format!(
+                    "{}\nВстреча закончилась {} (МСК)\nЧерновик готов {} (МСК)\n\n{}",
+                    meeting.title,
+                    meeting.end.format("%d.%m.%Y %H:%M"),
+                    ready.format("%d.%m.%Y %H:%M"),
+                    render(&protocol, &sources, None)?,
+                )
+            } else {
+                message.clone()
+            };
             let draft = web_ask::draft_value(MessageDraft {
                 recipient: "Руководитель · черновик протокола".into(),
-                text: message.clone(),
+                text: draft_text,
             });
             [
                 ("draft".into(), draft),

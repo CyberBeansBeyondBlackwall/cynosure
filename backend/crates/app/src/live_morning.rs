@@ -10,12 +10,12 @@ use std::{
 use chrono::{DateTime, Duration as ChronoDuration};
 use cynosure_contract::{chat::ChatBody, clock::Clock, think::Think};
 use cynosure_flow_executor::Status;
-use cynosure_llm_client::{ChatGptThink, MemoryThink};
+use cynosure_llm_client::{ChatGptThink, MemoryThink, ModelStep};
 use cynosure_memory_store::MemoryReader;
 
 use crate::{
-    MockUser, Result, UserHost, UserStorage, assignment_followup, demo_import, morning_digest,
-    scheduler, triage,
+    MockUser, Result, UserHost, UserStorage, assignment_followup, demo_import, meeting_protocol,
+    morning_digest, scheduler, triage,
 };
 
 const ZONE: &str = "Europe/Moscow";
@@ -26,20 +26,44 @@ const MODEL: &str = "gpt-6.2-sol";
 
 struct ClockAtMorning {
     at: i64,
-    started: Mutex<Option<Instant>>,
+    shoot: bool,
+    time: Mutex<DemoTime>,
+}
+
+struct DemoTime {
+    offset_ms: i64,
+    resumed_at: Option<Instant>,
+}
+
+impl DemoTime {
+    fn offset_ms(&self) -> i64 {
+        let elapsed = self
+            .resumed_at
+            .map_or(0, |at| at.elapsed().as_millis() as i64);
+        // Stay on December 10 even if the listener is left open.
+        (self.offset_ms + elapsed).min(ChronoDuration::hours(16).num_milliseconds() - 1)
+    }
+}
+
+impl ClockAtMorning {
+    fn pause_at(&self, earliest_offset_ms: i64) {
+        let mut time = self.time.lock().expect("demo clock lock");
+        time.offset_ms = time.offset_ms().max(earliest_offset_ms);
+        time.resumed_at = None;
+    }
+
+    fn resume(&self) {
+        self.time
+            .lock()
+            .expect("demo clock lock")
+            .resumed_at
+            .get_or_insert_with(Instant::now);
+    }
 }
 
 impl Clock for ClockAtMorning {
     fn now_ms(&self) -> i64 {
-        self.started
-            .lock()
-            .expect("demo clock lock")
-            .map_or(self.at - 60_000, |start| {
-                // Keep the replay on December 10 even if this listener is left open.
-                self.at
-                    + (start.elapsed().as_millis() as i64)
-                        .min(ChronoDuration::hours(16).num_milliseconds() - 1)
-            })
+        self.at + self.time.lock().expect("demo clock lock").offset_ms()
     }
 }
 
@@ -57,6 +81,30 @@ pub(crate) struct Demo {
     host: Arc<UserHost>,
     phase: Mutex<Phase>,
     import_pending: bool,
+    meeting: Option<MeetingTake>,
+}
+
+pub struct MeetingTake {
+    package: meeting_protocol::MeetingPackage,
+    phase: Mutex<Phase>,
+}
+
+impl MeetingTake {
+    pub fn load(path: &Path) -> Result<Self> {
+        Self::new(meeting_protocol::MeetingPackage::read(path)?)
+    }
+
+    fn new(mut package: meeting_protocol::MeetingPackage) -> Result<Self> {
+        let before = DateTime::parse_from_rfc3339(MORNING)? - ChronoDuration::minutes(1);
+        if !package.complete_before(before) {
+            return Err("expected a complete meeting package from before the shoot".into());
+        }
+        package.in_zone(chrono_tz::Europe::Moscow);
+        Ok(Self {
+            package,
+            phase: Mutex::new(Phase::Idle),
+        })
+    }
 }
 
 impl Demo {
@@ -64,10 +112,10 @@ impl Demo {
         archive: &Path,
         db: &Path,
         model: Arc<dyn Think>,
-        research: Option<Arc<dyn cynosure_llm_client::ModelStep>>,
+        research: Option<Arc<dyn ModelStep>>,
         triage_model: impl FnOnce(MemoryReader) -> Result<Arc<dyn Think>>,
     ) -> Result<Arc<Self>> {
-        let clock = morning_clock()?;
+        let clock = morning_clock(false)?;
         demo_import::import_with_storage(archive, UserStorage::new(db, clock.clone())?).await?;
         let storage = morning_storage(db, &clock, model, research)?;
         let host = UserHost::open_triage(&storage, triage_model)?;
@@ -76,6 +124,7 @@ impl Demo {
             host,
             phase: Mutex::new(Phase::Idle),
             import_pending: true,
+            meeting: None,
         }))
     }
 
@@ -96,6 +145,9 @@ impl Demo {
                     eprintln!("live morning stopped before publishing a summary");
                     Phase::Failed
                 };
+                if finished == Phase::Done {
+                    demo.clock.resume();
+                }
                 *demo.phase.lock().expect("demo phase lock") = finished;
                 if finished == Phase::Done {
                     // Resume ordinary projection and decision handling after the
@@ -105,6 +157,67 @@ impl Demo {
             });
         }
         *phase
+    }
+
+    pub(crate) fn meeting_phase(&self) -> Option<Phase> {
+        self.meeting
+            .as_ref()
+            .map(|take| *take.phase.lock().expect("meeting phase lock"))
+    }
+
+    pub(crate) fn start_meeting(self: &Arc<Self>) -> Option<Phase> {
+        let take = self.meeting.as_ref()?;
+        if self.phase() != Phase::Done {
+            return None;
+        }
+        let mut phase = take.phase.lock().expect("meeting phase lock");
+        if *phase == Phase::Idle {
+            *phase = Phase::Running;
+            let demo = self.clone();
+            tokio::spawn(async move {
+                let take = demo.meeting.as_ref().expect("configured meeting take");
+                let phase = if demo.process_meeting(take).await.is_ok() {
+                    Phase::Done
+                } else {
+                    eprintln!("meeting protocol demo stopped before publishing a draft");
+                    Phase::Failed
+                };
+                demo.clock.resume();
+                *take.phase.lock().expect("meeting phase lock") = phase;
+            });
+        }
+        Some(*phase)
+    }
+
+    async fn process_meeting(&self, take: &MeetingTake) -> Result<()> {
+        // Pause during model work so live and recorded drafts share a time.
+        // Between actions, ordinary decision grace periods run on the demo clock.
+        self.clock
+            .pause_at(ChronoDuration::minutes(5).num_milliseconds());
+        let run = meeting_protocol::ingest_package(&self.host, take.package.clone()).await?;
+        loop {
+            match self.host.status(&run).await {
+                Ok(Status::AwaitingReply { request })
+                    if request.node == crate::web_ask::registration().key =>
+                {
+                    crate::chat::sync(&self.host).await?;
+                    return Ok(());
+                }
+                Ok(Status::Failed { .. } | Status::Denied | Status::Completed { .. }) => {
+                    return Err("meeting run ended without a draft".into());
+                }
+                Err(err)
+                    if !matches!(
+                        err.downcast_ref::<cynosure_flow_executor::Error>(),
+                        Some(cynosure_flow_executor::Error::MissingRun)
+                    ) =>
+                {
+                    return Err(err);
+                }
+                _ => {}
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
 
     async fn morning(&self) -> Result<()> {
@@ -144,7 +257,10 @@ impl Demo {
 
         let existing: HashSet<_> = host.executor.runs().await?.into_iter().collect();
         let started = Instant::now();
-        *self.clock.started.lock().expect("demo clock lock") = Some(started);
+        self.clock.pause_at(0);
+        if !self.clock.shoot {
+            self.clock.resume();
+        }
         host.tick_scheduler().await?;
         let runs: Vec<_> = host
             .executor
@@ -176,6 +292,9 @@ impl Demo {
                 );
                 return Ok(());
             }
+            if self.clock.shoot && host.compose.waiting(run) {
+                return Err("morning model failed during the shoot".into());
+            }
             if matches!(
                 host.status(run).await?,
                 Status::Failed { .. } | Status::Denied | Status::Completed { .. }
@@ -198,18 +317,8 @@ impl Demo {
 }
 
 pub async fn run(archive: &Path, port: u16) -> Result<()> {
-    let assets = PathBuf::from("web/dist");
-    if !assets.join("index.html").is_file() {
-        return Err("frontend is not built; run just build-web".into());
-    }
-    let mut builder = tempfile::Builder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        builder.permissions(std::fs::Permissions::from_mode(0o700));
-    }
-    std::fs::create_dir_all("tmp")?;
-    let private = builder.prefix("cynosure-live-morning-").tempdir_in("tmp")?;
+    let assets = web_assets()?;
+    let private = private_database_dir()?;
     // Constructing the client does not read credentials or contact the provider.
     let client = Arc::new(ChatGptThink::new(MODEL)?);
     let demo = Demo::prepare(
@@ -223,6 +332,46 @@ pub async fn run(archive: &Path, port: u16) -> Result<()> {
     serve(demo, assets, port).await
 }
 
+fn web_assets() -> Result<PathBuf> {
+    let assets = PathBuf::from("web/dist");
+    if !assets.join("index.html").is_file() {
+        return Err("frontend is not built; run just build-web".into());
+    }
+    Ok(assets)
+}
+
+fn private_database_dir() -> Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    std::fs::create_dir_all("tmp")?;
+    Ok(builder.prefix("cynosure-demo-").tempdir_in("tmp")?)
+}
+
+pub async fn run_shoot(
+    archive: &Path,
+    recording: &Path,
+    port: u16,
+    meeting: MeetingTake,
+) -> Result<()> {
+    let assets = web_assets()?;
+    let private = private_database_dir()?;
+    let db = private.path().join("demo.sqlite");
+    let model = Arc::new(ChatGptThink::replay(MODEL, recording)?);
+    triage::replay::run_regular_day(
+        archive,
+        &db,
+        model.clone(),
+        triage::replay::REGULAR_DAY_MAX_STEPS,
+    )
+    .await?;
+    let demo = checkpoint(&db, model.clone(), Some(model), Some(meeting)).await?;
+    serve(demo, assets, port).await
+}
+
 async fn serve(demo: Arc<Demo>, assets: PathBuf, port: u16) -> Result<()> {
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
     eprintln!(
@@ -233,10 +382,14 @@ async fn serve(demo: Arc<Demo>, assets: PathBuf, port: u16) -> Result<()> {
     Ok(())
 }
 
-fn morning_clock() -> Result<Arc<ClockAtMorning>> {
+fn morning_clock(shoot: bool) -> Result<Arc<ClockAtMorning>> {
     Ok(Arc::new(ClockAtMorning {
         at: DateTime::parse_from_rfc3339(MORNING)?.timestamp_millis(),
-        started: Mutex::new(None),
+        shoot,
+        time: Mutex::new(DemoTime {
+            offset_ms: -60_000,
+            resumed_at: None,
+        }),
     }))
 }
 
@@ -244,7 +397,7 @@ fn morning_storage(
     db: &Path,
     clock: &Arc<ClockAtMorning>,
     model: Arc<dyn Think>,
-    research: Option<Arc<dyn cynosure_llm_client::ModelStep>>,
+    research: Option<Arc<dyn ModelStep>>,
 ) -> Result<UserStorage> {
     let storage = UserStorage::new(db, clock.clone())?.with_morning_model(model);
     let storage = match research {
@@ -296,23 +449,38 @@ fn check_checkpoint(db: &Path) -> Result<()> {
 
 /// Open only a disposable, operator-verified copy. No archive import or mail
 /// research takes place; retain the mail catalog for the live approval runs.
-pub async fn run_checkpoint(db: &Path, port: u16) -> Result<()> {
-    check_checkpoint(db)?;
-    let assets = PathBuf::from("web/dist");
-    if !assets.join("index.html").is_file() {
-        return Err("frontend is not built; run just build-web".into());
-    }
-    let clock = morning_clock()?;
+pub async fn run_checkpoint(db: &Path, port: u16, meeting: Option<MeetingTake>) -> Result<()> {
+    let assets = web_assets()?;
     let model = Arc::new(ChatGptThink::new(MODEL)?);
-    // The same client researches with memory tools, then compresses.
-    let storage = morning_storage(db, &clock, model.clone(), Some(model))?;
+    let demo = checkpoint(db, model.clone(), Some(model), meeting).await?;
+    serve(demo, assets, port).await
+}
+
+async fn checkpoint(
+    db: &Path,
+    model: Arc<dyn Think>,
+    research: Option<Arc<dyn ModelStep>>,
+    meeting: Option<MeetingTake>,
+) -> Result<Arc<Demo>> {
+    check_checkpoint(db)?;
+    let clock = morning_clock(meeting.is_some())?;
+    let storage = morning_storage(db, &clock, model.clone(), research)?;
     let regular_day = crate::demo_starters::is_regular_day(db)?;
+    let storage = if regular_day || meeting.is_some() {
+        storage.with_demo_replay()
+    } else {
+        storage
+    };
     let storage = if regular_day {
         crate::demo_starters::configure(storage)?
     } else {
         storage
     };
-    let host = UserHost::open_ingestion(&storage, Arc::new(SettledMail), 1)?;
+    let host = if meeting.is_some() {
+        UserHost::open_shoot(&storage, Arc::new(SettledMail), model)?
+    } else {
+        UserHost::open_ingestion(&storage, Arc::new(SettledMail), 1)?
+    };
     let pages = host.chat.pending_pages()?;
     let authorities = host.list_mail_decisions(64).await?;
     if pages.len() != authorities.len() {
@@ -323,17 +491,13 @@ pub async fn run_checkpoint(db: &Path, port: u16) -> Result<()> {
         pages.len(),
         authorities.len()
     );
-    serve(
-        Arc::new(Demo {
-            clock,
-            host,
-            phase: Mutex::new(Phase::Idle),
-            import_pending: false,
-        }),
-        assets,
-        port,
-    )
-    .await
+    Ok(Arc::new(Demo {
+        clock,
+        host,
+        phase: Mutex::new(Phase::Idle),
+        import_pending: false,
+        meeting,
+    }))
 }
 
 #[cfg(test)]

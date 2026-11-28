@@ -95,8 +95,8 @@ serve-scenario-synthetic port="0": build-web
 live-morning archive port="0": build-web
     cargo run --manifest-path backend/Cargo.toml --locked -p cynosure-app --example live_morning -- {{quote(archive)}} {{quote(port)}}
 
-live-morning-checkpoint db port="0": build-web
-    cargo run --manifest-path backend/Cargo.toml --locked -p cynosure-app --example live_morning -- --checkpoint {{quote(db)}} {{quote(port)}}
+live-morning-checkpoint db port="0" meeting="": build-web
+    cargo run --manifest-path backend/Cargo.toml --locked -p cynosure-app --example live_morning -- --checkpoint {{quote(db)}} {{quote(port)}} {{ if meeting == "" { "" } else { quote(meeting) } }}
 
 # Serve a complete meeting package in local web chat using the configured model.
 ingest-meeting meeting port="0": build-web
@@ -105,3 +105,7 @@ ingest-meeting meeting port="0": build-web
 # Freeze a private regular-day database after publishing the 10 December digest.
 jury-snapshot replay output:
     cargo run --manifest-path backend/Cargo.toml --locked -p cynosure-app -- jury-snapshot {{quote(replay)}} {{quote(output)}}
+
+# Fresh private DB, historical mail, and debug actions supplied by one recording.
+demo-shoot archive recording meeting port="0": build-web
+    cargo run --manifest-path backend/Cargo.toml --locked -p cynosure-app --example live_morning -- --shoot {{quote(archive)}} {{quote(recording)}} {{quote(port)}} {{quote(meeting)}}
