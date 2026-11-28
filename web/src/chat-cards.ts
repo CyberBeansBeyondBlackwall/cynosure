@@ -9,6 +9,7 @@ import type {
 } from "../generated/api";
 import { chatIcon } from "./chat-icon";
 import { movesLabel } from "./decision-words";
+import { scenarioGraph } from "./scenario-views";
 import { button } from "./ui";
 
 export type OpenProfile = (id: ChatEntityId, label: string) => void;
@@ -77,6 +78,14 @@ export type CardActions = {
   openMoves: (page: DecisionPage, outcomes: TextPart[][]) => void;
 };
 function draft(d: ChatDraft, open: OpenProfile, edit?: VNode, edited = false) {
+  if (d.scenario)
+    return h("div.chat-scenario", [
+      scenarioGraph(d.scenario, false),
+      h("details.scenario-code", [
+        h("summary", rich(d.caption, open)),
+        h("div.chat-draft-text", d.text),
+      ]),
+    ]);
   return h("div.chat-draft", [
     h("div.chat-draft-meta", [
       h("small", rich(d.caption, open)),
@@ -89,6 +98,8 @@ function draft(d: ChatDraft, open: OpenProfile, edit?: VNode, edited = false) {
 function decisionOutcome(page: DecisionPage, when: CardActions["when"]) {
   const { card, state, receipt, change_until: due } = page;
   if (state === "pending") return "";
+  if (card.draft?.scenario && state === "approved") return "Сценарий включён";
+  if (card.draft?.scenario && state === "rejected") return "Сценарий отклонён";
   if (page.kind === "draft_review" && state === "approved")
     return "Черновик одобрен · это не отправка";
   if (

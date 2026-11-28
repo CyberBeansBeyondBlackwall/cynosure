@@ -424,6 +424,15 @@ impl UserHost {
         model: Arc<dyn cynosure_llm_client::ModelStep>,
         max_steps: u32,
     ) -> Result<Arc<Self>> {
+        Self::open_ingestion_with_think(storage, model, max_steps, |_| Ok(Arc::new(NoModel)))
+    }
+
+    pub(crate) fn open_ingestion_with_think(
+        storage: &UserStorage,
+        model: IngestionModel,
+        max_steps: u32,
+        build_think: impl FnOnce(MemoryReader) -> Result<Arc<dyn Think>>,
+    ) -> Result<Arc<Self>> {
         Self::open_ingestion_config(
             storage,
             IngestionConfig {
@@ -432,6 +441,7 @@ impl UserHost {
                 intake: None,
                 diagnose_repeat_visibility: false,
             },
+            build_think,
         )
     }
 
@@ -471,21 +481,16 @@ impl UserHost {
                 intake: Some(intake),
                 diagnose_repeat_visibility,
             },
+            |_| Ok(Arc::new(NoModel)),
         )
     }
 
     fn open_ingestion_config(
         storage: &UserStorage,
         config: IngestionConfig<'_>,
+        build_think: impl FnOnce(MemoryReader) -> Result<Arc<dyn Think>>,
     ) -> Result<Arc<Self>> {
-        Self::assemble(
-            storage,
-            |_| Ok(Arc::new(NoModel)),
-            |_| Ok(()),
-            true,
-            None,
-            Some(config),
-        )
+        Self::assemble(storage, build_think, |_| Ok(()), true, None, Some(config))
     }
 
     pub(crate) fn open_meeting_protocol(
@@ -602,6 +607,13 @@ impl UserHost {
                         approval: CapabilityApproval::Required,
                     }
                 }))
+                .chain(storage.scheduler.as_ref().map(|_| NodeRegistration {
+                    key: crate::authored_workflows::mail_report::node(),
+                    inputs: BTreeMap::new(),
+                    outputs: [("message".into(), Type::Text)].into(),
+                    slot_requirements: vec![],
+                    approval: CapabilityApproval::NotRequired,
+                }))
                 .chain(digest_zone.map(|_| morning_digest::widget_registration()))
                 .collect(),
                 events: BTreeMap::new(),
@@ -670,7 +682,7 @@ impl UserHost {
                         .map(|p| (p.plugin.clone(), p.clone()))
                         .collect(),
                     components: catalog.clone(),
-                    scheduler_installed: scheduler.is_some(),
+                    scheduler_zone: storage.scheduler.as_ref().map(scheduler::Config::time_zone),
                     transition: Default::default(),
                 });
         let compose = Arc::new(morning_digest::ComposeState::open(
@@ -927,6 +939,9 @@ impl UserHost {
         } else if let Err(err) = self.tick_scheduler().await {
             eprintln!("scheduler: {err}");
         }
+        if let Err(err) = self.dispatch_authored_schedules().await {
+            eprintln!("authored schedule: {err}");
+        }
         if let Err(err) = self.dispatch_authored_events().await {
             eprintln!("authored trigger: {err}");
         }
@@ -1023,7 +1038,23 @@ impl UserHost {
         for command in self.web.read_after(cursor, 128).await? {
             // Interactive commands have an independent consumer: a decision
             // replies to the exact command even after this reader advances.
-            if matches!(
+            if command.node() == crate::authored_workflows::mail_report::CAPABILITY {
+                let through = self.chat.schedule_window_end(&command.invocation().run)?;
+                let outcome = match through {
+                    Some(through) => match crate::mail_statistics::report(self, through).await {
+                        Ok(message) => NodeOutcome::Succeeded {
+                            outputs: [("message".into(), Value::Text(message))].into(),
+                        },
+                        Err(_) => NodeOutcome::Failed {
+                            message: "could not read mail statistics".into(),
+                        },
+                    },
+                    None => NodeOutcome::Failed {
+                        message: "mail statistics require a pinned schedule run".into(),
+                    },
+                };
+                self.web.reply(&command, outcome).await?;
+            } else if matches!(
                 command.node(),
                 "notify" | TIMED_NOTICE | "show" | morning_digest::WIDGET
             ) {

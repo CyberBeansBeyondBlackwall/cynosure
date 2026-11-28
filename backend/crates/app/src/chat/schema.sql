@@ -87,6 +87,15 @@ CREATE TABLE IF NOT EXISTS authored_event_reservation (
     activation INTEGER NOT NULL REFERENCES authored_event_route(activation)
 );
 
+CREATE TABLE IF NOT EXISTS authored_schedule_start (
+    run TEXT PRIMARY KEY REFERENCES authored_run_pin(run),
+    activation INTEGER NOT NULL REFERENCES authored_activation(sequence),
+    through_ms INTEGER NOT NULL,
+    scheduled INTEGER NOT NULL CHECK (scheduled IN (0, 1))
+);
+CREATE INDEX IF NOT EXISTS authored_schedule_occurrence
+    ON authored_schedule_start(activation, scheduled, through_ms);
+
 -- A successful authoring turn can publish only one card, even across restart.
 CREATE TABLE IF NOT EXISTS chat_authored_turn (
     source TEXT PRIMARY KEY,

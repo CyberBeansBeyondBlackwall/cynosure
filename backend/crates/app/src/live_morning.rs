@@ -464,6 +464,24 @@ pub async fn run_checkpoint(db: &Path, port: u16, meeting: Option<MeetingTake>) 
 /// Review a published regular-day snapshot using its original effect adapters
 /// and a disposable database copy. There is no model or morning trigger.
 pub async fn serve_published(db: &Path, port: u16) -> Result<()> {
+    serve_published_chat(db, port, None).await
+}
+
+/// Exercise live chat on an approved, disposable copy of the published day.
+pub async fn serve_published_live(db: &Path, git: &Path, port: u16) -> Result<()> {
+    if std::env::var_os("CYNOSURE_MODEL_REPLAY").is_some() {
+        return Err("unset CYNOSURE_MODEL_REPLAY for live chat".into());
+    }
+    let model = Arc::new(ChatGptThink::from_env()?);
+    let db = db.canonicalize()?;
+    serve_published_chat(&db, port, Some((git, model))).await
+}
+
+async fn serve_published_chat(
+    db: &Path,
+    port: u16,
+    live: Option<(&Path, Arc<ChatGptThink>)>,
+) -> Result<()> {
     check_checkpoint(db, true)?;
     if !crate::demo_starters::is_regular_day(db)? {
         return Err("expected a regular-day replay checkpoint copy".into());
@@ -473,8 +491,16 @@ pub async fn serve_published(db: &Path, port: u16) -> Result<()> {
     clock.pause_at(ChronoDuration::minutes(30).num_milliseconds());
     clock.resume();
     let storage = morning_storage(db, &clock, Arc::new(NoModel), None)?;
-    let storage = crate::demo_starters::configure(storage)?;
-    let host = UserHost::open_ingestion(&storage, Arc::new(SettledMail), 1)?;
+    let chat_replies = live.is_some();
+    let host = if let Some((git, model)) = live {
+        let storage = crate::demo_starters::configure_jury(storage, git)?;
+        UserHost::open_ingestion_with_think(&storage, Arc::new(SettledMail), 1, |reader| {
+            Ok(Arc::new(MemoryThink::open(model, reader, 8)?))
+        })?
+    } else {
+        let storage = crate::demo_starters::configure(storage)?;
+        UserHost::open_ingestion(&storage, Arc::new(SettledMail), 1)?
+    };
     let history = host.chat.history(None, 50)?;
     if !history
         .messages
@@ -487,8 +513,15 @@ pub async fn serve_published(db: &Path, port: u16) -> Result<()> {
         .with_time_zone(ZONE.into())?;
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
     eprintln!("Published morning: http://{}", listener.local_addr()?);
+    let chat_worker = chat_replies.then(|| {
+        let host = host.clone();
+        tokio::spawn(async move { host.drive_chat_replies().await })
+    });
     let worker = tokio::spawn(async move { host.drive().await });
     let result = axum::serve(listener, crate::router(user, assets)).await;
+    if let Some(worker) = chat_worker {
+        worker.abort();
+    }
     worker.abort();
     Ok(result?)
 }

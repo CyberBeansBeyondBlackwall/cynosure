@@ -19,7 +19,7 @@ export type PageId = string;
 export type ChatEntityId = string;
 export type TextPart = { "kind": "text", text: string, } | { "kind": "entity", id: ChatEntityId, label: string, };
 export type ChatLink = { message: MessageId, page: PageId | null, };
-export type ChatDraft = { caption: Array<TextPart>, text: string, };
+export type ChatDraft = { caption: Array<TextPart>, text: string, scenario?: ScenarioGraph, };
 export type DecisionKind = "draft_review" | "exact_approval" | "structure";
 export type DecisionState = "pending" | "approved" | "rejected" | "revising" | "closed";
 export type DecisionCard = { question: Array<TextPart>, extra: Array<TextPart> | null, draft: ChatDraft | null, yes_label: string, no_label: string, };
@@ -138,8 +138,7 @@ export type ScenarioState = { enabled: boolean, graph: ScenarioGraph | null, };
 export type ScenarioGraph = { trigger: string, entry: number, steps: Array<ScenarioStep>, };
 export type ScenarioStep = { kind: string,
 /**
- * The node's title in the user's words when the author gave one,
- * otherwise a short line derived from the node's structure only.
+ * The author's step title, or a label derived from the step's structure.
  */
 text: string | null,
 /**

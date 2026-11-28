@@ -13,6 +13,7 @@ mod host;
 pub mod jury;
 pub mod mail;
 mod mail_rule;
+mod mail_statistics;
 #[cfg(unix)]
 mod preferences;
 

@@ -217,6 +217,17 @@ impl Store {
         let db = self.db.lock().expect("todo database lock");
         Ok(db.query_row("SELECT source FROM todo_item WHERE id=?1 AND json_extract(content,'$.kind')='mail'", [id], |r| r.get(0)).optional()?)
     }
+
+    pub(super) fn open_reply_sources(&self) -> Result<Vec<String>> {
+        let db = self.db.lock().expect("todo database lock");
+        let mut query = db.prepare(
+            "SELECT DISTINCT source FROM todo_item WHERE admitted IS NOT NULL
+             AND state='open' AND json_extract(content,'$.kind')='mail'",
+        )?;
+        Ok(query
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
 }
 
 #[cfg(test)]

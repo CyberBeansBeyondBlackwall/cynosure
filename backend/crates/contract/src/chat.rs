@@ -49,6 +49,34 @@ impl ChatLink {
 pub struct ChatDraft {
     pub caption: ChatText,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub scenario: Option<ScenarioGraph>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ScenarioGraph {
+    pub trigger: String,
+    pub entry: u32,
+    pub steps: Vec<ScenarioStep>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ScenarioStep {
+    pub kind: String,
+    /// The author's step title, or a label derived from the step's structure.
+    pub text: Option<String>,
+    /// The mandatory approval category, when the action belongs to one.
+    pub protected: Option<String>,
+    pub changed: bool,
+    pub routes: Vec<ScenarioRoute>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ScenarioRoute {
+    pub to: u32,
+    pub label: Option<String>,
+    pub changed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]

@@ -14,4 +14,6 @@ pub use store::ChatStore;
 pub use widget::{show_inputs, show_registration};
 
 #[cfg(unix)]
+pub(crate) use authoring::MAIL_REPORT_SIMULATION;
+#[cfg(unix)]
 pub use authoring::evaluation::accept_chat_mail_workflow;

@@ -77,6 +77,18 @@ details.scenario-version > summary {
   gap: 10px;
   overflow-wrap: anywhere;
 }
+.chat-scenario {
+  margin-block-start: 8px;
+  text-align: start;
+}
+.scenario-code {
+  margin-block-start: 6px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.scenario-code > summary {
+  cursor: pointer;
+}
 .scenario-lane {
   display: grid;
   gap: 10px;

@@ -358,6 +358,7 @@ async fn new_pages(
             draft: Some(ChatDraft {
                 caption: plain(ask.draft.recipient),
                 text: ask.draft.text,
+                scenario: None,
             }),
             yes_label: "Одобрить".into(),
             no_label: "Отклонить".into(),
@@ -399,6 +400,7 @@ async fn new_pages(
                     draft: shows_message.then(|| ChatDraft {
                         caption: plain(caption),
                         text: approval.text,
+                        scenario: None,
                     }),
                     yes_label: if sends_mail {
                         "Отправить"

@@ -19,6 +19,7 @@ use ts_rs::TS;
 
 use crate::{Result, UserHost, workflow_try};
 
+pub(crate) mod mail_report;
 pub(crate) mod scenarios;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -120,7 +121,7 @@ pub(crate) struct Installed {
     pub(crate) config: AuthoredWorkflows,
     pub(crate) plugins: BTreeMap<String, PluginRegistration>,
     pub(crate) components: cynosure_base_types::ComponentCatalog,
-    pub(crate) scheduler_installed: bool,
+    pub(crate) scheduler_zone: Option<chrono_tz::Tz>,
     pub(crate) transition: tokio::sync::Mutex<()>,
 }
 
@@ -178,12 +179,17 @@ impl Installed {
             .map_err(|d| WorkflowError::Rejected(Box::new(d)))?;
         match checked.flow.trigger {
             Trigger::Manual => Ok(checked),
+            Trigger::Schedule { .. }
+                if self.scheduler_zone.is_some() && mail_report::supports(&checked.flow) =>
+            {
+                Ok(checked)
+            }
             Trigger::Schedule { .. } => Err(WorkflowError::UnsupportedTrigger("schedule").into()),
             Trigger::PluginEvent {
                 ref plugin,
                 ref event,
             } if (plugin == crate::mail::PLUGIN && event == crate::mail::RECEIVED)
-                || (plugin == crate::scheduler::PLUGIN && self.scheduler_installed) =>
+                || (plugin == crate::scheduler::PLUGIN && self.scheduler_zone.is_some()) =>
             {
                 Ok(checked)
             }
@@ -198,6 +204,19 @@ impl Installed {
         // Only host-reviewed metadata is used; descriptors come from the installation.
         registry.plugins = self.plugins.clone();
         registry.components = self.components.clone();
+        #[cfg(unix)]
+        if self.config.chat_mail && self.scheduler_zone.is_some() {
+            use cynosure_flow_executor::checker::{Capability, Effect};
+            registry.capabilities.insert(
+                mail_report::node(),
+                Capability {
+                    effect: Effect::Ordinary,
+                    approval_supported: false,
+                    slot_command_supported: false,
+                    wait: None,
+                },
+            );
+        }
         registry
     }
 
@@ -267,7 +286,10 @@ impl UserHost {
         }
         let mail = registry.plugins.get(crate::mail::PLUGIN)?;
         let mut web = registry.plugins.get("web")?.clone();
-        web.nodes.retain(|n| n.key == notify);
+        web.nodes.retain(|n| {
+            n.key == notify
+                || (n.key == mail_report::node() && registry.capabilities.contains_key(&n.key))
+        });
         Some((&installed.config.actor, vec![mail.clone(), web]))
     }
 
@@ -411,6 +433,126 @@ impl UserHost {
         Ok(Some(run))
     }
 
+    #[cfg(unix)]
+    pub(crate) fn chat_schedule_zone(&self) -> Option<chrono_tz::Tz> {
+        let authored = self.authored_workflows.as_ref()?;
+        authored
+            .config
+            .chat_mail
+            .then_some(authored.scheduler_zone)
+            .flatten()
+    }
+
+    #[cfg(unix)]
+    pub(crate) async fn run_chat_schedule(
+        &self,
+        user: &cynosure_contract::chat::ChatMessage,
+    ) -> Result<bool> {
+        let authored = self.authored()?;
+        let _guard = authored.transition.lock().await;
+        let run = RunId(format!("authored/chat/{}", user.id.0));
+        if self.journal.load_checkpoint(run.clone()).await?.is_some() {
+            return Ok(true);
+        }
+        let actor = &authored.config.actor;
+        let before = user.position.parse()?;
+        let target = match user.reply_to {
+            Some(link) => self
+                .chat
+                .authored_turn_target(actor, link, before)?
+                .map(|t| t.snapshot),
+            None => self.chat.latest_authored_proposal(actor, before)?,
+        };
+        let Some(target) = target else {
+            return Ok(false);
+        };
+        let Some((activation, enabled)) =
+            self.chat.enabled_workflow(actor, &target.version.name)?
+        else {
+            return Ok(false);
+        };
+        if enabled != target {
+            return Ok(false);
+        }
+        let checked = authored.recheck(&enabled)?;
+        if !mail_report::supports(&checked.flow) {
+            return Ok(false);
+        }
+        self.start_authored_schedule(
+            activation,
+            run,
+            enabled.version,
+            checked,
+            user.at_ms.parse()?,
+            false,
+        )
+        .await?;
+        Ok(true)
+    }
+
+    pub(crate) async fn dispatch_authored_schedules(&self) -> Result<()> {
+        let Some(authored) = &self.authored_workflows else {
+            return Ok(());
+        };
+        if authored.scheduler_zone.is_none() {
+            return Ok(());
+        }
+        let _guard = authored.transition.lock().await;
+        let actor = &authored.config.actor;
+        let now = self.clock.now_ms();
+        for (activation, snapshot, last) in self.chat.enabled_schedules(actor)? {
+            let flow: cynosure_contract::flow::Flow = serde_json::from_str(&snapshot.document)?;
+            let Trigger::Schedule {
+                expression,
+                time_zone,
+            } = &flow.trigger
+            else {
+                return Err(WorkflowError::ChangedSnapshot.into());
+            };
+            let cron = cynosure_base_types::parse_schedule_cron(expression)?;
+            let at = crate::scheduler::next_after(&cron, time_zone.parse()?, last)?;
+            if at <= now {
+                let checked = authored.recheck(&snapshot)?;
+                let run = RunId(format!("authored/schedule/{activation}/{at}"));
+                self.start_authored_schedule(activation, run, snapshot.version, checked, at, true)
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn start_authored_schedule(
+        &self,
+        activation: i64,
+        run: RunId,
+        version: WorkflowVersion,
+        checked: CheckedFlow,
+        through_ms: i64,
+        scheduled: bool,
+    ) -> Result<()> {
+        self.chat.reserve_schedule_start(
+            &self.authored()?.config.actor,
+            activation,
+            &run,
+            &version,
+            through_ms,
+            scheduled,
+        )?;
+        match self
+            .executor
+            .start(run.clone(), checked.flow, Start::Schedule)
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(cynosure_flow_executor::Error::Conflict)
+                if self.authored_run_version(&run).await?.as_ref() == Some(&version) =>
+            {
+                Ok(())
+            }
+            Err(err) => Err(err.into()),
+        }
+    }
+
     pub(crate) async fn dispatch_authored_events(&self) -> Result<()> {
         let Some(authored) = &self.authored_workflows else {
             return Ok(());
@@ -542,6 +684,10 @@ impl WorkflowTrial {
             return Err(WorkflowError::MismatchedTrial.into());
         }
         let counts = self.0.summary();
+        #[cfg(unix)]
+        if self.0.simulation == crate::chat::MAIL_REPORT_SIMULATION && counts.completed == 1 {
+            return Ok("проверена доставка на тестовом сообщении".into());
+        }
         Ok(format!(
             "{} started; {} completed, {} waiting, {} incomplete, {} rejected, {} failed; {} proposed actions, {} approval prompts, {} human prompts",
             counts.started,
@@ -677,14 +823,18 @@ mod repository {
 
     impl UserHost {
         /// Resolve the checked private commit and compare to the chat attribution.
-        pub(crate) fn attributed_mail_filter(
+        pub(crate) fn attributed_chat_flow(
             &self,
             shown: &WorkflowSnapshot,
-        ) -> Result<crate::mail_rule::Filter> {
+        ) -> Result<cynosure_contract::flow::Flow> {
             let authored = self.authored()?;
             let checked = authored.recheck(shown)?;
-            crate::mail_rule::Filter::from_flow(&checked.flow)
-                .ok_or_else(|| WorkflowError::ChangedSnapshot.into())
+            if !mail_report::supports(&checked.flow)
+                && crate::mail_rule::Filter::from_flow(&checked.flow).is_none()
+            {
+                return Err(WorkflowError::ChangedSnapshot.into());
+            }
+            Ok(checked.flow)
         }
 
         /// Check and save an inert draft using only installed host metadata.

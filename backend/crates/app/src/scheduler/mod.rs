@@ -16,6 +16,7 @@ use cynosure_plugin_channels::Channels;
 
 use crate::Result;
 use plugin::Scheduler;
+pub(crate) use plugin::next_after;
 
 pub const PLUGIN: &str = "scheduler";
 const TRIGGERS: &str = "scheduler/triggers";
@@ -27,6 +28,10 @@ pub struct Config {
 }
 
 impl Config {
+    pub(crate) fn time_zone(&self) -> Tz {
+        self.time_zone
+    }
+
     pub(crate) fn bound_time_zone(&self, event: &str) -> Option<Tz> {
         self.events.get(event)?.as_ref()?;
         Some(self.time_zone)

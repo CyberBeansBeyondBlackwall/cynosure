@@ -1,5 +1,7 @@
 //! A repeat is evidence on an existing decision, not another executor input.
-use chrono::DateTime;
+use std::collections::HashSet;
+
+use chrono::{DateTime, Utc};
 use cynosure_contract::{
     approval::ApprovalRequest,
     channel::{Direction, InvocationRef, Payload, RunId, StreamKey},
@@ -102,12 +104,7 @@ impl UserHost {
             return Ok(found);
         }
         let scope = self.chat.mail_decision_scope()?;
-        let mut runs = self.chat.mail_runs(&self.mail_run_prefix)?;
-        if let Some((_, run, sequence)) = self.chat.settled_retry()? {
-            runs.push((run, sequence));
-            runs.sort_unstable_by(|(a, _), (b, _)| a.0.cmp(&b.0));
-        }
-        for (run, sequence) in runs {
+        for (run, sequence) in self.mail_decision_runs()? {
             if sequence < sequence_cutoff
                 && let Some(evidence) = self.mail_decision(&scope, &run, sequence).await?
                 && evidence.original.original_received_at <= receipt_cutoff
@@ -119,6 +116,43 @@ impl UserHost {
             }
         }
         Ok(found)
+    }
+
+    /// Count letters attached to live decisions, including distinct repeats
+    /// received during the interval even when the original request is older.
+    pub(crate) async fn mail_awaiting_decision_count(
+        &self,
+        after: DateTime<Utc>,
+        through: DateTime<Utc>,
+    ) -> Result<usize> {
+        let after = after.timestamp_millis();
+        let through = through.timestamp_millis();
+        let scope = self.chat.mail_decision_scope()?;
+        let mut sources = HashSet::new();
+        for (run, sequence) in self.mail_decision_runs()? {
+            let Some(evidence) = self.mail_decision(&scope, &run, sequence).await? else {
+                continue;
+            };
+            let original = evidence.original;
+            if after < original.original_received_at && original.original_received_at <= through {
+                sources.insert(original.letter_source);
+            }
+            for (source, received) in self.chat.repeat_sources(&evidence.exact_ref.authority)? {
+                if after < received && received <= through {
+                    sources.insert(source);
+                }
+            }
+        }
+        Ok(sources.len())
+    }
+
+    fn mail_decision_runs(&self) -> Result<Vec<(RunId, u64)>> {
+        let mut runs = self.chat.mail_runs(&self.mail_run_prefix)?;
+        if let Some((_, run, sequence)) = self.chat.settled_retry()? {
+            runs.push((run, sequence));
+            runs.sort_unstable_by(|(a, _), (b, _)| a.0.cmp(&b.0));
+        }
+        Ok(runs)
     }
 
     /// Attach an already-chosen repeat by durable transport/source identity and

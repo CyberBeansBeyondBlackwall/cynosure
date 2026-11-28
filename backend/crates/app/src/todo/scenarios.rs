@@ -49,6 +49,18 @@ struct ImportedMail {
     received: String,
 }
 
+impl ImportedMail {
+    fn received_at(&self) -> Result<DateTime<Utc>> {
+        Ok(
+            NaiveDateTime::parse_from_str(&self.received, "%Y-%m-%d %H:%M")?
+                .and_local_timezone(chrono_tz::Europe::Moscow)
+                .single()
+                .ok_or("invalid inbox local time")?
+                .to_utc(),
+        )
+    }
+}
+
 fn mail(reader: &MemoryReader, source: &str) -> Result<ImportedMail> {
     if !source.starts_with("demo:inbox.csv:") {
         return Err("todo reply requires an imported inbox source".into());
@@ -79,10 +91,7 @@ impl UserHost {
             let (id, content, destination) = match candidate.selection {
                 Selection::Reply { person } => {
                     let mail = mail(&reader, &source)?;
-                    let received = NaiveDateTime::parse_from_str(&mail.received, "%Y-%m-%d %H:%M")?
-                        .and_local_timezone(chrono_tz::Europe::Moscow)
-                        .single()
-                        .ok_or("invalid inbox local time")?;
+                    let received = mail.received_at()?;
                     if received > at || received.with_timezone(&zone).date_naive() > candidate.date
                     {
                         return Err("todo reply cannot predate the inbox source".into());
@@ -131,6 +140,20 @@ impl UserHost {
             });
         }
         self.todo.admit(items)
+    }
+
+    pub(crate) fn open_mail_reply_count(
+        &self,
+        after: DateTime<Utc>,
+        through: DateTime<Utc>,
+    ) -> Result<usize> {
+        let reader = self.memory.reader();
+        let mut count = 0;
+        for source in self.todo.open_reply_sources()? {
+            let received = mail(&reader, &source)?.received_at()?;
+            count += usize::from(after < received && received <= through);
+        }
+        Ok(count)
     }
 }
 

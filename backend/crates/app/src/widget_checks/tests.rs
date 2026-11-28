@@ -67,6 +67,7 @@ fn page(question: ChatText, extra: Option<ChatText>, caption: &str, draft: &str)
                     plain(caption)
                 },
                 text: draft.into(),
+                scenario: None,
             }),
             yes_label: "Да".into(),
             no_label: "Нет".into(),

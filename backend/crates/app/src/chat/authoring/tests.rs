@@ -97,7 +97,7 @@ fn send(host: &UserHost, text: &str, reply_to: Option<ChatLink>) -> Result<ChatM
     Ok(host
         .chat
         .send(
-            0,
+            host.clock.now_ms(),
             ChatSend {
                 text: text.into(),
                 reply_to,
@@ -522,5 +522,151 @@ async fn directory_mapping_rejects_no_evidence_ambiguity_and_model_guesses() -> 
     ])).await?;
     card(&host, &user)?;
     assert!(host.workflow_rules(OWNER)?.is_empty());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn daily_mail_report_is_checked_and_runs_only_the_approved_version() -> Result<()> {
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    use cynosure_contract::{clock::Clock, flow::Trigger};
+    use cynosure_flow_executor::Status;
+
+    struct TestClock(AtomicI64);
+    impl Clock for TestClock {
+        fn now_ms(&self) -> i64 {
+            self.0.load(Ordering::Relaxed)
+        }
+    }
+
+    let (_dir, mut storage) = setup()?;
+    let now: chrono::DateTime<chrono::Utc> = "2026-12-10T05:30:00Z".parse()?;
+    let clock = Arc::new(TestClock(AtomicI64::new(now.timestamp_millis())));
+    storage.clock = clock.clone();
+    let host = open(&storage.with_scheduler(crate::scheduler::Config::new(
+        "Europe/Moscow",
+        BTreeMap::new(),
+    )?))?;
+
+    let request = send(
+        &host,
+        "Каждое утро в 10:00 присылай мне короткую статистику по почте: обработано автоматически X, ждут вашего решения Y, ответить самому Z",
+        None,
+    )?;
+    let model = Script::new(&[
+        ("workflow", "", ""),
+        (
+            "tool",
+            r#"{"op":"workflow_write","daily_at":"10:00","titles":{"count":"<b>Письма</b>","notify":"Присылаю статистику"}}"#,
+            "",
+        ),
+        (
+            "tool",
+            r#"{"op":"workflow_write","daily_at":"10:00","titles":{"count":"Считаю письма за последние 24 часа","notify":"Присылаю статистику"}}"#,
+            "/nodes/count/title",
+        ),
+        ("tool", PROPOSE, "checked"),
+        ("tool", TRY, "successful trial"),
+        ("tool", PROPOSE, "tried"),
+    ]);
+    assert!(step_replies(&host, &model).await?);
+    assert!(model.empty());
+    let link = card(&host, &request)?;
+    let shown = host
+        .chat
+        .authored_turn_target(OWNER, link, i64::MAX)?
+        .unwrap()
+        .snapshot;
+    let graph = host.attributed_chat_flow(&shown)?;
+    assert_eq!(
+        graph.trigger,
+        Trigger::Schedule {
+            expression: "0 10 * * *".into(),
+            time_zone: "Europe/Moscow".into(),
+        }
+    );
+    assert_eq!(graph.titles["count"], "Считаю письма за последние 24 часа");
+    let run_request = "Запусти этот сценарий сейчас";
+    let pending = send(&host, run_request, None)?;
+    assert!(step_replies(&host, &Script::new(&[("run_workflow", "", "")])).await?);
+    assert_eq!(
+        host.authored_run_version(&RunId(format!("authored/chat/{}", pending.id.0)))
+            .await?,
+        None
+    );
+
+    // Writing a newer checked draft leaves the proposal and its approval pinned.
+    let replacement = mail_report::flow(
+        chrono::NaiveTime::from_hms_opt(11, 0, 0).unwrap(),
+        chrono_tz::Europe::Moscow,
+        graph.titles,
+    );
+    assert!(matches!(
+        host.write_workflow(
+            WriteRequest {
+                name: shown.version.name.parse()?,
+                new_string: serde_json::to_string(&replacement)?,
+                old_string: None,
+            },
+            &ChatChange::from_trusted_chat("newer-draft", "Draft later time")?,
+        )?,
+        WriteOutcome::Checked { commit, .. } if commit.to_string() != shown.version.commit
+    ));
+    assert!(host.decide_workflow(OWNER, decision(link, 1)).await?);
+    let manual = send(&host, run_request, None)?;
+    assert!(step_replies(&host, &Script::new(&[("run_workflow", "", "")])).await?);
+    let run = RunId(format!("authored/chat/{}", manual.id.0));
+    assert_eq!(
+        host.authored_run_version(&run).await?,
+        Some(shown.version.clone())
+    );
+    assert_eq!(
+        host.chat.schedule_window_end(&run)?,
+        Some(now.timestamp_millis())
+    );
+    // Reprocessing the chat turn must reuse its run.
+    assert!(host.run_chat_schedule(&manual).await?);
+    for _ in 0..8 {
+        host.drive_once().await;
+    }
+    assert!(matches!(host.status(&run).await?, Status::Completed { .. }));
+
+    let scheduled_at: chrono::DateTime<chrono::Utc> = "2026-12-10T07:00:00Z".parse()?;
+    clock
+        .0
+        .store(scheduled_at.timestamp_millis(), Ordering::Relaxed);
+    for _ in 0..8 {
+        host.drive_once().await;
+    }
+    let runs = host.executor.runs().await?;
+    let scheduled: [&_; 1] = runs
+        .iter()
+        .filter(|id| id.0.starts_with("authored/schedule/"))
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
+    let [scheduled] = scheduled;
+    assert_eq!(
+        host.authored_run_version(scheduled).await?,
+        Some(shown.version)
+    );
+    assert_eq!(
+        host.chat.schedule_window_end(scheduled)?,
+        Some(scheduled_at.timestamp_millis())
+    );
+    assert!(matches!(
+        host.status(scheduled).await?,
+        Status::Completed { .. }
+    ));
+    let report = plain("Обработано автоматически: 0 · Ждут вашего решения: 0 · Ответить самому: 0");
+    assert_eq!(
+        host.chat
+            .history(None, 20)?
+            .messages
+            .iter()
+            .filter(|msg| matches!(&msg.body, ChatBody::Assistant { text } if *text == report))
+            .count(),
+        2,
+    );
     Ok(())
 }

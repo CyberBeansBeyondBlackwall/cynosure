@@ -31,4 +31,13 @@ blob. The publication ref only verifies repository membership; neither it
 nor any draft selects the bytes. The approval path rechecks the exact document
 shown on the card and is the only way to first enable a version. Profile restore
 can only select a previously approved version. The trusted manual start uses
-that approved pin; schedule and plugin-event activation are not installed.
+that approved pin. The event dispatcher only accepts installed event routes.
+
+Chat authoring can also compose a daily mail statistics scenario when the host
+has provisioned a scheduler time zone. The checked graph records that zone and
+the local time. Approval enables the shown commit. Scheduled occurrences and
+explicit chat requests both start that commit through the executor. The run
+records the end of the 24-hour reporting window, so a delayed executor poll
+does not shift the window. The counting step reads completed mail receipts,
+letters still awaiting a decision (including attached repeats), and open mail
+reply tasks. The trial uses a synthetic message to check the delivery path.

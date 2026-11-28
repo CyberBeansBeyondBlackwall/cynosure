@@ -14,3 +14,17 @@ WHEN NEW.revision = 1 AND EXISTS (
 BEGIN
     SELECT RAISE(ABORT, 'authored activation is no longer current');
 END;
+
+CREATE TRIGGER IF NOT EXISTS authored_schedule_start_requires_current_activation
+BEFORE INSERT ON checkpoints
+WHEN NEW.revision = 1 AND EXISTS (
+    SELECT 1 FROM authored_schedule_start AS r
+    JOIN authored_activation AS a ON a.sequence = r.activation
+    WHERE r.run = NEW.run AND EXISTS (
+        SELECT 1 FROM authored_activation AS newer
+        WHERE newer.actor = a.actor AND newer.name = a.name AND newer.sequence > a.sequence
+    )
+)
+BEGIN
+    SELECT RAISE(ABORT, 'authored schedule is no longer current');
+END;

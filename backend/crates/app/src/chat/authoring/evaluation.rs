@@ -91,7 +91,9 @@ pub async fn accept_chat_mail_workflow(
             i64::MAX,
         )?
         .ok_or("workflow card has no attributed commit")?;
-    let filter = host.attributed_mail_filter(&proposal.snapshot)?;
+    let flow = host.attributed_chat_flow(&proposal.snapshot)?;
+    let filter =
+        crate::mail_rule::Filter::from_flow(&flow).ok_or("expected a mail notification rule")?;
     if !filter.matches(&target) || filter.matches(&other) {
         return Err(
             "checked proposal does not distinguish the selected matching and nonmatching events"

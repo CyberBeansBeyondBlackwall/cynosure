@@ -193,7 +193,17 @@ async fn exact_approval_survives_draft_edits_restart_and_rule_changes() {
     let card = &message.body.pages()[0].card;
     let display = serde_json::to_string(card).unwrap();
     assert!(display.contains(&a.commit));
-    assert!(display.contains("Изменения кода") && display.contains("Ручной запуск"));
+    assert!(display.contains("Изменения кода"));
+    assert_eq!(
+        card.draft
+            .as_ref()
+            .unwrap()
+            .scenario
+            .as_ref()
+            .unwrap()
+            .trigger,
+        "По запросу"
+    );
     assert_eq!(
         web.post("/chat", json!({"text":"Да","reply_to":older_card}))
             .await,

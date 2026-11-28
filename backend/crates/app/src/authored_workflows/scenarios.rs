@@ -1,4 +1,5 @@
 use cynosure_contract::{
+    chat::{ScenarioGraph, ScenarioRoute, ScenarioStep},
     flow::{ControlRoute, Flow, Node, Trigger},
     types::{DurationValue, Type},
 };
@@ -31,36 +32,10 @@ pub struct ScenarioState {
     pub graph: Option<ScenarioGraph>,
 }
 
-#[derive(Serialize, TS)]
-pub struct ScenarioGraph {
-    pub trigger: String,
-    pub entry: u32,
-    pub steps: Vec<ScenarioStep>,
-}
-
-#[derive(Serialize, TS)]
-pub struct ScenarioStep {
-    pub kind: String,
-    /// The node's title in the user's words when the author gave one,
-    /// otherwise a short line derived from the node's structure only.
-    pub text: Option<String>,
-    /// The mandatory approval category, when the action belongs to one.
-    pub protected: Option<String>,
-    pub changed: bool,
-    pub routes: Vec<ScenarioRoute>,
-}
-
-#[derive(Serialize, TS)]
-pub struct ScenarioRoute {
-    pub to: u32,
-    pub label: Option<String>,
-    pub changed: bool,
-}
-
 // Display only structural data. Never send prompts, bindings, slot selectors,
 // node IDs, or checker diagnostics to the browser from an approved document.
-fn graph(checked: CheckedFlow, prior: Option<&Flow>) -> ScenarioGraph {
-    let flow = checked.flow;
+pub(crate) fn graph(checked: &CheckedFlow, prior: Option<&Flow>) -> ScenarioGraph {
+    let flow = &checked.flow;
     let ids: BTreeMap<_, _> = flow
         .nodes
         .keys()
@@ -84,8 +59,16 @@ fn graph(checked: CheckedFlow, prior: Option<&Flow>) -> ScenarioGraph {
     ScenarioGraph {
         trigger: match &flow.trigger {
             Trigger::Manual => "По запросу".into(),
+            Trigger::PluginEvent { plugin, event }
+                if plugin == crate::mail::PLUGIN && event == crate::mail::RECEIVED =>
+            {
+                "Приходит письмо".into()
+            }
             Trigger::PluginEvent { plugin, event } => format!("{plugin} · {event}"),
-            Trigger::Schedule { .. } => "По расписанию".into(),
+            Trigger::Schedule {
+                expression,
+                time_zone,
+            } => schedule_label(expression, time_zone),
         },
         entry: ids[&flow.entry],
         steps: flow
@@ -112,6 +95,13 @@ fn graph(checked: CheckedFlow, prior: Option<&Flow>) -> ScenarioGraph {
             })
             .collect(),
     }
+}
+
+fn schedule_label(expression: &str, time_zone: &str) -> String {
+    if let Some(time) = super::mail_report::daily_time(expression) {
+        return format!("Каждый день в {} · {time_zone}", time.format("%H:%M"));
+    }
+    format!("По расписанию {expression} · {time_zone}")
 }
 
 fn describe(node: &Node, approval: bool) -> (&'static str, Option<String>) {
@@ -205,7 +195,7 @@ impl UserHost {
                 graph: authored
                     .check(&snapshot)
                     .ok()
-                    .map(|checked| graph(checked, old)),
+                    .map(|checked| graph(&checked, old)),
             };
         Ok(ScenarioDetail {
             current: state(current, old.as_ref()),
@@ -289,7 +279,7 @@ mod tests {
     fn graph_from_workflow_json_keeps_cycles_and_protected_steps_without_prompts() {
         let registry = registry();
         let old = check_json(&document(1), &registry).unwrap().flow;
-        let shown = graph(check_json(&document(2), &registry).unwrap(), Some(&old));
+        let shown = graph(&check_json(&document(2), &registry).unwrap(), Some(&old));
         let step = |text: &str| {
             shown
                 .steps

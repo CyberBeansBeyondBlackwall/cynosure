@@ -155,6 +155,15 @@ async fn attach_survives_restart_and_follows_the_morning_without_reapproving() -
     assert_eq!(page.id, original.id);
     assert_eq!(page.revision, original.revision);
     assert_eq!(page.card, original.card);
+    let after = DateTime::from_timestamp_millis(100).unwrap();
+    let through = DateTime::from_timestamp_millis(250).unwrap();
+    assert_eq!(host.mail_awaiting_decision_count(after, through).await?, 1);
+    let through_original = DateTime::from_timestamp_millis(1796630400000).unwrap();
+    assert_eq!(
+        host.mail_awaiting_decision_count(after, through_original)
+            .await?,
+        2
+    );
     assert_eq!(
         host.approvals
             .decide(&snapshot.request, ApprovalVerdict::Denied)
@@ -177,6 +186,7 @@ async fn attach_survives_restart_and_follows_the_morning_without_reapproving() -
         AttachMailRepeat::AlreadyAttached
     );
     assert!(host.list_mail_decisions(64).await?.is_empty());
+    assert_eq!(host.mail_awaiting_decision_count(after, through).await?, 0);
     chat::sync(&host).await?;
     assert!(host.chat.pending_pages()?.is_empty());
     Ok(())

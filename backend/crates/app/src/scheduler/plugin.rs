@@ -162,7 +162,7 @@ fn time(ms: i64) -> Result<Value> {
     ))
 }
 
-fn next_after(cron: &Cron, tz: Tz, after: i64) -> std::result::Result<i64, String> {
+pub(crate) fn next_after(cron: &Cron, tz: Tz, after: i64) -> std::result::Result<i64, String> {
     let next = cron
         .find_next_occurrence(&utc(after)?.with_timezone(&tz), false)
         .map_err(|e| format!("no next cron occurrence: {e}"))?

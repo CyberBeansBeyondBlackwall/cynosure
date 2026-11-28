@@ -33,7 +33,10 @@ const starterTitles: ReadonlyMap<string, string> = new Map([
   ["morning-digest", "Утренняя сводка"],
   ["deadline-control", "Контроль сроков"],
 ]);
-export const scenarioTitle = (name: string) => starterTitles.get(name) ?? name;
+export const scenarioTitle = (name: string) =>
+  name.startsWith("mail-stats-")
+    ? "Статистика по почте"
+    : (starterTitles.get(name) ?? name);
 
 export const scenarioStatus = (enabled: boolean) =>
   enabled ? "Включён" : "Выключен";

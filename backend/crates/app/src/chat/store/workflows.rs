@@ -1,8 +1,6 @@
-use std::fmt::Write;
-
 use cynosure_contract::{
     channel::RunId,
-    flow::{Node, Trigger},
+    flow::{Flow, Trigger},
 };
 use cynosure_flow_executor::checker::CheckedFlow;
 
@@ -376,6 +374,97 @@ impl ChatStore {
         Ok(result)
     }
 
+    pub(crate) fn enabled_schedules(
+        &self,
+        actor: &str,
+    ) -> Result<Vec<(i64, WorkflowSnapshot, i64)>> {
+        let db = self.0.lock().expect("chat database lock");
+        let mut rows = db.prepare(
+            "SELECT a.sequence,a.name,a.commit_id,a.document,
+                coalesce((SELECT max(r.through_ms) FROM authored_schedule_start r
+                          JOIN checkpoints c ON c.run=r.run
+                          WHERE r.activation=a.sequence AND r.scheduled=1), a.at_ms)
+             FROM authored_activation a
+             WHERE a.actor=?1 AND a.action<>'disable'
+               AND json_extract(a.document,'$.trigger.kind')='schedule'
+               AND NOT EXISTS (SELECT 1 FROM authored_activation newer
+                   WHERE newer.actor=a.actor AND newer.name=a.name AND newer.sequence>a.sequence)
+             ORDER BY a.sequence",
+        )?;
+        Ok(rows
+            .query_map([actor], |r| Ok((r.get(0)?, snapshot(r, 1)?, r.get(4)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn latest_authored_proposal(
+        &self,
+        actor: &str,
+        before: i64,
+    ) -> Result<Option<WorkflowSnapshot>> {
+        let db = self.0.lock().expect("chat database lock");
+        Ok(db
+            .query_row(
+                "SELECT p.name,p.commit_id,p.document FROM authored_proposal p
+             JOIN chat_authored_turn t ON t.page=p.page
+             JOIN chat_event e ON e.id=p.message AND e.seq=e.position
+             WHERE p.actor=?1 AND e.position<?2
+             ORDER BY e.position DESC LIMIT 1",
+                params![actor, before],
+                |r| snapshot(r, 0),
+            )
+            .optional()?)
+    }
+
+    pub(crate) fn reserve_schedule_start(
+        &self,
+        actor: &str,
+        activation: i64,
+        run: &RunId,
+        version: &WorkflowVersion,
+        through_ms: i64,
+        scheduled: bool,
+    ) -> Result<()> {
+        self.write(|db| {
+            if !latest(db, actor, &version.name)?
+                .is_some_and(|a| a.enabled && a.sequence == activation)
+            {
+                return Err(WorkflowError::Stale.into());
+            }
+            db.execute(
+                "INSERT INTO authored_run_pin VALUES (?1,?2,?3) ON CONFLICT(run) DO NOTHING",
+                params![run.0, version.name, version.commit],
+            )?;
+            db.execute(
+                "INSERT INTO authored_schedule_start VALUES (?1,?2,?3,?4) ON CONFLICT(run) DO NOTHING",
+                params![run.0, activation, through_ms, scheduled],
+            )?;
+            let exact: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM authored_schedule_start r
+                   JOIN authored_run_pin p ON p.run=r.run
+                   WHERE r.run=?1 AND r.activation=?2 AND r.through_ms=?3 AND r.scheduled=?4
+                   AND p.name=?5 AND p.commit_id=?6)",
+                params![run.0, activation, through_ms, scheduled, version.name, version.commit],
+                |r| r.get(0),
+            )?;
+            if !exact {
+                return Err(WorkflowError::Stale.into());
+            }
+            Ok(())
+        })
+    }
+
+    pub(crate) fn schedule_window_end(&self, run: &RunId) -> Result<Option<i64>> {
+        let db = self.0.lock().expect("chat database lock");
+        Ok(db
+            .query_row(
+                "SELECT through_ms FROM authored_schedule_start WHERE run=?1",
+                [&run.0],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     pub(crate) fn reserve_workflow_event(
         &self,
         actor: &str,
@@ -510,50 +599,41 @@ fn proposal_card(
     previous: Option<&WorkflowSnapshot>,
     trial: Option<String>,
 ) -> DecisionCard {
-    let from = previous.map_or("нет включённой версии", |p| {
-        &p.version.commit
-    });
-    let trigger = match &checked.flow.trigger {
-        Trigger::Manual => "Ручной запуск".into(),
-        Trigger::PluginEvent { plugin, event } => format!("Событие {plugin}.{event}"),
-        Trigger::Schedule { expression, .. } => format!("Расписание {expression}"),
-    };
-    let mut overview = format!(
-        "{trigger} · начальный шаг «{}». Версия: {}. Сравнение: {from}.\n",
-        checked.flow.entry, shown.version.commit
-    );
-    let mail_filter = crate::mail_rule::Filter::from_flow(&checked.flow);
-    if let Some(filter) = &mail_filter {
-        let _ = writeln!(overview, "{}", filter.description());
-    }
-    for (id, node) in &checked.flow.nodes {
-        let action = match node {
-            Node::Think { .. } if mail_filter.is_some() => "проверка без модели".into(),
-            Node::Think { .. } => "запрос к модели".into(),
-            Node::SlotRead { .. } => "чтение данных".into(),
-            Node::SlotWrite { .. } => "запись данных".into(),
-            Node::Branch | Node::TagBranch { .. } => "выбор следующего шага".into(),
-            Node::WaitForEvent { event, .. } => format!("ожидание события {event}"),
-            Node::Timer { delay } => format!("таймер ({} {:?})", delay.amount, delay.unit),
-            Node::Plugin { node, .. } => format!("действие {} / {}", node.plugin, node.name),
-        };
-        let _ = writeln!(overview, "{id}: {action}");
-    }
-    for edge in checked.flow.control_edges.values() {
-        let _ = writeln!(overview, "{} → {} ({:?})", edge.from, edge.to, edge.route);
+    let mut overview = vec![];
+    if shown
+        .version
+        .name
+        .starts_with(crate::authored_workflows::mail_report::NAME_PREFIX)
+    {
+        overview.push("Статистика по почте".into());
+    } else if let Some(filter) = crate::mail_rule::Filter::from_flow(&checked.flow) {
+        overview.push(filter.description());
+    } else {
+        overview.push(shown.version.name.clone());
     }
     if let Some(summary) = trial {
-        let _ = writeln!(overview, "Пробный прогон этой версии: {summary}");
+        overview.push(format!("Пробный прогон: {summary}"));
     }
+    let prior = previous.and_then(|snapshot| serde_json::from_str::<Flow>(&snapshot.document).ok());
+    let revision = format!("Версия {}", shown.version.commit);
+    let comparison = previous.map_or_else(
+        || "Первая включаемая версия".into(),
+        |snapshot| format!("Предыдущая версия {}", snapshot.version.commit),
+    );
+    let diff = code_diff(previous.map_or("", |p| &p.document), &shown.document);
     DecisionCard {
-        question: plain(format!("Включить поток «{}»?", shown.version.name)),
-        extra: Some(plain(overview)),
+        question: plain("Включить сценарий?"),
+        extra: Some(plain(overview.join("\n"))),
         draft: Some(ChatDraft {
             caption: plain("Изменения кода"),
-            text: code_diff(previous.map_or("", |p| &p.document), &shown.document),
+            text: format!("{revision}\n{comparison}\n\n{diff}"),
+            scenario: Some(crate::authored_workflows::scenarios::graph(
+                checked,
+                prior.as_ref(),
+            )),
         }),
         yes_label: "Включить показанную версию".into(),
-        no_label: "Оставить правило без изменений".into(),
+        no_label: "Оставить сценарий без изменений".into(),
     }
 }
 

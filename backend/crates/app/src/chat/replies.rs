@@ -1,5 +1,5 @@
 //! Chat can answer, comment on an exact web.ask, or (when installed) author
-//! an inert mail rule. It cannot mutate Memory, approve actions or replace an
+//! an inert workflow or request a run of a pinned mail statistics workflow. It cannot mutate Memory, approve actions or replace an
 //! enabled workflow.
 use std::sync::Arc;
 use uuid::Uuid;
@@ -93,6 +93,12 @@ pub(super) async fn step_with_authoring_phase(
         task
     };
     #[cfg(unix)]
+    let task = if host.chat_schedule_zone().is_some() {
+        task + super::authoring::SCHEDULE_ROUTE
+    } else {
+        task
+    };
+    #[cfg(unix)]
     let task = if host.preference_repo().is_some() && user.reply_to.is_none() {
         task + crate::preferences::LEARN
     } else {
@@ -150,6 +156,12 @@ pub(super) async fn step_with_authoring_phase(
             super::authoring::author(host, think, &user, authoring_inputs, phase)
                 .await?
                 .map(|text| ChatBody::Assistant { text: plain(text) })
+        }
+        #[cfg(unix)]
+        "run_workflow" if value.is_empty() && host.chat_schedule_zone().is_some() => {
+            (!host.run_chat_schedule(&user).await?).then(|| ChatBody::Assistant {
+                text: plain("Этот сценарий пока нельзя запустить. Сначала включите его кнопкой «Да» на карточке."),
+            })
         }
         "text" if !value.trim().is_empty() => Some(ChatBody::Assistant {
             text: plain(short(&value, 4000)),

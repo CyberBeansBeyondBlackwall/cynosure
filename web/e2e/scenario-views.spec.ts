@@ -24,7 +24,21 @@ test("approved JSON, offscreen attention receipt and new revert survive reload",
   const proposal = history.messages.find((m) => m.body.kind === "decisions");
   if (!proposal || proposal.body.kind !== "decisions")
     throw new Error("Missing proposal");
-  await page.getByRole("button", { name: "Да", exact: true }).click();
+  const proposalCard = page.locator(".chat-card").filter({
+    has: page.getByRole("heading", { name: "Включить сценарий?" }),
+  });
+  const proposalGraph = proposalCard.locator(".scenario-graph");
+  await expect(proposalGraph.getByText("По запросу")).toBeVisible();
+  await expect(
+    proposalGraph.getByText("Подтверждаю клиенту срок"),
+  ).toBeVisible();
+  expect(
+    await proposalGraph.evaluate(
+      (node) => node.scrollWidth <= node.clientWidth,
+    ),
+  ).toBe(true);
+  await proposalCard.getByRole("button", { name: "Да", exact: true }).click();
+  await expect(proposalCard.getByText("Сценарий включён")).toBeVisible();
   await expect.poll(async () => (await changes()).length).toBe(1);
   const first = (await changes())[0];
   if (!first) throw new Error("Missing activation");
