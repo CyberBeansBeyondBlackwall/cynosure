@@ -43,6 +43,10 @@ impl Store {
         db.execute_batch("CREATE TABLE IF NOT EXISTS todo_item (
             id TEXT PRIMARY KEY, source TEXT NOT NULL, why TEXT NOT NULL, content TEXT NOT NULL,
             destination TEXT NOT NULL, eligible TEXT NOT NULL, admitted TEXT, state TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS todo_mail_repeat (
+            letter_source TEXT PRIMARY KEY, todo_id TEXT NOT NULL REFERENCES todo_item(id),
+            received_at INTEGER NOT NULL) STRICT, WITHOUT ROWID;
+            CREATE INDEX IF NOT EXISTS todo_mail_repeat_history ON todo_mail_repeat(todo_id, received_at);
             CREATE TABLE IF NOT EXISTS todo_overflow (
             id TEXT NOT NULL, day TEXT NOT NULL, PRIMARY KEY(id,day));
             CREATE TABLE IF NOT EXISTS todo_scheduler (singleton INTEGER PRIMARY KEY CHECK(singleton=1), cursor INTEGER NOT NULL);")?;
@@ -112,6 +116,34 @@ impl Store {
             Ok(())
         })
     }
+    /// Attach a source to a still-open task. A committed attachment can be
+    /// replayed even if the user has subsequently closed the task.
+    pub(crate) fn attach_mail_repeat(
+        &self,
+        id: &str,
+        source: &str,
+        received_at: i64,
+    ) -> Result<bool> {
+        self.write(|db| {
+            let existing: Option<(String, i64)> = db
+                .query_row(
+                    "SELECT todo_id,received_at FROM todo_mail_repeat WHERE letter_source=?1",
+                    [source],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            if let Some((prior, at)) = existing {
+                return Ok(prior == id && at == received_at);
+            }
+            Ok(db.execute(
+                "INSERT INTO todo_mail_repeat (letter_source,todo_id,received_at)
+                 SELECT ?2,id,?3 FROM todo_item WHERE id=?1 AND state='open' AND admitted IS NOT NULL
+                   AND source<>?2",
+                params![id, source, received_at],
+            )? == 1)
+        })
+    }
+
     pub(super) fn cursor(&self) -> Result<u64> {
         let db = self.db.lock().expect("todo database lock");
         Ok(db

@@ -90,7 +90,7 @@ fn carry(date: NaiveDate, today: NaiveDate) -> Option<String> {
     }
     Some(date.format("с %d.%m.%Y").to_string())
 }
-pub(crate) use scenarios::letter;
+pub(crate) use scenarios::{action_item_id, letter, mail_item_id};
 
 impl Store {
     pub(crate) async fn tick(

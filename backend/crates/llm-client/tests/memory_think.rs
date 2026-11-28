@@ -905,6 +905,7 @@ async fn observed_evidence_does_not_promote_failed_reads_or_model_claims() {
                     return Err(ThinkError::AuthRequired); // Sanitized to MemoryRead.
                 }
                 Ok(MailDecisionPage {
+                    tasks: vec![],
                     decisions: vec![OpenMailDecision {
                         authority_ref: "real-authority".into(),
                         question: "Which folder?".into(),

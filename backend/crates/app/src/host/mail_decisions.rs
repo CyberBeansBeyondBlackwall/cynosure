@@ -176,7 +176,7 @@ impl UserHost {
             return Ok(outcome);
         }
         let run = &exact_ref.invocation().run;
-        let Some(sequence) = self.mail_decision_sequence(run)? else {
+        let Some(sequence) = self.mail_inbound_sequence(run)? else {
             return Ok(AttachMailRepeat::Stale);
         };
         let Some(evidence) = self
@@ -255,7 +255,7 @@ impl UserHost {
         let Some(ingestion) = &self.ingestion else {
             return Ok(None);
         };
-        let Some(sequence) = self.mail_decision_sequence(&invocation.run)? else {
+        let Some(sequence) = self.mail_inbound_sequence(&invocation.run)? else {
             return Ok(None);
         };
         let Some(original) = self.mail_origin(sequence).await? else {
@@ -264,7 +264,7 @@ impl UserHost {
         ingestion.card(&original.letter_source)
     }
 
-    fn mail_decision_sequence(&self, run: &RunId) -> Result<Option<u64>> {
+    pub(crate) fn mail_inbound_sequence(&self, run: &RunId) -> Result<Option<u64>> {
         Ok(match self.chat.mail_sequence(&self.mail_run_prefix, run)? {
             Some(sequence) => Some(sequence),
             None => self

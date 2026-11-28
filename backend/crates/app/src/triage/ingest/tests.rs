@@ -71,9 +71,19 @@ impl Letter {
     async fn publish(self, host: &UserHost, storage: &UserStorage) -> Result<RunId> {
         let source = self.source();
         host.memory.put_source(&source, self.body)?;
+        self.publish_event(storage, &host.mail_run_prefix, &source)
+            .await
+    }
+
+    async fn publish_event(
+        self,
+        storage: &UserStorage,
+        run_prefix: &str,
+        source: &str,
+    ) -> Result<RunId> {
         let mut fields: Bindings = [
             ("id", self.id),
-            ("source", &source),
+            ("source", source),
             ("subject", "Cedar Room booking"),
             ("body", self.body),
             ("from_email", self.sender),
@@ -88,7 +98,7 @@ impl Letter {
         let sequence = mail::register(&mut storage.open_channels()?)?
             .publish_event(mail::RECEIVED.into(), None, Value::Record(fields))
             .await?;
-        Ok(RunId(format!("{}:{sequence}", host.mail_run_prefix)))
+        Ok(RunId(format!("{run_prefix}:{sequence}")))
     }
 }
 
@@ -887,6 +897,217 @@ async fn exhausted_or_nonretryable_research_stays_failed_after_reopen() -> Resul
         assert!(
             super::effects::mail_entity_for_source(&host.memory.reader(), &ORIGINAL.source())?
                 .is_none()
+        );
+    }
+    Ok(())
+}
+
+const TASK_ORIGINAL: Letter = Letter {
+    id: "reply-original",
+    body: "Could you personally reply with your feedback on our Friday meeting?",
+    ..ORIGINAL
+};
+const TASK_REPEAT: Letter = Letter {
+    id: "reply-repeat",
+    body: "Following up on your own thoughts about how Friday's meeting went.",
+    ..REPEAT
+};
+const TASK_REPEAT_AGAIN: Letter = Letter {
+    id: "reply-repeat-again",
+    body: "Please let me know what you thought of Friday's meeting.",
+    ..SAME_BODY
+};
+const TASK_CHANGED: Letter = Letter {
+    id: "reply-changed",
+    body: "Could you reply with your personal availability for next week?",
+    ..CHANGED
+};
+
+fn inbox_source(id: &str) -> String {
+    format!("demo:inbox.csv:{id}")
+}
+
+struct ManagerReplyScript {
+    observed: Mutex<Vec<String>>,
+}
+
+impl ModelStep for ManagerReplyScript {
+    fn step<'a>(
+        &'a self,
+        request: &'a ThinkRequest,
+        history: &'a [ToolTurn],
+        _: ToolMode,
+    ) -> StepFuture<'a> {
+        Box::pin(async move {
+            let event = as_record(&request.inputs["event"]);
+            let mail_id = as_text(&event["id"]);
+            let source = as_text(&event["source"]);
+            let repeated = [TASK_REPEAT.id, TASK_REPEAT_AGAIN.id].contains(&mail_id);
+            if history.is_empty() {
+                self.observed.lock().unwrap().push(mail_id.to_owned());
+                return Ok(Step::Calls(vec![
+                    ToolCall {
+                        id: "current".into(),
+                        tool: MemoryTool::ReadSource { id: source.into() },
+                    },
+                    ToolCall {
+                        id: "requests".into(),
+                        tool: MemoryTool::FindOpenMailDecisions {
+                            query: "Friday meeting".into(),
+                            cursor: None,
+                            limit: 6,
+                        },
+                    },
+                ]));
+            }
+
+            assert_eq!(history[0][0].output["ok"], true);
+            let tasks = &history[0][1].output["result"]["tasks"];
+            let (kind, reason, reference) = if repeated {
+                let [original] = tasks.as_array().unwrap().as_slice() else {
+                    panic!("the original task should be the sole repeat candidate");
+                };
+                let prior = original["prior_message"]["source_id"].as_str().unwrap();
+                assert_eq!(prior, inbox_source(TASK_ORIGINAL.id));
+                assert_eq!(original["kind"], "manager_reply");
+                if history.len() == 1 {
+                    return Ok(Step::Calls(vec![ToolCall {
+                        id: "prior".into(),
+                        tool: MemoryTool::ReadSource { id: prior.into() },
+                    }]));
+                }
+                assert!(
+                    history[1][0].output["result"]
+                        .as_str()
+                        .unwrap()
+                        .contains(TASK_ORIGINAL.body)
+                );
+                (
+                    "join_task",
+                    "Both letters ask for personal feedback on the same Friday meeting.",
+                    original["task_ref"].as_str().unwrap(),
+                )
+            } else {
+                if mail_id == TASK_CHANGED.id {
+                    assert_eq!(tasks.as_array().unwrap().len(), 1);
+                } else {
+                    assert!(tasks.is_null());
+                }
+                (
+                    "manager_reply",
+                    "Only the manager can answer personally.",
+                    source,
+                )
+            };
+            Ok(Step::Final(Value::Record(
+                [
+                    ("summary".into(), event["body"].clone()),
+                    ("links".into(), Value::List(vec![])),
+                    ("card".into(), Value::Optional(None)),
+                    (
+                        "intent".into(),
+                        Value::Record(
+                            [
+                                ("kind".into(), text(kind)),
+                                ("message".into(), text(reason)),
+                                (
+                                    "reference".into(),
+                                    Value::Optional(Some(Box::new(text(reference)))),
+                                ),
+                            ]
+                            .into(),
+                        ),
+                    ),
+                ]
+                .into(),
+            )))
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn manager_reply_repeats_keep_the_original_row_and_each_letter() -> Result<()> {
+    let (_dir, storage) = storage()?;
+    let model = Arc::new(ManagerReplyScript {
+        observed: Mutex::default(),
+    });
+    let host = UserHost::open_ingestion(&storage, model.clone(), 3)?;
+    for letter in [
+        TASK_ORIGINAL,
+        TASK_REPEAT,
+        TASK_REPEAT_AGAIN,
+        TASK_REPEAT_AGAIN,
+        TASK_CHANGED,
+    ] {
+        let source = inbox_source(letter.id);
+        let received = chrono::DateTime::parse_from_rfc3339(letter.received)?
+            .with_timezone(&chrono_tz::Europe::Moscow)
+            .format("%Y-%m-%d %H:%M")
+            .to_string();
+        host.memory.put_source(
+            &source,
+            &serde_json::json!({
+                "from_name": "Synthetic manager's colleague",
+                "from_email": letter.sender,
+                "subject": "Meeting feedback",
+                "body": letter.body,
+                "received": received
+            })
+            .to_string(),
+        )?;
+        let run = letter
+            .publish_event(&storage, &host.mail_run_prefix, &source)
+            .await?;
+        host.drain_mail().await?;
+        assert!(matches!(host.status(&run).await?, Status::Completed { .. }));
+    }
+    assert_eq!(
+        model.observed.lock().unwrap().as_slice(),
+        [
+            TASK_ORIGINAL.id,
+            TASK_REPEAT.id,
+            TASK_REPEAT_AGAIN.id,
+            TASK_CHANGED.id,
+        ]
+    );
+
+    drop(host);
+    let host = UserHost::open_ingestion(&storage, model, 3)?;
+    let today = "2026-12-07".parse()?;
+    let view = host.todo.view(today)?;
+    assert_eq!(view.active, 2);
+    let [changed, original] = view.mail.as_slice() else {
+        panic!("the same request shares one row and changed terms get a new row");
+    };
+    let original_source = inbox_source(TASK_ORIGINAL.id);
+    assert_eq!(original.source, original_source);
+    assert_eq!(changed.source, inbox_source(TASK_CHANGED.id));
+
+    let db = rusqlite::Connection::open(&storage.path)?;
+    let mut stmt = db.prepare(
+        "SELECT letter_source,received_at FROM todo_mail_repeat WHERE todo_id=?1 ORDER BY received_at",
+    )?;
+    let attachments = stmt
+        .query_map([&original.id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    assert_eq!(
+        attachments,
+        [TASK_REPEAT, TASK_REPEAT_AGAIN]
+            .map(|letter| (inbox_source(letter.id), letter.received_ms()))
+    );
+
+    let reader = host.memory.reader();
+    let original_entity =
+        super::effects::mail_entity_for_source(&reader, &original_source)?.unwrap();
+    for (source, _) in attachments {
+        let repeat_entity = super::effects::mail_entity_for_source(&reader, &source)?.unwrap();
+        let links = reader.slot_links(&repeat_entity, 10)?;
+        assert!(
+            links
+                .iter()
+                .any(|link| link.field == "letter" && link.target == original_entity)
         );
     }
     Ok(())

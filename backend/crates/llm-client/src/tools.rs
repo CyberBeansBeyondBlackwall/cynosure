@@ -425,7 +425,7 @@ pub(crate) fn definitions(mail: bool, history: bool, edit: bool) -> Vec<Json> {
             json!({"id": id, "after": {"type": ["integer", "null"], "description": "Exclusive last event number from a previous page; null for the first page."}, "limit": limit})));
     }
     if mail {
-        definitions.push(("find_open_mail_decisions", "Find open decisions from prior mail. Compare the current question and associated messages before citing an authority_ref. Use only a returned reference, unchanged. Pass null for the first cursor or the previous page's next_cursor.",
+        definitions.push(("find_open_mail_decisions", "Find open decisions and personal reply or signature tasks from prior mail. Compare the current request and associated messages before citing an authority_ref or task_ref. Use only a returned reference, unchanged. Pass null for the first cursor or the previous page's next_cursor.",
             json!({"query": string, "cursor": {"type": ["string", "null"]}, "limit": limit})));
     }
     definitions.into_iter().map(|(name, description, properties)| json!({

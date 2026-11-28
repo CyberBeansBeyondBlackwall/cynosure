@@ -31,6 +31,8 @@ pub struct MailDecisionQuery {
 #[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct MailDecisionPage {
     pub decisions: Vec<OpenMailDecision>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<OpenMailTask>,
     pub next_cursor: Option<String>,
 }
 
@@ -42,6 +44,14 @@ pub struct OpenMailDecision {
     /// RFC 3339 timestamp of the current question.
     pub question_at: String,
     pub prior_messages: Vec<PriorMailEvidence>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct OpenMailTask {
+    pub task_ref: String,
+    pub kind: String,
+    pub reason: String,
+    pub prior_message: PriorMailEvidence,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize)]

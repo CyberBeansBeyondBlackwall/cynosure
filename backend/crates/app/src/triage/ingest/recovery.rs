@@ -206,6 +206,7 @@ impl Ingestion {
               AND NOT EXISTS (SELECT 1 FROM mail_ingestion_attempt_v1 WHERE source=?5 AND status IN ('accepted','running'))
               AND NOT EXISTS (SELECT 1 FROM mail_decision_repeat WHERE letter_source=?5)
               AND NOT EXISTS (SELECT 1 FROM todo_item WHERE source=?5)
+              AND NOT EXISTS (SELECT 1 FROM todo_mail_repeat WHERE letter_source=?5)
               AND NOT EXISTS (SELECT 1 FROM memory_event WHERE source=?5)",
             params![PLUGIN, original.0, invocation.invocation.0, REASON, source, MAX_PROCESS_ATTEMPTS], |r| r.get(0),
         )?;

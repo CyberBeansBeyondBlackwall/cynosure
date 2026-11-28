@@ -376,7 +376,8 @@ impl MemoryThink {
                     .await
                     .map_err(|_| ThinkError::MemoryRead)
                     .and_then(|page| {
-                        if page.decisions.len() > *limit as usize
+                        if page.decisions.len() + page.tasks.len() > *limit as usize
+                            || page.tasks.iter().any(|task| task.task_ref.is_empty())
                             || page
                                 .decisions
                                 .iter()

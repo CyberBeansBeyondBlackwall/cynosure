@@ -17,7 +17,7 @@ pub use model::{
 pub use observed::{
     Evidence, FinalRejection, FindOpenMailDecisions, MailDecisionFuture, MailDecisionPage,
     MailDecisionQuery, ObservedIssue, ObservedOptions, ObservedResult, OpenMailDecision,
-    PriorMailEvidence, ResearchStage, ToolEvidence, TurnMetrics,
+    OpenMailTask, PriorMailEvidence, ResearchStage, ToolEvidence, TurnMetrics,
 };
 pub use openrouter::{OpenRouterKeyUsage, ProviderUsage};
 pub use provider::ConfiguredThink;

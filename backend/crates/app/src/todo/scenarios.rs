@@ -61,6 +61,14 @@ impl ImportedMail {
     }
 }
 
+pub(crate) fn mail_item_id(source: &str) -> String {
+    format!("mail:{source}")
+}
+
+pub(crate) fn action_item_id(source: &str, title: &str) -> String {
+    format!("action:{}:{source}:{title}", source.len())
+}
+
 fn mail(reader: &MemoryReader, source: &str) -> Result<ImportedMail> {
     if !source.starts_with("demo:inbox.csv:") {
         return Err("todo reply requires an imported inbox source".into());
@@ -98,7 +106,7 @@ impl UserHost {
                     }
                     check_entity(&reader, &person)?;
                     (
-                        format!("mail:{source}"),
+                        mail_item_id(&source),
                         TodoContent::Mail {
                             sender: mail.from_name,
                             email: mail.from_email,
@@ -118,7 +126,7 @@ impl UserHost {
                         return Err("todo action needs an existing source and title".into());
                     }
                     check_entity(&reader, &entity)?;
-                    let id = format!("action:{}:{source}:{title}", source.len());
+                    let id = action_item_id(&source, &title);
                     (
                         id,
                         TodoContent::Action { title, entity },

@@ -532,6 +532,7 @@ async fn observed_chat_completions_correlates_mail_and_preserves_usage_on_invali
             Box::pin(async move {
                 assert_eq!((q.query.as_str(), q.cursor, q.limit), ("folder", None, 1));
                 Ok(MailDecisionPage {
+                    tasks: vec![],
                     decisions: vec![],
                     next_cursor: None,
                 })
