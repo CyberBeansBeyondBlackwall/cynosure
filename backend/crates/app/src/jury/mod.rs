@@ -217,12 +217,16 @@ impl Jury {
         self.state.clone()
     }
 
-    pub fn team_model(&self) -> OpenAiThink {
+    fn team_model(&self) -> OpenAiThink {
         self.state.model.clone().with_observer(usage::observer(
             self.state.database.clone(),
             "Команда".into(),
             self.state.hourly,
         ))
+    }
+
+    pub fn open_team(&self, storage: UserStorage) -> Result<Arc<UserHost>> {
+        self.state.open_demo(storage, self.team_model())
     }
 
     pub async fn run(self) {
@@ -410,6 +414,20 @@ impl State {
         Ok((generation, reviewer, start))
     }
 
+    fn open_demo(&self, storage: UserStorage, model: OpenAiThink) -> Result<Arc<UserHost>> {
+        let storage = demo_starters::configure_jury(storage, &self.git)?;
+        let model = Arc::new(model);
+        UserHost::open_jury_demo(
+            &storage,
+            model.clone(),
+            |reader| {
+                let think = Arc::new(MemoryThink::open(model, reader, MAX_STEPS)?);
+                Ok(meeting_protocol::ground_meeting_steps(think))
+            },
+            MAX_STEPS,
+        )
+    }
+
     fn open_reviewer(
         &self,
         id: i64,
@@ -422,21 +440,12 @@ impl State {
             opened: generation.opened,
         };
         let storage = UserStorage::new(database, Arc::new(clock))?;
-        let storage = demo_starters::configure_jury(storage, &self.git)?;
-        let model = Arc::new(self.model.clone().with_observer(usage::observer(
+        let model = self.model.clone().with_observer(usage::observer(
             self.database.clone(),
             id.to_string(),
             self.hourly,
-        )));
-        let host = UserHost::open_jury_demo(
-            &storage,
-            model.clone(),
-            |reader| {
-                let think = Arc::new(MemoryThink::open(model, reader, MAX_STEPS)?);
-                Ok(meeting_protocol::ground_meeting_steps(think))
-            },
-            MAX_STEPS,
-        )?;
+        ));
+        let host = self.open_demo(storage, model)?;
         // The replay's workflow actor is local to this DB. Browser state
         // and sessions are scoped independently to the exact reviewer copy.
         let user = MockUser::new(demo_starters::ACTOR.into(), host.clone())

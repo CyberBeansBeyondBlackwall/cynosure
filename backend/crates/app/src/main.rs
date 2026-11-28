@@ -200,19 +200,17 @@ async fn main() -> Result<()> {
     if offline && jury.is_some() {
         return Err("jury mode cannot use offline triage".into());
     }
-    let model = if let Some(jury) = &jury {
-        Some(ConfiguredThink::OpenAi(jury.team_model()))
-    } else if offline {
+    let model = if jury.is_some() || offline {
         None
     } else {
         std::env::var_os("CYNOSURE_LLM_PROVIDER")
             .map(|_| ConfiguredThink::from_env())
             .transpose()?
     };
-    if triage && model.is_none() {
+    if triage && model.is_none() && jury.is_none() {
         return Err("--triage requires a configured Think provider".into());
     }
-    if chat_replies && model.is_none() {
+    if chat_replies && model.is_none() && jury.is_none() {
         return Err("--chat-replies requires an explicitly configured Think provider and cannot use offline triage".into());
     }
     let mut web = WebConfig::from_env(port)?;
@@ -238,7 +236,7 @@ async fn main() -> Result<()> {
     let listener = TcpListener::bind(addr)
         .await
         .map_err(|err| format!("cannot bind {addr}: {err}"))?;
-    let storage = if let Some(git) = profile_git {
+    let storage = if let Some(git) = profile_git.filter(|_| jury.is_none()) {
         #[cfg(unix)]
         {
             storage.with_assistant_profile(&git)?
@@ -262,7 +260,9 @@ async fn main() -> Result<()> {
             None => Ok(Arc::new(NoModel)),
         }
     };
-    let host = if triage || offline {
+    let host = if let Some(jury) = &jury {
+        jury.open_team(storage)?
+    } else if triage || offline {
         UserHost::open_triage(&storage, build_think)?
     } else {
         UserHost::open_with_think(&storage, build_think, |channels| {

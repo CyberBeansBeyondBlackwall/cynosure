@@ -20,7 +20,7 @@
 .chat-service .scenario-link {
   text-decoration-color: color-mix(in srgb, currentColor 55%, transparent);
 }
-.chat-service .scenario-link:hover {
+:where(:root:not([data-pointer-pressed])) .chat-service .scenario-link:hover {
   text-decoration-color: currentColor;
 }
 

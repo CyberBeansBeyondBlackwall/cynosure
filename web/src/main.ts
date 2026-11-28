@@ -53,6 +53,30 @@ const demoActions = [morningDemo, meetingDemo];
 type Theme = "dark" | "light";
 const themeKey = "cynosure-theme";
 const root = document.documentElement;
+document.addEventListener(
+  "keydown",
+  (event) => {
+    if (event.key === "Tab") root.dataset.keyboardFocus = "";
+  },
+  true,
+);
+document.addEventListener(
+  "pointerdown",
+  () => {
+    delete root.dataset.keyboardFocus;
+    root.dataset.pointerPressed = "";
+  },
+  true,
+);
+document.addEventListener(
+  "pointermove",
+  (event) => {
+    if (event.pointerType === "mouse" && event.buttons === 0)
+      delete root.dataset.pointerPressed;
+  },
+  true,
+);
+
 function savedTheme(): Theme {
   try {
     if (localStorage.getItem(themeKey) === "light") return "light";

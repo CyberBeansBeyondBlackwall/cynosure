@@ -125,7 +125,7 @@ button,
 summary {
   cursor: pointer;
 }
-button:hover:not(:disabled) {
+:where(:root:not([data-pointer-pressed])) button:hover:not(:disabled) {
   border-color: var(--ink);
 }
 button:disabled {
@@ -137,7 +137,13 @@ button:disabled {
   background: var(--brand-fill);
   border-color: var(--brand-fill);
 }
-:focus-visible {
+:where(:focus) {
+  outline: none;
+}
+:where(:root[data-keyboard-focus])
+  :is(button, a[href], input, select, textarea, summary):focus-visible:not(
+    [tabindex="-1"]
+  ) {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
@@ -392,7 +398,7 @@ button.header-settings {
   border: 0;
   color: var(--muted);
 }
-.header-settings:hover::before {
+:where(:root:not([data-pointer-pressed])) .header-settings:hover::before {
   content: "";
   position: absolute;
   z-index: -1;
@@ -441,9 +447,6 @@ button.header-settings {
   overflow: auto;
   padding: 0 var(--gutter) 8px;
   scroll-padding: 0 0 8px;
-}
-.chat-thread:focus-visible {
-  outline-offset: -2px;
 }
 .chat-message {
   display: flex;
@@ -708,21 +711,30 @@ button.header-settings {
   color: var(--on-decision-yes);
   background: var(--decision-yes);
 }
-.chat-answer .primary:hover:not(:disabled) {
+:where(:root:not([data-pointer-pressed]))
+  .chat-answer
+  .primary:hover:not(:disabled) {
   background: var(--decision-yes-hover);
 }
-.chat-answer button:not(:focus-visible),
-.chat-pending button:not(:focus-visible),
-.chat-input button:not(:focus-visible),
-.chat-pager button:not(:focus-visible),
-.chat-views button:not(:focus-visible),
-button.todo-drop:not(:focus-visible) {
+.chat-answer button,
+.chat-pending button,
+.chat-input button,
+.chat-pager button,
+.chat-views button,
+button.todo-drop {
   clip-path: var(--slant);
+}
+:where(:root[data-keyboard-focus])
+  :is(.chat-answer, .chat-pending, .chat-input, .chat-pager, .chat-views)
+  button:focus-visible,
+:where(:root[data-keyboard-focus]) button.todo-drop:focus-visible {
+  clip-path: none;
 }
 .chat-answer button:not(.chat-discuss, .primary) {
   background: var(--sunk);
 }
-.chat-answer:not(.chat-outcome)
+:where(:root:not([data-pointer-pressed]))
+  .chat-answer:not(.chat-outcome)
   button:not(.chat-discuss, .primary):hover:not(:disabled) {
   background: var(--sunk-hover);
 }
@@ -744,8 +756,10 @@ button.todo-drop:not(:focus-visible) {
   font-size: 15px;
   font-weight: 600;
 }
-.chat-pager button:hover:not(:disabled),
-.chat-answer .chat-discuss:hover {
+:where(:root:not([data-pointer-pressed]))
+  .chat-pager
+  button:hover:not(:disabled),
+:where(:root:not([data-pointer-pressed])) .chat-answer .chat-discuss:hover {
   background: var(--sunk);
 }
 .chat-outcome {
@@ -764,7 +778,9 @@ button.todo-drop:not(:focus-visible) {
   border: 0;
   text-decoration: none;
 }
-.chat-answer.chat-outcome button:last-child:hover:not(:disabled) {
+:where(:root:not([data-pointer-pressed]))
+  .chat-answer.chat-outcome
+  button:last-child:hover:not(:disabled) {
   background: var(--sunk);
 }
 .chat-section-empty {
@@ -833,10 +849,10 @@ button.todo-drop:not(:focus-visible) {
   background: none;
   padding: 0 7px;
 }
-.chat-day-label:focus-visible {
+:where(:root[data-keyboard-focus]) .chat-day-label:focus-visible {
   outline-offset: -2px;
 }
-.chat-day-label:hover {
+:where(:root:not([data-pointer-pressed])) .chat-day-label:hover {
   text-decoration: underline;
 }
 .chat-quote,
@@ -905,6 +921,13 @@ button.todo-drop:not(:focus-visible) {
   background: none;
   padding: 2px;
 }
+:root[data-keyboard-focus] .chat-input input:focus-visible {
+  outline: none;
+}
+:where(:root[data-keyboard-focus]) .chat-input:has(input:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
 .chat-input input::placeholder {
   color: var(--muted);
 }
@@ -942,16 +965,20 @@ button.todo-drop:not(:focus-visible) {
   color: var(--muted);
   font-size: 13px;
 }
-.chat-views button:hover:not(:disabled) {
+:where(:root:not([data-pointer-pressed]))
+  .chat-views
+  button:hover:not(:disabled) {
   background: var(--sunk);
 }
 .chat-sheet {
+  --sheet-medium: 50dvh;
+  --sheet-large: calc(100dvh - 48px - env(safe-area-inset-top));
   position: fixed;
   inset: auto 0 0;
   margin: 0 auto;
   width: min(100%, var(--app-width));
   max-width: none;
-  max-height: calc(100dvh - 48px - env(safe-area-inset-top));
+  max-height: var(--sheet-large);
   padding: 0;
   overflow: hidden;
   border: 0;
@@ -1012,7 +1039,8 @@ button.todo-drop:not(:focus-visible) {
   text-transform: uppercase;
   letter-spacing: 0.08em;
 }
-.chat-sheet-scroll
+:where(:root:not([data-pointer-pressed]))
+  .chat-sheet-scroll
   button:not(
     .chat-inline,
     .todo-box,
@@ -1222,16 +1250,14 @@ a[href^="tel:"] {
   padding-bottom: 12px;
 }
 :root[data-telegram] .chat-sheet {
+  --sheet-medium: calc(var(--tg-height) / 2);
   inset: auto var(--tg-right) calc(100dvh - var(--tg-height) + var(--tg-bottom))
     var(--tg-left);
   width: min(calc(100% - var(--tg-left) - var(--tg-right)), var(--app-width));
-  max-height: max(
+  --sheet-large: max(
     0px,
     calc(var(--tg-height) - var(--tg-top) - var(--tg-bottom) - 24px)
   );
-}
-:root[data-telegram] .chat-sheet[data-fixed][open] {
-  height: calc(var(--tg-height) * 0.76);
 }
 :root[data-telegram] .chat-sheet-scroll {
   padding-bottom: 32px;

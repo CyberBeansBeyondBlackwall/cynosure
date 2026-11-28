@@ -113,6 +113,12 @@ function decision(page: DecisionPage, active: boolean, a: CardActions) {
   const { card, state, change_until: due } = page;
   const editing = page.editable && state === "pending";
   const question = decisionQuestion(card);
+  // Older approvals stored the review question in the draft field.
+  const legacyQuestion =
+    page.kind === "exact_approval" &&
+    card.yes_label === "Подтвердить действие" &&
+    !page.editable &&
+    !plain(card.draft?.caption ?? []).includes("@");
   const extra =
     card.extra?.length && plain(card.extra).trim() !== legacyPolicy
       ? card.extra
@@ -148,7 +154,7 @@ function decision(page: DecisionPage, active: boolean, a: CardActions) {
               ),
             ]
           : []),
-        ...(card.draft
+        ...(card.draft && !legacyQuestion
           ? [
               draft(
                 card.draft,

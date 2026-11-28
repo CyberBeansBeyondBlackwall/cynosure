@@ -30,7 +30,9 @@
   text-align: left;
   clip-path: none;
 }
-.slash-menu button:hover:not(:disabled) {
+:where(:root:not([data-pointer-pressed]))
+  .slash-menu
+  button:hover:not(:disabled) {
   background: var(--sunk);
 }
 .slash-menu b {

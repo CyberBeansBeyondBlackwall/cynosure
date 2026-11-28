@@ -370,9 +370,12 @@ async fn new_pages(
                 let invocation = request.invocation.clone();
                 let editable = approval_text_port(&request).is_some();
                 let is_mail = request.node.plugin == crate::triage::STUB;
-                let sends_mail =
-                    is_mail && matches!(request.node.name.as_str(), "reply" | "forward");
+                let sends_mail = is_mail
+                    && matches!(request.node.name.as_str(), "reply" | "forward" | "delegate");
                 let is_review = is_mail && request.node.name.as_str() == "review";
+                let shows_message = sends_mail
+                    || crate::host::is_local_notice(&request.node)
+                    || request.node == crate::meeting_protocol::mail_node();
                 let approval = inbox::present_approval(request)?;
                 let title = if is_review {
                     "Подтвердить запрос по письму"
@@ -393,7 +396,7 @@ async fn new_pages(
                 let card = DecisionCard {
                     question: plain(question),
                     extra: (!is_mail).then(|| plain(approval.reason)),
-                    draft: Some(ChatDraft {
+                    draft: shows_message.then(|| ChatDraft {
                         caption: plain(caption),
                         text: approval.text,
                     }),

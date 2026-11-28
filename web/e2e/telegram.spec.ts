@@ -111,7 +111,7 @@ async function bridge(page: Page, legacy = false) {
   );
 }
 
-async function api(page: Page, prefix: string) {
+async function api(page: Page, prefix: string, current = message) {
   await page.route(
     (url) => url.pathname.startsWith(`${prefix}/api/`),
     async (r) => {
@@ -129,11 +129,11 @@ async function api(page: Page, prefix: string) {
           return r.fulfill({ json: { name: "Сайя" } });
         case "/api/chat":
           return r.fulfill({
-            json: history,
+            json: { ...history, messages: [current] },
             headers: { "x-cynosure-outbox-scope": "synthetic" },
           });
         case `/api/chat/messages/${id}`:
-          return r.fulfill({ json: message });
+          return r.fulfill({ json: current });
         case "/api/chat/events":
           return r.fulfill({
             contentType: "text/event-stream",
@@ -220,6 +220,49 @@ test("Telegram waits for same-origin session, then scopes assets, SSE and linked
   ).toEqual({ storage: [0, 0], workers: 0 });
 });
 
+test("Telegram answers update the card and its carousel bar", async ({
+  page,
+}) => {
+  const current = structuredClone(message);
+  if (current.body.kind !== "decisions")
+    throw new Error("Expected decision deck");
+  const [first, second] = current.body.pages;
+  if (!first || !second) throw new Error("Expected two decisions");
+  first.kind = "exact_approval";
+  first.card.yes_label = "Подтвердить действие";
+  await bridge(page);
+  await api(page, "/telegram", current);
+  await page.route("**/telegram/session", (r) =>
+    r.fulfill({ json: { start_param: null }, headers: cookie }),
+  );
+  await page.route("**/telegram/api/chat/decisions", async (r) => {
+    const req = r.request();
+    expect(await req.headerValue("cookie")).toContain(
+      "synthetic_session=opaque",
+    );
+    expect(await req.headerValue("x-cynosure-outbox-scope")).toBe("synthetic");
+    expect(await req.headerValue("origin")).toBe(new URL(req.url()).origin);
+    const { target, answer } = req.postDataJSON();
+    const expected = answer === "yes" ? first : second;
+    expect(target).toEqual({ message: id, page: expected.id, revision: 1 });
+    expected.state = answer === "yes" ? "approved" : "rejected";
+    return r.fulfill({ status: 204 });
+  });
+  await page.goto("/telegram/");
+  const active = page.locator(".chat-card:not([inert])");
+  const bar = page.locator('.chat-dots [aria-current="true"]');
+  await expect(active.getByRole("heading")).toHaveText("Первая карточка");
+  await expect(active.locator(".chat-draft")).toHaveCount(0);
+  await active.getByRole("button", { name: "Да", exact: true }).click();
+  await expect(active).toHaveAttribute("data-state", "approved");
+  await expect(bar).toHaveAttribute("data-state", "approved");
+  await page.getByRole("button", { name: "Следующее" }).click();
+  await expect(active.locator(".chat-draft")).toHaveText("Тестовый черновик");
+  await active.getByRole("button", { name: "Нет", exact: true }).click();
+  await expect(active).toHaveAttribute("data-state", "rejected");
+  await expect(bar).toHaveAttribute("data-state", "rejected");
+});
+
 test("session denial renders only the safe message, even with unsigned navigation", async ({
   page,
 }) => {
@@ -278,6 +321,14 @@ test("Telegram theme, safe viewport and native back reuse the nested sheet", asy
   const first = await dialog.boundingBox();
   expect(first?.x).toBe(8);
   expect(first && first.y + first.height).toBeCloseTo(730, 0);
+  expect(first?.height).toBeCloseTo(380, 0);
+  const grip = await dialog.locator(".chat-sheet-grip").boundingBox();
+  if (!grip) throw new Error("Missing grip");
+  await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(grip.x + grip.width / 2, 100, { steps: 8 });
+  await page.mouse.up();
+  expect((await dialog.boundingBox())?.y).toBeCloseTo(85, 0);
   await page.evaluate(() => {
     const w = window as unknown as {
       Telegram: {
@@ -303,13 +354,76 @@ test("Telegram theme, safe viewport and native back reuse the nested sheet", asy
   await expect(
     dialog.getByRole("heading", { name: "Первый профиль" }),
   ).toBeVisible();
-  expect((await bridgeCall(page, "back")).shown).toBe(false);
+  const handle = await dialog.locator(".chat-sheet-grip").boundingBox();
+  if (!handle) throw new Error("Missing grip");
+  await page.mouse.move(
+    handle.x + handle.width / 2,
+    handle.y + handle.height / 2,
+  );
+  await page.mouse.down();
+  await page.mouse.move(handle.x + handle.width / 2, handle.y + 300, {
+    steps: 8,
+  });
+  await page.mouse.up();
   await expect(dialog).toHaveCount(0);
   await page.evaluate(() =>
     window.dispatchEvent(new PageTransitionEvent("pagehide")),
   );
   expect(await bridgeCall(page, "back")).toEqual({ shown: false, count: 0 });
 });
+
+for (const touch of [true, false]) {
+  test(`focus follows keyboard navigation only (${touch ? "touch" : "desktop"})`, async ({
+    browser,
+    baseURL,
+  }) => {
+    const context = await browser.newContext({
+      baseURL,
+      hasTouch: touch,
+      isMobile: touch,
+      viewport: touch
+        ? { width: 390, height: 844 }
+        : { width: 1280, height: 900 },
+    });
+    try {
+      const page = await context.newPage();
+      await bridge(page);
+      await api(page, "/telegram");
+      await page.route("**/telegram/session", (r) =>
+        r.fulfill({ json: { start_param: null }, headers: cookie }),
+      );
+      await page.goto("/telegram/");
+      const settings = page.getByRole("button", { name: "Настройки" });
+      const discuss = page.getByRole("button", { name: "Обсудить" });
+      const input = page.getByRole("textbox", { name: "Сообщение" });
+      const frame = page.locator(".chat-input");
+      if (touch) await settings.tap();
+      else await settings.click();
+      const title = page.getByRole("heading", { name: "Настройки" });
+      await expect(title).toBeFocused();
+      await expect(title).toHaveCSS("outline-style", "none");
+      await page.keyboard.press("Tab");
+      await expect(page.locator(":focus")).toHaveCSS("outline-style", "solid");
+      await page.keyboard.press("Escape");
+      if (touch) await discuss.tap();
+      else await discuss.click();
+      await expect(input).toBeFocused();
+      await expect(input).toHaveCSS("outline-style", "none");
+      await expect(frame).toHaveCSS("outline-style", "none");
+      await expect(discuss).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+      await page.keyboard.press("Shift+Tab");
+      await page.keyboard.press("Tab");
+      await expect(input).toBeFocused();
+      await expect(input).toHaveCSS("outline-style", "none");
+      await expect(frame).toHaveCSS("outline-style", "solid");
+      if (touch) await input.tap();
+      else await input.click();
+      await expect(frame).toHaveCSS("outline-style", "none");
+    } finally {
+      await context.close();
+    }
+  });
+}
 
 test("legacy Telegram ignores invalid server target and browser query", async ({
   page,

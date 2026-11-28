@@ -65,7 +65,8 @@ button.todo-drop {
   font-size: 15px;
   line-height: 1;
 }
-button.todo-drop:hover:not(:disabled) {
+:where(:root:not([data-pointer-pressed]))
+  button.todo-drop:hover:not(:disabled) {
   background: var(--sunk);
 }
 button.todo-link {

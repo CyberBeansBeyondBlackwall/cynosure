@@ -67,6 +67,9 @@
   clip-path: var(--slant);
   padding-inline: 12px;
 }
-.chat-sheet-scroll .assistant-name-form button[type="submit"]:focus-visible {
+:where(:root[data-keyboard-focus])
+  .chat-sheet-scroll
+  .assistant-name-form
+  button[type="submit"]:focus-visible {
   clip-path: none;
 }

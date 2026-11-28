@@ -62,16 +62,28 @@ export function sheetStack<T>() {
 
 // Create once per mounted sheet: the drag outlives re-renders mid-gesture.
 export function sheetHandle(dismiss: () => void) {
-  let drag: { id: number; y: number; at: number } | undefined;
+  let drag:
+    | {
+        id: number;
+        y: number;
+        at: number;
+        height: number;
+        largeHeight: number;
+        canExpand: boolean;
+      }
+    | undefined;
   const finish = (event: PointerEvent, commit: boolean) => {
     if (!drag || drag.id !== event.pointerId) return;
     const panel = (event.currentTarget as HTMLElement).closest("dialog");
-    const moved = event.clientY - drag.y;
-    const fast =
-      moved > 28 && moved / Math.max(1, event.timeStamp - drag.at) > 0.6;
+    const { y, at, height, canExpand } = drag;
+    const moved = event.clientY - y;
+    const fast = moved > 28 && moved / Math.max(1, event.timeStamp - at) > 0.6;
     panel?.style.removeProperty("--sheet-drag");
+    panel?.style.removeProperty("--sheet-drag-height");
     drag = undefined;
-    if (commit && panel && (moved > panel.clientHeight / 4 || fast)) dismiss();
+    if (!commit || !panel) return;
+    if (moved > height / 4 || fast) dismiss();
+    else if (canExpand && moved < -48) panel.setAttribute("data-large", "");
   };
   return () =>
     h(
@@ -81,23 +93,35 @@ export function sheetHandle(dismiss: () => void) {
         on: {
           pointerdown: (event: PointerEvent) => {
             if (!event.isPrimary || event.button !== 0) return;
-            (event.currentTarget as HTMLElement).setPointerCapture(
-              event.pointerId,
-            );
+            const handle = event.currentTarget as HTMLElement;
+            const panel = handle.closest("dialog");
+            if (!panel) return;
+            handle.setPointerCapture(event.pointerId);
             drag = {
               id: event.pointerId,
               y: event.clientY,
               at: event.timeStamp,
+              height: panel.getBoundingClientRect().height,
+              largeHeight: Number.parseFloat(getComputedStyle(panel).maxHeight),
+              canExpand:
+                panel.hasAttribute("data-fixed") &&
+                !panel.hasAttribute("data-large"),
             };
           },
           pointermove: (event: PointerEvent) => {
             if (!drag || drag.id !== event.pointerId) return;
-            (event.currentTarget as HTMLElement)
-              .closest("dialog")
-              ?.style.setProperty(
-                "--sheet-drag",
-                `translateY(${Math.max(0, event.clientY - drag.y)}px)`,
-              );
+            const panel = (event.currentTarget as HTMLElement).closest(
+              "dialog",
+            );
+            const moved = event.clientY - drag.y;
+            const height = drag.canExpand
+              ? Math.min(drag.largeHeight, drag.height - Math.min(0, moved))
+              : drag.height;
+            panel?.style.setProperty("--sheet-drag-height", `${height}px`);
+            panel?.style.setProperty(
+              "--sheet-drag",
+              `translateY(${Math.max(0, moved)}px)`,
+            );
           },
           pointerup: (event: PointerEvent) => finish(event, true),
           lostpointercapture: (event: PointerEvent) => finish(event, false),
