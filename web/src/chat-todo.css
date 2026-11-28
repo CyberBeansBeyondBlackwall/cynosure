@@ -69,6 +69,9 @@ button.todo-drop {
   button.todo-drop:hover:not(:disabled) {
   background: var(--sunk);
 }
+button.todo-drop.todo-drop-hidden {
+  visibility: hidden;
+}
 button.todo-link {
   color: inherit;
   text-decoration: underline;

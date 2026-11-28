@@ -106,14 +106,18 @@ function rowView(row: TodoRow, a: Actions, mutable: boolean) {
       h("div.todo-text", text),
       h("small.todo-why", [row.carried, row.why].filter(Boolean).join(" · ")),
     ]),
-    ...(mutable && status === "open"
+    // The drop button keeps its place in every state so ticking a row never rewraps it.
+    ...(mutable
       ? [
           h(
             "button.todo-drop",
             {
+              class: { "todo-drop-hidden": status !== "open" },
               attrs: {
                 type: "button",
-                disabled: a.busy,
+                disabled: a.busy || status !== "open",
+                "aria-hidden": status !== "open" ? "true" : false,
+                tabindex: status !== "open" ? -1 : false,
                 "aria-label": "Убрать",
               },
               on: { click: () => a.update(row, "dropped") },

@@ -178,9 +178,7 @@ impl Store {
                 why: row.get(2)?,
                 content: serde_json::from_str(&row.get::<_, String>(3)?)?,
                 status,
-                carried: date
-                    .filter(|_| status == TodoStatus::Open)
-                    .and_then(|d| carry(d, today)),
+                carried: date.and_then(|d| carry(d, today)),
             };
             if row.get::<_, String>(5)? == "monday" {
                 view.monday.push(item.clone());
