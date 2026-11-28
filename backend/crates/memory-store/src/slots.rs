@@ -366,7 +366,7 @@ impl MemoryReader {
     }
 }
 
-fn event_row(row: &rusqlite::Row<'_>) -> Result<SlotEvent> {
+pub(crate) fn event_row(row: &rusqlite::Row<'_>) -> Result<SlotEvent> {
     let invocation = match row.get::<_, Option<String>>(4)? {
         Some(run) => Some(InvocationRef {
             run: RunId(run),

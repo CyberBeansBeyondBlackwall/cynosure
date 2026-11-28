@@ -2,7 +2,7 @@ use std::{sync::Arc, time::Instant};
 
 use cynosure_contract::{
     ContractFuture,
-    think::{Think, ThinkRequest},
+    think::{ChatAnswer, Think, ThinkRequest},
     types::Value,
 };
 use cynosure_memory_store::MemoryReader;
@@ -94,9 +94,9 @@ impl MemoryThink {
     ) -> ObservedResult {
         let mut observations = Observations::default();
         let result = self
-            .run(request, options, Some(&mut observations), None)
+            .run(request, options, Some(&mut observations), None, false)
             .await;
-        observations.finish(result)
+        observations.finish(result.and_then(reply_only))
     }
 
     /// Opt-in recovery for uncommitted, read-only research. Retries reuse the
@@ -111,9 +111,15 @@ impl MemoryThink {
     ) -> ObservedResult {
         let mut observations = Observations::default();
         let result = self
-            .run(request, options, Some(&mut observations), Some(&mut check))
+            .run(
+                request,
+                options,
+                Some(&mut observations),
+                Some(&mut check),
+                false,
+            )
             .await;
-        observations.finish(result)
+        observations.finish(result.and_then(reply_only))
     }
 
     async fn run(
@@ -122,7 +128,8 @@ impl MemoryThink {
         options: ObservedOptions,
         mut observations: Option<&mut Observations>,
         mut check: Option<&mut FinalCheck<'_>>,
-    ) -> Result<Value, ThinkError> {
+        edit: bool,
+    ) -> Result<ChatAnswer, ThinkError> {
         if !schema::bindings_match(&request.spec.inputs, &request.inputs) {
             return Err(ThinkError::InvalidInputs);
         }
@@ -130,6 +137,7 @@ impl MemoryThink {
         let mut history = Vec::new();
         let mut context = crate::ModelContext {
             mail: options.find_open_mail_decisions.is_some(),
+            edit,
             history: options.history,
             observe: observations.is_some(),
             ..Default::default()
@@ -266,7 +274,7 @@ impl MemoryThink {
                     }
                     return Err(error);
                 }
-                Ok(Step::Final(value)) => return Ok(value),
+                Ok(Step::Final(value)) => return Ok(ChatAnswer::Reply(value)),
                 Ok(Step::Calls(_)) if mode == ToolMode::FinalOnly => {
                     return Err(ThinkError::StepLimit);
                 }
@@ -275,6 +283,22 @@ impl MemoryThink {
                         o.stage = ResearchStage::ToolBatch;
                     }
                     model::validate_calls(&calls)?;
+                    if calls
+                        .iter()
+                        .any(|call| matches!(&call.tool, MemoryTool::EditMemory(_)))
+                    {
+                        if edit
+                            && let [
+                                ToolCall {
+                                    tool: MemoryTool::EditMemory(edit),
+                                    ..
+                                },
+                            ] = calls.as_slice()
+                        {
+                            return Ok(ChatAnswer::Edit(edit.clone()));
+                        }
+                        return Err(ThinkError::InvalidToolCall);
+                    }
                     if calls.iter().any(|call| match call.tool {
                         MemoryTool::FindOpenMailDecisions { .. } => !context.mail,
                         MemoryTool::History { .. } => !context.history,
@@ -410,7 +434,22 @@ async fn blocking<T: Send + 'static>(
         .map_err(|_| ThinkError::ToolWorker)?
 }
 
+fn reply_only(answer: ChatAnswer) -> Result<Value, ThinkError> {
+    match answer {
+        ChatAnswer::Reply(value) => Ok(value),
+        ChatAnswer::Edit(_) => Err(ThinkError::InvalidToolCall),
+    }
+}
+
 impl Think for MemoryThink {
+    fn chat(&self, request: ThinkRequest) -> ContractFuture<'_, ChatAnswer> {
+        Box::pin(async move {
+            Ok(self
+                .run(request, ObservedOptions::default(), None, None, true)
+                .await?)
+        })
+    }
+
     fn agent(&self, request: ThinkRequest) -> ContractFuture<'_, Value> {
         Box::pin(async move {
             Ok(self
@@ -429,9 +468,10 @@ impl Think for MemoryThink {
 
     fn think(&self, request: ThinkRequest) -> ContractFuture<'_, Value> {
         Box::pin(async move {
-            Ok(self
-                .run(request, ObservedOptions::default(), None, None)
-                .await?)
+            Ok(reply_only(
+                self.run(request, ObservedOptions::default(), None, None, false)
+                    .await?,
+            )?)
         })
     }
 }

@@ -48,27 +48,29 @@ pub enum SlotEventKind {
     },
 }
 
+pub(crate) fn put_source(db: &Connection, id: &str, body: &str) -> Result<()> {
+    if id.is_empty() {
+        return Err(Error::Invalid("empty source ID"));
+    }
+    db.execute(
+        "INSERT INTO memory_source(id, body) VALUES (?1, ?2) ON CONFLICT(id) DO NOTHING",
+        params![id, body],
+    )?;
+    let same: bool = db.query_row(
+        "SELECT body = ?2 FROM memory_source WHERE id = ?1",
+        params![id, body],
+        |r| r.get(0),
+    )?;
+    if !same {
+        return Err(Error::Invalid("source ID already has different text"));
+    }
+    Ok(())
+}
+
 impl MemoryStore {
     /// Insert an immutable full source text. An exact duplicate is safe on retry.
     pub fn put_source(&self, id: &str, body: &str) -> Result<()> {
-        if id.is_empty() {
-            return Err(Error::Invalid("empty source ID"));
-        }
-        self.write_tx(|db| {
-            db.execute(
-                "INSERT INTO memory_source(id, body) VALUES (?1, ?2) ON CONFLICT(id) DO NOTHING",
-                params![id, body],
-            )?;
-            let same: bool = db.query_row(
-                "SELECT body = ?2 FROM memory_source WHERE id = ?1",
-                params![id, body],
-                |r| r.get(0),
-            )?;
-            if !same {
-                return Err(Error::Invalid("source ID already has different text"));
-            }
-            Ok(())
-        })
+        self.write_tx(|db| put_source(db, id, body))
     }
 
     pub(crate) fn append(
@@ -263,7 +265,7 @@ fn receipt(event: EventId, kind: SlotEventKind) -> SlotWriteReceipt {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Authority {
+pub(crate) enum Authority {
     Ordinary,
     Trusted,
 }
@@ -289,32 +291,39 @@ impl MemoryStore {
         if namespace.trim().is_empty() || key.trim().is_empty() {
             return Err(Error::Invalid("blank reservation namespace or key"));
         }
-        self.write_tx(|db| {
-            if let Some(id) = db
-                .query_row(
-                    "SELECT entity FROM memory_reservation WHERE namespace = ?1 AND key = ?2",
-                    params![namespace, key],
-                    |r| r.get(0).map(EntityId),
-                )
-                .optional()?
-            {
-                return Ok(id);
+        self.write_tx(|db| self.reserve_entity_on(db, namespace, key))
+    }
+
+    pub(crate) fn reserve_entity_on(
+        &self,
+        db: &Connection,
+        namespace: &str,
+        key: &str,
+    ) -> Result<EntityId> {
+        if let Some(id) = db
+            .query_row(
+                "SELECT entity FROM memory_reservation WHERE namespace = ?1 AND key = ?2",
+                params![namespace, key],
+                |r| r.get(0).map(EntityId),
+            )
+            .optional()?
+        {
+            return Ok(id);
+        }
+        let id = if let Some(identify) = self.reservation_id {
+            let id = identify(namespace, key);
+            if is_reserved(db, &id)? || projection::canonical(db, &id)?.is_some() {
+                return Err(Error::Invalid("reservation identity already in use"));
             }
-            let id = if let Some(identify) = self.reservation_id {
-                let id = identify(namespace, key);
-                if is_reserved(db, &id)? || projection::canonical(db, &id)?.is_some() {
-                    return Err(Error::Invalid("reservation identity already in use"));
-                }
-                id
-            } else {
-                mint(db)?
-            };
-            db.execute(
-                "INSERT INTO memory_reservation VALUES (?1, ?2, ?3)",
-                params![namespace, key, id.0],
-            )?;
-            Ok(id)
-        })
+            id
+        } else {
+            mint(db)?
+        };
+        db.execute(
+            "INSERT INTO memory_reservation VALUES (?1, ?2, ?3)",
+            params![namespace, key, id.0],
+        )?;
+        Ok(id)
     }
 
     /// Source-backed host write. A first Set may materialize a reserved ID;
@@ -387,7 +396,7 @@ impl MemoryStore {
                 .is_ok_and(|schema| !matches!(schema, cynosure_contract::types::Type::Record(_)))
     }
 
-    fn validate_change(
+    pub(crate) fn validate_change(
         &self,
         db: &Connection,
         event: &SlotEventKind,
@@ -455,7 +464,7 @@ pub(crate) fn is_reserved(db: &Connection, id: &EntityId) -> Result<bool> {
     )?)
 }
 
-fn mint(db: &Connection) -> Result<EntityId> {
+pub(crate) fn mint(db: &Connection) -> Result<EntityId> {
     loop {
         let id = EntityId(uuid::Uuid::new_v4().to_string());
         if !is_reserved(db, &id)? && projection::canonical(db, &id)?.is_none() {

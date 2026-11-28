@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     ContractFuture,
     channel::InvocationRef,
+    slot::MemoryEdit,
     types::{Bindings, Ports, Type, Value},
 };
 
@@ -87,6 +88,11 @@ pub struct Metered {
     pub usage: Option<ThinkUsage>,
 }
 
+pub enum ChatAnswer {
+    Reply(Value),
+    Edit(MemoryEdit),
+}
+
 /// A structured model call, not a dispatch or an approval source. The adapter
 /// translates the response type into its provider's schema and returns a
 /// conforming typed value or an error (including unsupported schemas and
@@ -95,6 +101,11 @@ pub struct Metered {
 /// executor checkpoints the accepted value before advancing control.
 pub trait Think: Send + Sync {
     fn think(&self, request: ThinkRequest) -> ContractFuture<'_, Value>;
+
+    /// Produce an ordinary reply or submit a proposed memory edit for the host.
+    fn chat(&self, request: ThinkRequest) -> ContractFuture<'_, ChatAnswer> {
+        Box::pin(async move { Ok(ChatAnswer::Reply(self.think(request).await?)) })
+    }
 
     /// Investigate with the installed read-only tools and submit a typed
     /// result, with bounded correction attempts before returning an error.

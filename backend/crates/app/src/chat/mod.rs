@@ -2,6 +2,7 @@
 mod authoring;
 mod bridge;
 pub(crate) mod mail_notice;
+mod memory_edit;
 mod replies;
 mod store;
 #[cfg(unix)]

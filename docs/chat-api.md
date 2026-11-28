@@ -70,15 +70,22 @@ See the [morning digest notes](../backend/crates/app/src/morning_digest/README.m
 for the reporting window and receipt requirements.
 
 The server processes user messages only with `just serve --chat-replies`
-and an explicitly configured `CYNOSURE_LLM_PROVIDER`. The same user's
-read-only Memory tools and up to 12 compact preceding messages inform the
-reply. An explicit reply target is resolved from the chat journal even
+and an explicitly configured `CYNOSURE_LLM_PROVIDER`. The same user's Memory tools and up to 12 compact preceding messages inform
+the reply. An explicit reply target is resolved from the chat journal even
 outside that window. The chat store commits the read receipt, optional
 reaction or reply, and durable consumption position together. Standalone
 acknowledgments add a reaction to the user message instead of a new message.
 Contact replies use `kind: "contact"` with `name` and nullable `telegram`,
 `phone`, and `email`; the agent selects a Memory entity, but only the local
 projection populates fields. Missing or conflicting values remain absent.
+
+The chat reply model can submit a factual correction through `edit_memory`.
+The host checks the subject against current entity names and asks for
+clarification when it cannot identify a single target. It commits the edit
+transactionally as ordinary memory events with source `chat:<message UUID>`,
+which resolves to the original message text. The reply links the entity and
+lists changed values from those events. New tags enter the existing curation
+queue as phantom tags.
 
 Telegram can use `changes(after, limit)` and store its own delivery
 cursor; only `notification` on creation is a request to notify. The relative

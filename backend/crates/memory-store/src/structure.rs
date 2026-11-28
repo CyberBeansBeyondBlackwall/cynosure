@@ -179,49 +179,114 @@ impl MemoryStore {
     }
 }
 
+fn propose_tag(
+    store: &MemoryStore,
+    db: &Connection,
+    source: &str,
+    id: &EntityId,
+    label: &str,
+) -> Result<EventId> {
+    let label = label.trim();
+    if label.is_empty() {
+        return Err(Error::Invalid("empty tag label"));
+    }
+    require_new(db, id)?;
+    set_structure(
+        store,
+        db,
+        source,
+        id,
+        TAG,
+        PHANTOM,
+        [("label", Value::Text(label.into()))],
+    )
+}
+
+fn associate(
+    store: &MemoryStore,
+    db: &Connection,
+    source: &str,
+    entity: &EntityId,
+    tag: &EntityId,
+) -> Result<EventId> {
+    ordinary(db, entity)?;
+    let root = projection::require_entity(db, tag)?;
+    let Some((_, data)) = component(db, &root, TAG)? else {
+        return Err(Error::Invalid("association target is not a tag"));
+    };
+    if status(&data)? == REJECTED {
+        return Err(Error::Invalid("cannot associate a rejected tag"));
+    }
+    store.append(
+        db,
+        source,
+        &SlotEventKind::AddTag {
+            entity: entity.clone(),
+            tag: tag.clone(),
+        },
+        None,
+    )
+}
+
+pub(crate) fn mark_chat_tag(
+    store: &MemoryStore,
+    db: &Connection,
+    source: &str,
+    entity: &EntityId,
+    label: &str,
+) -> Result<()> {
+    store.require_structure()?;
+    let mut stmt = db.prepare(
+        "SELECT entity, json_extract(data, '$.data.label.data'), json_extract(data, '$.data.status.data.variant')
+        FROM memory_slot WHERE type_id = ?1",
+    )?;
+    let known = stmt.query_map([TAG], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })?;
+    let mut matches = Vec::new();
+    for row in known {
+        let (id, stored, state) = row?;
+        if stored.to_lowercase() == label.to_lowercase() {
+            matches.push((EntityId(id), state));
+        }
+    }
+    let tag = match matches.as_slice() {
+        [] => {
+            let id = store.reserve_entity_on(db, "chat-tag", &format!("{source}/{label}"))?;
+            propose_tag(store, db, source, &id, label)?;
+            id
+        }
+        [(id, state)] if state != REJECTED => id.clone(),
+        [_] => return Err(Error::Invalid("cannot associate a rejected tag")),
+        _ => return Err(Error::Invalid("ambiguous tag label")),
+    };
+    if let Some((_, tags)) = marks(db, entity)? {
+        for id in tags {
+            if projection::canonical(db, &id)?.as_ref() == Some(&tag) {
+                return Ok(());
+            }
+        }
+    }
+    associate(store, db, source, entity, &tag)?;
+    Ok(())
+}
+
 impl ProposalWriter {
     /// Use a fresh ID assigned by the host, never an existing entity or alias.
     pub fn propose_tag(&self, source: &str, id: &EntityId, label: &str) -> Result<EventId> {
-        let label = label.trim();
-        if label.is_empty() {
-            return Err(Error::Invalid("empty tag label"));
-        }
-        self.0.write_tx(|db| {
-            require_new(db, id)?;
-            set_structure(
-                &self.0,
-                db,
-                source,
-                id,
-                TAG,
-                PHANTOM,
-                [("label", Value::Text(label.into()))],
-            )
-        })
+        self.0
+            .write_tx(|db| propose_tag(&self.0, db, source, id, label))
     }
 
     /// Add a mark for an existing, non-rejected tag and ordinary entity. Store
     /// the original tag ID even if it currently resolves to a synonym's root.
     pub fn associate(&self, source: &str, entity: &EntityId, tag: &EntityId) -> Result<EventId> {
-        self.0.write_tx(|db| {
-            ordinary(db, entity)?;
-            let root = projection::require_entity(db, tag)?;
-            let Some((_, data)) = component(db, &root, TAG)? else {
-                return Err(Error::Invalid("association target is not a tag"));
-            };
-            if status(&data)? == REJECTED {
-                return Err(Error::Invalid("cannot associate a rejected tag"));
-            }
-            self.0.append(
-                db,
-                source,
-                &SlotEventKind::AddTag {
-                    entity: entity.clone(),
-                    tag: tag.clone(),
-                },
-                None,
-            )
-        })
+        self.0
+            .write_tx(|db| associate(&self.0, db, source, entity, tag))
     }
 
     /// Record a possible match between two ordinary entities. The source

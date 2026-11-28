@@ -22,6 +22,8 @@ CREATE TABLE IF NOT EXISTS memory_event (
     CHECK ((run IS NULL) = (activation IS NULL)),
     CHECK ((run IS NULL) = (request IS NULL))
 ) STRICT;
+CREATE INDEX IF NOT EXISTS memory_event_source ON memory_event(source, seq);
+
 CREATE TABLE IF NOT EXISTS memory_event_entity (
     entity TEXT NOT NULL,
     seq INTEGER NOT NULL REFERENCES memory_event(seq),

@@ -47,7 +47,7 @@ pub(super) fn request(
     }
     input.extend(context.rejected_items.iter().cloned());
     let tools: Vec<_> = if mode == ToolMode::Allow {
-        tools::definitions(context.mail, context.history)
+        tools::definitions(context.mail, context.history, context.edit)
             .into_iter()
             .map(|mut tool| {
                 let mut function = tool["function"].take();
@@ -62,7 +62,7 @@ pub(super) fn request(
         Vec::new()
     };
     let mut instructions = if mode == ToolMode::Allow || !history.is_empty() {
-        tools::INSTRUCTIONS
+        tools::instructions(context.edit)
     } else {
         "Return the final answer in the requested result schema."
     }
@@ -208,7 +208,7 @@ pub(super) fn inspect_tool_reply(
             _ => return reject(context, Framing),
         }
     }
-    let advertised = tools::definitions(context.mail, context.history);
+    let advertised = tools::definitions(context.mail, context.history, context.edit);
     let mut ids: HashSet<_> = context
         .responses
         .iter()

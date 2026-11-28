@@ -284,14 +284,7 @@ impl ModelStep for OpenAiThink {
         context: &'a mut ModelContext,
     ) -> StepFuture<'a> {
         Box::pin(async move {
-            let body = wire::step_request(
-                &self.model,
-                request,
-                history,
-                mode,
-                (context.mail, context.history),
-                mode == ToolMode::Allow,
-            )?;
+            let body = wire::step_request(&self.model, request, history, mode, context)?;
             let (sse, body) = self.send(&request.invocation, body).await?;
             if sse {
                 return Err(ThinkError::InvalidResponse);

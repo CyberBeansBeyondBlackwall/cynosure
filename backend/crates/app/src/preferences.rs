@@ -3,7 +3,7 @@ use std::{collections::HashSet, sync::Arc};
 
 use cynosure_contract::{
     ContractFuture,
-    think::{Think, ThinkRequest},
+    think::{ChatAnswer, Think, ThinkRequest},
     types::Value,
 };
 
@@ -20,6 +20,15 @@ const PREFERENCES: &str = "Use profile preferences only for ordinary prose in ch
 pub(crate) struct Context(pub Arc<WorkflowRepo>, pub Arc<dyn Think>);
 
 impl Think for Context {
+    fn chat(&self, mut request: ThinkRequest) -> ContractFuture<'_, ChatAnswer> {
+        Box::pin(async move {
+            let repo = self.0.clone();
+            let prefs = tokio::task::spawn_blocking(move || repo.preferences(false)).await??;
+            add_context(&mut request.spec.task, &prefs);
+            self.1.chat(request).await
+        })
+    }
+
     fn think(&self, mut request: ThinkRequest) -> ContractFuture<'_, Value> {
         Box::pin(async move {
             let repo = self.0.clone();

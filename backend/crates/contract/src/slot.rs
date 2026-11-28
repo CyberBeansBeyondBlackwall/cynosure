@@ -272,3 +272,25 @@ pub trait SlotWriter: Send + Sync {
         request: SlotWrite,
     ) -> ContractFuture<'_, SlotWriteReceipt>;
 }
+
+/// A proposed edit from the conversational model. The host resolves the
+/// subject and supplies the source. The model cannot select either by ID.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryEdit {
+    pub subject: String,
+    pub create: bool,
+    pub label: Option<String>,
+    pub slots: Vec<SlotEdit>,
+    pub tags: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SlotEdit {
+    pub name: SlotName,
+    pub type_id: SlotTypeId,
+    /// Patch one field of an existing record, preserving its other fields.
+    pub field: Option<String>,
+    pub value: Value,
+}

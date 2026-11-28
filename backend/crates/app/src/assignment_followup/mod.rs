@@ -377,6 +377,13 @@ enum Action {
 }
 
 impl Think for Followup {
+    fn chat(
+        &self,
+        request: ThinkRequest,
+    ) -> ContractFuture<'_, cynosure_contract::think::ChatAnswer> {
+        self.judgment.chat(request)
+    }
+
     fn think(&self, request: ThinkRequest) -> ContractFuture<'_, Value> {
         if request.invocation.run.0.starts_with("chat-reply/")
             && request.invocation.invocation.0 == "answer"

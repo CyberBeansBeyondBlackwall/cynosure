@@ -1,5 +1,6 @@
 #![doc = include_str!("../README.md")]
 
+mod chat_edit;
 mod projection;
 mod read;
 mod slots;
@@ -20,6 +21,7 @@ use cynosure_contract::{
 };
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 
+pub use chat_edit::ChatEdit;
 pub use read::MemoryReader;
 pub use slots::{
     SlotDelta, SlotEntity, SlotEntry, SlotEvent, SlotFieldFilter, SlotFilter, SlotLink, SlotLookup,

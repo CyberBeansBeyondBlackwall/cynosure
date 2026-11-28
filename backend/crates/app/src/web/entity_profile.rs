@@ -302,7 +302,17 @@ fn line(entry: &SlotEntry, field: &str) -> Option<ProfileLine> {
     let Value::Record(fields) = &entry.slot.value else {
         return None;
     };
-    let text = match fields.get(field)? {
+    display_line(entry, fields.get(field)?)
+}
+
+fn text_slot(entity: &SlotEntity, name: &str) -> Option<ProfileLine> {
+    let entry = entity.slots.get(name)?;
+    (entry.slot.type_id.0 == "Text").then_some(())?;
+    display_line(entry, &entry.slot.value)
+}
+
+fn display_line(entry: &SlotEntry, value: &Value) -> Option<ProfileLine> {
+    let text = match value {
         Value::Text(text) | Value::Time(text) => text.trim(),
         _ => return None,
     };
@@ -406,7 +416,7 @@ pub(super) fn read(
     } else {
         return Ok(None);
     };
-    let Some(name) = name else {
+    let Some(name) = text_slot(&entity, "label").or(name) else {
         return Ok(None);
     };
     let role =
@@ -415,9 +425,9 @@ pub(super) fn read(
         .and_then(|slot| line(slot, "role_for_leader"))
         .filter(|value| Some(value) != role.as_ref());
     let mut seen = BTreeSet::new();
-    let facts = person
-        .and_then(|slot| line(slot, "reports_to"))
+    let facts = text_slot(&entity, "phone")
         .into_iter()
+        .chain(person.and_then(|slot| line(slot, "reports_to")))
         .chain(
             entity
                 .slots

@@ -173,12 +173,17 @@ pub(crate) fn step_request(
     input: &ThinkRequest,
     history: &[crate::ToolTurn],
     mode: crate::ToolMode,
-    (mail, history_tool): (bool, bool),
-    allow: bool,
+    context: &crate::ModelContext,
 ) -> Result<Json, ThinkError> {
     let mut body = request(model, input)?;
     body["stream"] = json!(false);
-    body["tools"] = json!(crate::tools::definitions(mail && allow, history_tool));
+    let allow = mode == crate::ToolMode::Allow;
+    body["tools"] = json!(crate::tools::definitions(
+        context.mail && allow,
+        context.history,
+        context.edit && allow
+    ));
+    let instructions = crate::tools::instructions(context.edit);
     body["tool_choice"] = json!(match mode {
         crate::ToolMode::Allow => "auto",
         crate::ToolMode::FinalOnly => "none",
@@ -188,12 +193,9 @@ pub(crate) fn step_request(
         .as_str()
         .filter(|_| input.assistant_name.is_some())
     {
-        messages[0]["content"] = json!(format!("{}\n{identity}", crate::tools::INSTRUCTIONS));
+        messages[0]["content"] = json!(format!("{instructions}\n{identity}"));
     } else {
-        messages.insert(
-            0,
-            json!({"role": "system", "content": crate::tools::INSTRUCTIONS}),
-        );
+        messages.insert(0, json!({"role": "system", "content": instructions}));
     }
     for turn in history {
         let calls: Vec<_> = turn.iter().map(|result| {
