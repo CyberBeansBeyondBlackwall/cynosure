@@ -94,9 +94,11 @@ async function bridge(page: Page, legacy = false) {
       const events = new Map();
       const app = { initData: ${JSON.stringify(init)}, initDataUnsafe: { start_param: 'm_${compact(uuid(99))}', user: { id: 99 } }, colorScheme: 'light', ready() {} };
       window.Telegram = { WebApp: app };
-      window.telegramTest = { call: (name) => events.get(name)?.(), shown: false, count: () => events.size, swipeCalls: 0 };
+      window.telegramTest = { call: (name) => events.get(name)?.(), shown: false, count: () => events.size, swipeCalls: 0, expandCalls: 0 };
       if (!${legacy}) Object.assign(app, {
         disableVerticalSwipes() { window.telegramTest.swipeCalls++; },
+        expand() { window.telegramTest.expandCalls++; },
+        isActive: true,
         viewportStableHeight: 760,
         safeAreaInset: { top: 21, bottom: 19, left: 5, right: 7 },
         contentSafeAreaInset: { top: 40, bottom: 11, left: 3, right: 5 },
@@ -351,7 +353,7 @@ test("Telegram theme, safe viewport and native back reuse the nested sheet", asy
   await expect(page.locator("#app")).toHaveCSS("height", "620px");
   const nested = await dialog.boundingBox();
   expect(nested && nested.y + nested.height).toBeCloseTo(580, 0);
-  expect(await bridgeCall(page, "back")).toEqual({ shown: true, count: 5 });
+  expect(await bridgeCall(page, "back")).toEqual({ shown: true, count: 7 });
   await expect(
     dialog.getByRole("heading", { name: "Первый профиль" }),
   ).toBeVisible();
@@ -371,6 +373,93 @@ test("Telegram theme, safe viewport and native back reuse the nested sheet", asy
     window.dispatchEvent(new PageTransitionEvent("pagehide")),
   );
   expect(await bridgeCall(page, "back")).toEqual({ shown: false, count: 0 });
+});
+
+test("Telegram re-expands on activation and restores an open sheet", async ({
+  page,
+}) => {
+  await bridge(page);
+  await api(page, "/telegram");
+  await page.route("**/telegram/session", (r) =>
+    r.fulfill({ json: { start_param: null }, headers: cookie }),
+  );
+  await page.goto("/telegram/");
+  const expands = () =>
+    page.evaluate(() => Reflect.get(window, "telegramTest").expandCalls);
+  expect(await expands()).toBe(1);
+  const app = page.locator("#app");
+  const composer = page.locator(".chat-compose");
+  const sheet = page.getByRole("dialog", { name: "Первый профиль" });
+  const bottom = async (element: typeof sheet) => {
+    const box = await element.boundingBox();
+    return box && box.y + box.height;
+  };
+  await page.getByRole("button", { name: "Первая карточка" }).tap();
+  await expect(sheet.getByRole("heading")).toHaveText("Первый профиль");
+  await expect(sheet).toHaveCSS("height", "380px");
+  await expect.poll(() => bottom(composer)).toBe(730);
+  const dialog = await sheet.elementHandle();
+
+  await page.evaluate(() => {
+    const app = Reflect.get(window, "Telegram").WebApp;
+    app.isActive = false;
+    app.viewportStableHeight = 220;
+    Reflect.get(window, "telegramTest").call("deactivated");
+  });
+  await bridgeCall(page, "viewportChanged");
+  await expect(app).toHaveCSS("height", "220px");
+  await expect(sheet).toHaveCSS("height", "105px");
+  await expect.poll(() => bottom(sheet)).toBe(190);
+  expect(await expands()).toBe(1);
+
+  await page.evaluate(() => {
+    Reflect.get(window, "Telegram").WebApp.isActive = true;
+    Reflect.get(window, "telegramTest").call("activated");
+  });
+  expect(await expands()).toBe(2);
+  await page.evaluate(() => {
+    const app = Reflect.get(window, "Telegram").WebApp;
+    app.viewportStableHeight = 840;
+    app.contentSafeAreaInset.bottom = 17;
+  });
+  await bridgeCall(page, "viewportChanged");
+  await expect(app).toHaveCSS("height", "840px");
+  await expect(sheet).toHaveCSS("height", "420px");
+  await expect.poll(() => bottom(sheet)).toBe(804);
+  await expect.poll(() => bottom(composer)).toBe(804);
+  expect(await dialog?.evaluate((el) => el.isConnected)).toBe(true);
+
+  await page.evaluate(() => {
+    document.documentElement.style.setProperty(
+      "--tg-viewport-stable-height",
+      "800px",
+    );
+  });
+  await expect(app).toHaveCSS("height", "800px");
+  await expect(sheet).toHaveCSS("height", "400px");
+  await expect.poll(() => bottom(sheet)).toBe(764);
+  await page.evaluate(() => {
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  expect(await expands()).toBe(3);
+
+  const title = await sheet.getByRole("heading").boundingBox();
+  if (!title) throw new Error("Missing sheet header");
+  const x = title.x + title.width / 2;
+  const y = title.y + title.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y - 20);
+  await expect(sheet).toHaveCSS("height", "420px");
+  await page.evaluate(() => {
+    document.documentElement.style.setProperty(
+      "--tg-viewport-stable-height",
+      "820px",
+    );
+  });
+  await expect(sheet).toHaveCSS("height", "430px");
+  await page.mouse.up();
+  await expect(sheet).toHaveCSS("height", "410px");
 });
 
 test("Telegram touch sheets share gestures with their native scroller", async ({

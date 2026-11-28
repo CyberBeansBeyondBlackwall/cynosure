@@ -1231,7 +1231,10 @@ a[href^="tel:"] {
 /* Telegram coordinates describe the stable app viewport, not the whole tab.
    Put both the composer and the dialog inside it; neither pads for home twice. */
 :root[data-telegram] {
-  --tg-height: min(100dvh, var(--tg-stable-height, 100dvh));
+  --tg-height: min(
+    100dvh,
+    var(--tg-viewport-stable-height, var(--tg-stable-height, 100dvh))
+  );
   --tg-top: max(env(safe-area-inset-top, 0px), var(--tg-inset-top, 0px));
   --tg-right: max(env(safe-area-inset-right, 0px), var(--tg-inset-right, 0px));
   --tg-bottom: max(

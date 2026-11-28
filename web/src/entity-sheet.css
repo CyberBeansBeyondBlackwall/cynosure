@@ -1,5 +1,5 @@
 .chat-sheet[data-fixed][open] {
-  height: var(--sheet-drag-height, var(--sheet-medium));
+  height: calc(var(--sheet-medium) + var(--sheet-pull, 0px));
   overflow: hidden;
 }
 .chat-sheet[data-fixed][data-large][open] {

@@ -71,8 +71,6 @@ export function sheetGestures(dismiss: () => void) {
     start: Point;
     last: Point;
     previous: Point;
-    height: number;
-    largeHeight: number;
     active: boolean;
   };
   let drag: Drag | undefined;
@@ -106,14 +104,12 @@ export function sheetGestures(dismiss: () => void) {
       start: first,
       last: first,
       previous: first,
-      height: panel.offsetHeight,
-      largeHeight: Number.parseFloat(getComputedStyle(panel).maxHeight),
       active: false,
     };
   }
 
   function move(current: Drag, next: Point, claim: () => boolean) {
-    const { panel, start, active, canExpand, height, largeHeight } = current;
+    const { panel, start, active, canExpand } = current;
     const moved = next.y - start.y;
     if (!active) {
       if (Math.max(Math.abs(next.x - start.x), Math.abs(moved)) < 6) return;
@@ -132,10 +128,7 @@ export function sheetGestures(dismiss: () => void) {
       current.last = next;
     }
     if (canExpand)
-      panel.style.setProperty(
-        "--sheet-drag-height",
-        `${Math.min(largeHeight, height - Math.min(0, moved))}px`,
-      );
+      panel.style.setProperty("--sheet-pull", `${Math.max(0, -moved)}px`);
     panel.style.setProperty(
       "--sheet-drag",
       `translateY(${Math.max(0, moved)}px)`,
@@ -145,7 +138,7 @@ export function sheetGestures(dismiss: () => void) {
   function finish(current: Drag, end?: Point) {
     drag = undefined;
     if (!current.active) return;
-    const { panel, start, previous, height, canExpand } = current;
+    const { panel, start, previous, canExpand } = current;
     const moved = end ? end.y - start.y : 0;
     const lastInterval = end ? end.at - previous.at : 0;
     const fast =
@@ -153,26 +146,28 @@ export function sheetGestures(dismiss: () => void) {
       moved > 28 &&
       lastInterval < 100 &&
       (end.y - previous.y) / Math.max(1, lastInterval) > 0.6;
-    const shouldDismiss = moved > height / 4 || fast;
     const shouldExpand = canExpand && moved < -48;
-    const animate =
-      !shouldDismiss &&
-      !shouldExpand &&
-      !matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const pose = () => {
-      const style = getComputedStyle(panel);
-      return { transform: style.transform, height: style.height };
-    };
-    const from = animate ? pose() : null;
+    const translation = panel.style.getPropertyValue("--sheet-drag");
+    const pull = panel.style.getPropertyValue("--sheet-pull");
     panel.style.removeProperty("--sheet-drag");
-    panel.style.removeProperty("--sheet-drag-height");
-    if (shouldDismiss) dismiss();
+    panel.style.removeProperty("--sheet-pull");
+    if (fast || moved > panel.offsetHeight / 4) dismiss();
     else if (shouldExpand) panel.setAttribute("data-large", "");
-    else if (from && panel.open)
-      snapBack = panel.animate([from, pose()], {
+    else if (
+      panel.open &&
+      !matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      const from: Keyframe = { transform: translation };
+      const to: Keyframe = { transform: "none" };
+      if (pull && pull !== "0px") {
+        from.height = `calc(var(--sheet-medium) + ${pull})`;
+        to.height = "var(--sheet-medium)";
+      }
+      snapBack = panel.animate([from, to], {
         duration: 200,
         easing: "cubic-bezier(.2,.8,.3,1)",
       });
+    }
   }
 
   function touch(event: TouchEvent) {

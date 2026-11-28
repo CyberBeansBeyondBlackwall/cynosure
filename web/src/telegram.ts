@@ -5,7 +5,9 @@ type BridgeEvent =
   | "themeChanged"
   | "viewportChanged"
   | "safeAreaChanged"
-  | "contentSafeAreaChanged";
+  | "contentSafeAreaChanged"
+  | "activated"
+  | "deactivated";
 type BackButton = {
   onClick?: (run: () => void) => void;
   offClick?: (run: () => void) => void;
@@ -15,6 +17,7 @@ type BackButton = {
 type Bridge = {
   initData?: string;
   colorScheme?: string;
+  isActive?: boolean;
   viewportStableHeight?: number;
   safeAreaInset?: Insets;
   contentSafeAreaInset?: Insets;
@@ -22,6 +25,7 @@ type Bridge = {
   offEvent?: (event: BridgeEvent, run: () => void) => void;
   BackButton?: BackButton;
   ready?: () => void;
+  expand?: () => void;
   isVersionAtLeast?: (version: string) => boolean;
   disableVerticalSwipes?: () => void;
 };
@@ -91,10 +95,19 @@ export async function openTelegram() {
       root.style.setProperty(`--tg-inset-${side}`, `${value}px`);
     }
   };
-  syncTheme();
-  syncLayout();
+  const activate = () => {
+    bridge.expand?.();
+    syncTheme();
+    syncLayout();
+  };
+  const syncVisibility = () => {
+    if (document.visibilityState === "visible" && bridge.isActive !== false)
+      activate();
+    else syncLayout();
+  };
   if (bridge.isVersionAtLeast?.("7.7") !== false)
     bridge.disableVerticalSwipes?.();
+  activate();
   bridge.ready?.();
   const verified =
     typeof bridge.initData === "string" && bridge.initData
@@ -107,8 +120,11 @@ export async function openTelegram() {
     ["viewportChanged", syncLayout],
     ["safeAreaChanged", syncLayout],
     ["contentSafeAreaChanged", syncLayout],
+    ["activated", activate],
+    ["deactivated", syncLayout],
   ] as const;
   for (const [event, sync] of events) bridge.onEvent?.(event, sync);
+  document.addEventListener("visibilitychange", syncVisibility);
   syncTheme();
   syncLayout();
   const back = bridge.BackButton;
@@ -128,6 +144,7 @@ export async function openTelegram() {
       onBack = handler;
     },
     close() {
+      document.removeEventListener("visibilitychange", syncVisibility);
       for (const [event, sync] of events) bridge.offEvent?.(event, sync);
       onBack = null;
       if (hasBack) back.offClick?.(click);
