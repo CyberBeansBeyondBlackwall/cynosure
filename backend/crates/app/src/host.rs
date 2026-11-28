@@ -168,6 +168,18 @@ impl UserStorage {
         Ok(self)
     }
 
+    pub(crate) fn with_remote_meeting_copy(
+        mut self,
+        queue: &Path,
+        zone: chrono_tz::Tz,
+        copy_id: &str,
+    ) -> Result<Self> {
+        self.meeting_worker = Some(crate::meeting_protocol::WorkerConfig::remote_copy(
+            &self.path, zone, queue, copy_id,
+        )?);
+        Ok(self)
+    }
+
     fn check_binding(&self) -> Result<Option<String>> {
         manager::check_database(
             &self.path,

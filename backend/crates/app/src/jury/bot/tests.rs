@@ -901,3 +901,214 @@ async fn mapped_telegram_reset_switches_the_shared_team_workspace_before_confirm
     assert_eq!(host.chat.history(None, 10)?.messages, fresh.messages);
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn invited_copy_approves_a_meeting_and_alone_receives_its_silent_result() -> Result<()> {
+    use axum::http::StatusCode;
+    use cynosure_contract::{
+        ContractFuture,
+        chat::{ChatAnswer, ChatBody, ChatDecision, ChatPageRevision, TextPart},
+        think::{Think, ThinkRequest},
+        types::Value as AnswerValue,
+    };
+
+    const LINK: &str = "https://telemost.yandex.ru/j/1000000000";
+    const TOKEN: &str = "synthetic-meeting-worker-token-long-enough";
+    const NOTICE: &str = "Встреча закончилась, в записи не было речи.";
+    struct Script(Mutex<std::collections::VecDeque<(&'static str, String)>>);
+
+    impl Think for Script {
+        fn think(&self, _: ThinkRequest) -> ContractFuture<'_, AnswerValue> {
+            let (kind, value) = self
+                .0
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("unexpected model call");
+            Box::pin(async move {
+                Ok(AnswerValue::Record(
+                    [
+                        ("kind".into(), AnswerValue::Text(kind.into())),
+                        ("value".into(), AnswerValue::Text(value)),
+                    ]
+                    .into(),
+                ))
+            })
+        }
+    }
+
+    let dir = tempfile::tempdir()?;
+    let mut state = fixture(dir.path())?;
+    let queue = dir.path().join("queue.sqlite");
+    state.meeting_queue = Some(queue.clone());
+
+    for id in [10, 11] {
+        assert!(matches!(
+            state.admit(id, CODE, now())?,
+            crate::jury::Admission::Accepted
+        ));
+        // Run the scheduler and collector as usual, but supply a scripted chat reply.
+        let chat_worker = state
+            .active
+            .lock()
+            .unwrap()
+            .get_mut(&id)
+            .unwrap()
+            .workers
+            .pop()
+            .unwrap();
+        chat_worker.abort();
+        let _ = chat_worker.await;
+    }
+    let host = state
+        .resolve(10, |workspace| workspace.host.clone())?
+        .unwrap();
+    let other = state
+        .resolve(11, |workspace| workspace.host.clone())?
+        .unwrap();
+    let registry = crate::jury::connect(&state.database)?;
+    let copy = crate::jury::generation(&registry, 10)?.unwrap();
+    let other_copy = crate::jury::generation(&registry, 11)?.unwrap();
+
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+    let origin = format!("http://{}/worker/meetings", listener.local_addr()?);
+    let router = meeting_protocol::worker_routes(&queue, TOKEN)?;
+    let server = tokio::spawn(async move { axum::serve(listener, router).await });
+    let client = reqwest::Client::new();
+    let claim = || {
+        client
+            .post(format!("{origin}/claim"))
+            .bearer_auth(TOKEN)
+            .send()
+    };
+
+    let request = host
+        .chat
+        .send(
+            host.clock.now_ms(),
+            ChatSend {
+                scenario_revision: None,
+                text: format!("Подключись сейчас по ссылке {LINK} и расскажи суть."),
+                reply_to: None,
+            },
+        )?
+        .unwrap();
+    let script = Script(Mutex::new(
+        [
+            ("workflow", String::new()),
+            (
+                "tool",
+                json!({
+                    "op": "workflow_write",
+                    "meeting": {"delay_minutes": 0, "link": LINK, "title": "План наблюдений"},
+                    "titles": {"join": "Подключаюсь", "wait": "Жду конца встречи",
+                        "store": "Сохраняю запись", "gist": "Выделяю суть", "notify": "Пишу в чат"},
+                })
+                .to_string(),
+            ),
+            ("tool", r#"{"op":"workflow_try"}"#.into()),
+            ("tool", r#"{"op":"workflow_propose"}"#.into()),
+        ]
+        .into(),
+    ));
+    assert!(crate::chat::step_replies(&host, &script).await?);
+    assert!(script.0.lock().unwrap().is_empty());
+    let proposal = host
+        .chat
+        .history(None, 20)?
+        .messages
+        .into_iter()
+        .find(|message| {
+            message
+                .reply_to
+                .is_some_and(|link| link.message == request.id)
+        })
+        .ok_or("missing meeting proposal")?;
+    let [page] = proposal.body.pages() else {
+        panic!("expected a proposal page")
+    };
+    assert_eq!(claim().await?.status(), StatusCode::NO_CONTENT);
+    assert!(
+        host.decide_workflow(
+            demo_starters::ACTOR,
+            ChatDecision {
+                target: ChatPageRevision {
+                    message: proposal.id,
+                    page: page.id,
+                    revision: page.revision
+                },
+                answer: ChatAnswer::Yes,
+            }
+        )
+        .await?
+    );
+
+    let claimed: Value = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let response = claim().await?.error_for_status()?;
+            if response.status() == StatusCode::OK {
+                return response.json().await;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await??;
+    let job = claimed["job"]["meeting_id"].as_str().unwrap();
+    let owner: String = crate::jury::connect(&queue)?.query_row(
+        "SELECT copy_id FROM meeting_capture WHERE id=?1",
+        [job],
+        |row| row.get(0),
+    )?;
+    assert_eq!(owner, copy.name);
+    assert_eq!(claim().await?.status(), StatusCode::NO_CONTENT);
+
+    let mut package: Value =
+        serde_json::from_str(include_str!("../../../tests/fixtures/meeting.json"))?;
+    package["meeting_id"] = json!(job);
+    package["no_speech"] = json!(true);
+    package["segments"] = json!([]);
+    assert_eq!(
+        client
+            .post(format!("{origin}/{job}/package"))
+            .bearer_auth(TOKEN)
+            .header("x-meeting-lease", claimed["lease"].as_str().unwrap())
+            .json(&package)
+            .send()
+            .await?
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+
+    let count_notice = |host: &crate::UserHost| -> Result<usize> {
+        Ok(host
+            .chat
+            .history(None, 20)?
+            .messages
+            .into_iter()
+            .filter(|message| {
+                matches!(&message.body, ChatBody::Assistant { text } if
+                matches!(text.as_slice(), [TextPart::Text { text }] if text == NOTICE))
+            })
+            .count())
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while count_notice(&host)? == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+    })
+    .await??;
+    assert_eq!(count_notice(&host)?, 1);
+    assert_eq!(count_notice(&other)?, 0);
+    for (generation, expected) in [(copy, 1), (other_copy, 0)] {
+        let database = crate::jury::connect(&state.copy_database(&generation))?;
+        let count: i64 = database.query_row(
+            "SELECT count(*) FROM meeting_package WHERE meeting_id=?1",
+            [job],
+            |row| row.get(0),
+        )?;
+        assert_eq!(count, expected);
+    }
+    server.abort();
+    Ok(())
+}

@@ -13,7 +13,10 @@ pub struct MeetingPackage {
     meeting_id: String,
     pub(super) status: Status,
     pub(super) meeting: Meeting,
+    #[serde(default)]
     segments: Vec<Segment>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    no_speech: bool,
     #[serde(flatten)]
     extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -133,8 +136,8 @@ impl MeetingPackage {
             );
         }
         package.meeting.validate()?;
-        if package.segments.is_empty() {
-            return Err("meeting package has no transcript segments".into());
+        if package.no_speech {
+            package.segments.clear();
         }
         for (i, segment) in package.segments.iter_mut().enumerate() {
             segment.text = segment.text.trim().to_owned();

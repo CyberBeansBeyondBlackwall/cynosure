@@ -30,6 +30,7 @@ const PACKAGE_BYTES: usize = 4 * 1024 * 1024;
 pub(super) struct Queue {
     path: PathBuf,
     clock: Arc<dyn Clock>,
+    copy_id: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -75,8 +76,11 @@ impl Queue {
         let queue = Self {
             path: path.to_owned(),
             clock,
+            copy_id: None,
         };
-        queue.connect()?.execute_batch(
+        let mut db = queue.connect()?;
+        let tx = db.transaction_with_behavior(Immediate)?;
+        tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS meeting_capture (
                 id TEXT PRIMARY KEY,
                 ready_at INTEGER NOT NULL,
@@ -85,10 +89,25 @@ impl Queue {
                 expires INTEGER,
                 progress TEXT,
                 package TEXT,
-                failure TEXT
+                failure TEXT,
+                copy_id TEXT
             );",
         )?;
+        let has_copy_id: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('meeting_capture') WHERE name='copy_id')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_copy_id {
+            tx.execute("ALTER TABLE meeting_capture ADD COLUMN copy_id TEXT", [])?;
+        }
+        tx.commit()?;
         Ok(queue)
+    }
+
+    pub(super) fn for_copy(mut self, copy_id: &str) -> Self {
+        self.copy_id = Some(copy_id.to_owned());
+        self
     }
 
     fn connect(&self) -> Result<Connection> {
@@ -189,8 +208,8 @@ impl Launcher for Queue {
         let db = self.connect()?;
         let terminal: Option<(Option<String>, Option<String>)> = db
             .query_row(
-                "SELECT package, failure FROM meeting_capture WHERE id=?1",
-                [id],
+                "SELECT package, failure FROM meeting_capture WHERE id=?1 AND copy_id IS ?2",
+                params![id, self.copy_id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
@@ -215,8 +234,8 @@ impl Launcher for Queue {
                     0
                 };
                 db.execute(
-                    "INSERT OR IGNORE INTO meeting_capture (id, ready_at, job) VALUES (?1, ?2, ?3)",
-                    params![id, start - warmup, raw],
+                    "INSERT OR IGNORE INTO meeting_capture (id, ready_at, job, copy_id) VALUES (?1, ?2, ?3, ?4)",
+                    params![id, start - warmup, raw, self.copy_id],
                 )?;
                 Ok(Poll::Pending)
             }

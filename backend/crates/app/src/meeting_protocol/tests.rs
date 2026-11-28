@@ -454,10 +454,9 @@ fn rejects_conflicting_or_unsupported_deadline_fields() -> Result<()> {
 pub(super) const PACKAGE: &str = include_str!("../../tests/fixtures/meeting.json");
 
 #[test]
-fn package_rejects_invalid_and_empty_segments() -> Result<()> {
+fn package_rejects_invalid_segments() -> Result<()> {
     let body: serde_json::Value = serde_json::from_str(PACKAGE)?;
     for (field, expected) in [
-        (serde_json::json!([]), "no transcript segments"),
         (
             serde_json::json!([{"start": -0.1, "end": 2, "text": "A"}]),
             "segment 1",
@@ -563,5 +562,44 @@ fn scheduled_time_zone_uses_the_offset_at_each_endpoint() -> Result<()> {
         package.meeting.end.to_rfc3339(),
         "2026-11-01T01:30:00-05:00"
     );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn empty_meeting_packages_complete_without_drafting_a_protocol() -> Result<()> {
+    use cynosure_contract::chat::{ChatBody, TextPart};
+
+    let dir = tempfile::tempdir()?;
+    let storage = UserStorage::new(dir.path().join("meeting.db"), Arc::new(DemoClock::System))?;
+    let host = open(&storage, Arc::new(NoModel))?;
+    for explicit in [false, true] {
+        let mut body: serde_json::Value = serde_json::from_str(PACKAGE)?;
+        if explicit {
+            body["meeting_id"] = serde_json::json!("synthetic-explicit-silence");
+            body["no_speech"] = serde_json::json!(true);
+            body.as_object_mut().unwrap().remove("segments");
+        } else {
+            body["segments"] = serde_json::json!([]);
+        }
+        let run = ingest_package(&host, MeetingPackage::parse(&body.to_string())?).await?;
+        for _ in 0..12 {
+            host.drive_once().await;
+            if matches!(host.status(&run).await?, Status::Completed { .. }) {
+                break;
+            }
+        }
+        assert!(matches!(host.status(&run).await?, Status::Completed { .. }));
+    }
+    let notice_count = host
+        .chat
+        .history(None, 10)?
+        .messages
+        .into_iter()
+        .filter(|message| {
+            matches!(&message.body, ChatBody::Assistant { text } if
+            matches!(text.as_slice(), [TextPart::Text { text }] if text == chat_gist::NO_SPEECH))
+        })
+        .count();
+    assert_eq!(notice_count, 2);
     Ok(())
 }

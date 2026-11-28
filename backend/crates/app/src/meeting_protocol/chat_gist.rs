@@ -18,7 +18,24 @@ use crate::{
     web::entity_profile::{MEETING, MEETING_TRANSCRIPT},
 };
 
-pub(super) fn registrations() -> [NodeRegistration; 2] {
+pub(super) const NO_SPEECH: &str = "Встреча закончилась, в записи не было речи.";
+
+fn notify_silence(host: &UserHost, key: &str) -> Result<()> {
+    host.chat.publish(
+        key,
+        host.clock.now_ms(),
+        ChatBody::Assistant {
+            text: vec![TextPart::Text {
+                text: NO_SPEECH.into(),
+            }],
+        },
+        None,
+        &[],
+    )?;
+    Ok(())
+}
+
+pub(super) fn registrations() -> [NodeRegistration; 3] {
     let node = |name, inputs, outputs| NodeRegistration {
         key: key(name),
         inputs,
@@ -33,6 +50,11 @@ pub(super) fn registrations() -> [NodeRegistration; 2] {
             .collect::<Ports>()
     };
     [
+        node(
+            "notify_silence",
+            ports(&[("event", event_type())]),
+            Ports::new(),
+        ),
         node(
             "store_transcript",
             ports(&[("event", event_type())]),
@@ -57,12 +79,30 @@ pub(super) fn registrations() -> [NodeRegistration; 2] {
 pub(super) fn dispatch(host: &UserHost, command: &ReceivedCommand) -> Result<Bindings> {
     let inputs = command.inputs();
     match command.node() {
-        "store_transcript" => store_transcript(host, &inputs["event"]),
+        "store_transcript" => store_transcript(host, &inputs["event"], &command.invocation().run),
+        "notify_silence" => {
+            if !evidence(&inputs["event"])?.is_empty() {
+                return Err("meeting has transcript segments".into());
+            }
+            notify_silence(
+                host,
+                &format!("meeting-gist/{}", command.invocation().run.0),
+            )?;
+            Ok(Bindings::new())
+        }
         "notify_gist" => {
             let Value::EntityRef(entity) = &inputs["entity"] else {
                 return Err("expected a meeting entity".into());
             };
             let gist = as_text(&inputs["gist"])?.trim();
+            let key = format!(
+                "meeting-gist/{}",
+                serde_json::to_string(command.invocation())?
+            );
+            if gist == NO_SPEECH {
+                notify_silence(host, &key)?;
+                return Ok(Bindings::new());
+            }
             if gist.is_empty() {
                 return Err("empty meeting gist".into());
             }
@@ -80,10 +120,7 @@ pub(super) fn dispatch(host: &UserHost, command: &ReceivedCommand) -> Result<Bin
                 },
             ];
             host.chat.publish(
-                &format!(
-                    "meeting-gist/{}",
-                    serde_json::to_string(command.invocation())?
-                ),
+                &key,
                 host.clock.now_ms(),
                 ChatBody::Assistant { text: parts },
                 None,
@@ -95,19 +132,27 @@ pub(super) fn dispatch(host: &UserHost, command: &ReceivedCommand) -> Result<Bin
     }
 }
 
-fn store_transcript(host: &UserHost, event: &Value) -> Result<Bindings> {
+fn store_transcript(
+    host: &UserHost,
+    event: &Value,
+    run: &cynosure_contract::channel::RunId,
+) -> Result<Bindings> {
     let evidence = evidence(event)?;
-    let meeting = host
+    let packages = &host
         .meeting_protocol
         .as_ref()
         .ok_or("meeting protocol not installed")?
-        .packages
-        .metadata(&evidence)?
-        .ok_or("meeting transcript has no package metadata")?;
-    let source = evidence
-        .get("1")
-        .ok_or("meeting has no first segment")?
-        .source;
+        .packages;
+    let (source, meeting) = if let Some(first) = evidence.get("1") {
+        (
+            first.source.to_owned(),
+            packages
+                .metadata(&evidence)?
+                .ok_or("meeting transcript has no package metadata")?,
+        )
+    } else {
+        packages.silent_meeting(run)?
+    };
     let mut transcript = String::new();
     let mut segments = Vec::new();
     // The event list preserves recording order, including two segments with
@@ -116,18 +161,22 @@ fn store_transcript(host: &UserHost, event: &Value) -> Result<Bindings> {
         let fields = as_record(segment)?;
         let offset = as_text(&fields["time"])?;
         let content = as_text(&fields["text"])?;
-        writeln!(transcript, "[{offset}] {content}")?;
+        writeln!(
+            transcript,
+            "[{offset}] {}",
+            content.split_whitespace().collect::<Vec<_>>().join(" ")
+        )?;
         segments.push(record([
             ("offset", text(offset)),
             ("text", text(content)),
             ("source", fields["source"].clone()),
         ]));
     }
-    let entity = host.memory.reserve_entity("meeting-transcript", source)?;
+    let entity = host.memory.reserve_entity("meeting-transcript", &source)?;
     set_slot(
         host,
         &entity,
-        source,
+        &source,
         "transcript",
         MEETING_TRANSCRIPT,
         record([("segments", Value::List(segments))]),
@@ -136,7 +185,7 @@ fn store_transcript(host: &UserHost, event: &Value) -> Result<Bindings> {
     set_slot(
         host,
         &entity,
-        source,
+        &source,
         "profile_meeting",
         MEETING,
         record([

@@ -14,6 +14,29 @@ use super::{
 };
 use crate::web_ask;
 
+pub(super) fn silence() -> Flow {
+    Flow {
+        title: None,
+        trigger: Trigger::PluginEvent {
+            plugin: TRIGGER.into(),
+            event: ENDED.into(),
+        },
+        entry: "notify_silence".into(),
+        nodes: [(
+            "notify_silence".into(),
+            Node::Plugin {
+                node: key("notify_silence"),
+                add_approval: false,
+                overrides: vec![],
+            },
+        )]
+        .into(),
+        control_edges: Default::default(),
+        data_edges: vec![],
+        titles: Default::default(),
+    }
+}
+
 pub(super) fn flow() -> Flow {
     let plugin = |name| Node::Plugin {
         node: key(name),

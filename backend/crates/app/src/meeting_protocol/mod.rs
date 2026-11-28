@@ -14,6 +14,8 @@ pub use model::{Item, Protocol, Task};
 pub use package::MeetingPackage;
 pub(crate) use tasks::register_component;
 pub(crate) use worker::join_node;
+#[cfg(test)]
+pub(crate) use worker::worker_routes;
 pub use worker::{DockerWorkerOptions, WorkerConfig, request_join, worker_routes_from_env};
 
 use std::{
@@ -191,10 +193,21 @@ impl Installed {
         };
         let mut cursor = host.journal.cursor(key.clone()).await?;
         for row in host.journal.read_after(stream, cursor, 128).await? {
-            if matches!(&row.payload, Payload::Event { event, run: None, .. } if event == ENDED) {
+            if let Payload::Event {
+                event,
+                run: None,
+                value,
+            } = &row.payload
+                && event == ENDED
+            {
+                let flow = if evidence(value)?.is_empty() {
+                    flow::silence()
+                } else {
+                    flow::flow()
+                };
                 host.start(
                     run_id(row.sequence),
-                    flow::flow(),
+                    flow,
                     Start::SelectedPluginEvent {
                         reader: READER.into(),
                         sequence: row.sequence,
@@ -320,7 +333,14 @@ fn open_configured(
 }
 
 pub(crate) fn ground_meeting_steps(think: Arc<dyn Think>) -> Arc<dyn Think> {
-    Arc::new(grounding::MeetingSteps(think))
+    Arc::new(grounding::MeetingSteps(think, None))
+}
+
+pub(crate) fn ground_jury_meeting_steps(
+    think: Arc<dyn Think>,
+    gist: Arc<dyn Think>,
+) -> Arc<dyn Think> {
+    Arc::new(grounding::MeetingSteps(think, Some(gist)))
 }
 
 fn run_id(sequence: u64) -> RunId {
@@ -359,7 +379,9 @@ pub async fn ingest_package(host: &UserHost, package: MeetingPackage) -> Result<
 async fn dispatch_command(host: &UserHost, command: &ReceivedCommand) -> Result<Bindings> {
     let input = command.inputs();
     Ok(match command.node() {
-        "store_transcript" | "notify_gist" => return chat_gist::dispatch(host, command),
+        "store_transcript" | "notify_gist" | "notify_silence" => {
+            return chat_gist::dispatch(host, command);
+        }
         "prepare" => {
             let mut transcript = String::new();
             for row in as_list(&as_record(&input["event"])?["segments"])? {

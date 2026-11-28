@@ -52,6 +52,7 @@ pub(crate) struct State {
     git: PathBuf,
     model: OpenAiThink,
     invitations: Vec<Invitation>,
+    meeting_queue: Option<PathBuf>,
     meeting: meeting_protocol::MeetingPackage,
     active: Mutex<HashMap<i64, Workspace>>,
     mapped: OnceLock<HashSet<i64>>,
@@ -197,7 +198,8 @@ impl Jury {
         let token =
             telegram::configured_token()?.ok_or("jury demo requires a Telegram token source")?;
         let bot = bot::Bot::production(&token, &required("CYNOSURE_PUBLIC_ORIGIN")?)?;
-        let state = State::open(root, snapshot, git, model, invitations, meeting)?;
+        let mut state = State::open(root, snapshot, git, model, invitations, meeting)?;
+        state.meeting_queue = std::env::var_os("CYNOSURE_MEETING_WORKER_QUEUE").map(PathBuf::from);
         let usage = usage::Usage::new(
             state.database.clone(),
             &key,
@@ -322,6 +324,7 @@ impl State {
             git,
             model,
             invitations,
+            meeting_queue: None,
             meeting,
             active: Mutex::default(),
             mapped: OnceLock::new(),
@@ -446,8 +449,8 @@ impl State {
             &storage,
             model.clone(),
             |reader| {
-                let think = Arc::new(MemoryThink::open(model, reader, MAX_STEPS)?);
-                Ok(meeting_protocol::ground_meeting_steps(think))
+                let think = Arc::new(MemoryThink::open(model.clone(), reader, MAX_STEPS)?);
+                Ok(meeting_protocol::ground_jury_meeting_steps(think, model))
             },
             MAX_STEPS,
         )
@@ -514,6 +517,13 @@ impl State {
             .model
             .clone()
             .with_observer(usage::observer(self.database.clone(), id.to_string()));
+        let storage = storage.with_chat_time_zone(ZONE.parse()?);
+        let storage = match &self.meeting_queue {
+            Some(queue) => {
+                storage.with_remote_meeting_copy(queue, ZONE.parse()?, &generation.name)?
+            }
+            None => storage,
+        };
         let host = self.open_demo(storage, model)?;
         // The replay's workflow actor is local to this DB. Browser state
         // and sessions are scoped independently to the exact workspace copy.

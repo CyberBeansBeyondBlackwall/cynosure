@@ -292,7 +292,7 @@ impl Think for GistModel {
         Box::pin(async move {
             let transcript = as_text(&req.inputs["transcript"])?;
             assert!(transcript.contains("Решили проверить телескоп"));
-            Ok(Value::Text("Договорились проверить телескоп.".into()))
+            Ok(Value::Text("Ведущий передал слово.".into()))
         })
     }
 }
@@ -524,7 +524,7 @@ async fn chat_meeting_proposal_starts_once_and_links_its_transcript() -> Result<
                     TextPart::Text { text: end },
                 ] if start == "Встреча «"
                     && label == "План наблюдений"
-                    && end == "» закончилась. Суть: Договорились проверить телескоп." =>
+                    && end == "» закончилась. Суть: Начинаем обсуждение плана наблюдений." =>
                 {
                     Some(*id)
                 }

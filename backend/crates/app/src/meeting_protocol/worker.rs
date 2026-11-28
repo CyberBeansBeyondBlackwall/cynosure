@@ -65,6 +65,19 @@ impl WorkerConfig {
         Self::new(root, zone, Arc::new(pull::Queue::open(queue)?))
     }
 
+    pub(crate) fn remote_copy(
+        database: &Path,
+        zone: Tz,
+        queue: &Path,
+        copy_id: &str,
+    ) -> Result<Self> {
+        Self::new(
+            &private_root(database)?,
+            zone,
+            Arc::new(pull::Queue::open(queue)?.for_copy(copy_id)),
+        )
+    }
+
     pub(crate) fn from_env(database: &Path) -> Result<Option<Self>> {
         let queue = std::env::var_os("CYNOSURE_MEETING_WORKER_QUEUE");
         let token_file = std::env::var_os("CYNOSURE_MEETING_WORKER_TOKEN_FILE");
@@ -75,18 +88,7 @@ impl WorkerConfig {
         let zone = std::env::var("CYNOSURE_USER_TIME_ZONE")
             .unwrap_or_else(|_| "UTC".into())
             .parse()?;
-        let root = database.with_extension("meeting-worker");
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        match builder.create(&root) {
-            Ok(()) => (),
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => (),
-            Err(err) => return Err(err.into()),
-        }
+        let root = private_root(database)?;
         match (queue, token_file, seccomp) {
             (Some(queue), Some(_), None) => Self::remote(&root, zone, Path::new(&queue)).map(Some),
             (None, None, Some(seccomp)) => Self::docker_with_options(
@@ -130,6 +132,22 @@ impl WorkerConfig {
             launcher,
         })
     }
+}
+
+fn private_root(database: &Path) -> Result<PathBuf> {
+    let root = database.with_extension("meeting-worker");
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    match builder.create(&root) {
+        Ok(()) => (),
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => (),
+        Err(err) => return Err(err.into()),
+    }
+    Ok(root)
 }
 
 pub(crate) fn join_node() -> NodeKey {
@@ -565,10 +583,14 @@ pub fn worker_routes_from_env() -> Result<axum::Router> {
         (None, None) => Ok(axum::Router::new()),
         (Some(queue), Some(token_file)) => {
             let token = fs::read_to_string(token_file)?;
-            pull::router(pull::Queue::open(Path::new(&queue))?, token.trim())
+            worker_routes(Path::new(&queue), token.trim())
         }
         _ => Err("configure a meeting worker queue and token file together".into()),
     }
+}
+
+pub(crate) fn worker_routes(queue: &Path, token: &str) -> Result<axum::Router> {
+    pull::router(pull::Queue::open(queue)?, token)
 }
 
 #[cfg(test)]

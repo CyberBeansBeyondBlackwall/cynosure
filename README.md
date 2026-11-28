@@ -394,7 +394,9 @@ profile. This mode uses real wall time. Ask in
 chat to join a specific meeting and send a gist. The proposal shows the
 one-time date and the steps, and «Да» authorizes that version's join. The
 scenario disables itself when the scheduler starts it. After capture, the
-gist links to the meeting sheet and its complete transcript. The worker
+gist links to the meeting sheet and quotes verified transcript segments. A
+complete package with `no_speech: true` or an empty `segments` array
+publishes a short chat notice without calling the model. The worker
 uses a one-hour expected duration as a fallback if the room stays open.
 
 ### Meeting worker on a separate host
@@ -409,6 +411,8 @@ profile and provide the local worker image and `OPENROUTER_API_KEY`.
 
 On a stand with chat-authored workflows enabled, ask in chat to join a
 specific meeting and send a gist, then approve the one-time proposal.
+Invitation copies use the shared remote worker with jobs and results scoped
+to each copy generation.
 To request a join at startup, set `CYNOSURE_MEETING_INVITATION_FILE` to a
 private JSON file with the same fields as `join.json` above. Review the join
 request in the primary user's web chat. Starting with the same invitation

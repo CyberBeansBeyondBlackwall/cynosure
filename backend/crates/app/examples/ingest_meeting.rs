@@ -60,6 +60,7 @@ async fn main() -> Result<()> {
                             Some(FlowError::MissingRun)
                         ) => {}
                     Err(err) => return Err(err),
+                    Ok(Status::Completed { .. }) => return Ok(()),
                     Ok(Status::Failed { .. }) => {
                         return Err(
                             "meeting protocol could not be drafted; check the configured model"

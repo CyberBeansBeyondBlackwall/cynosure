@@ -72,6 +72,9 @@ impl Packages {
                 return Ok(sequence);
             }
             // Stage deterministic sources before publication. A retry can stage them again.
+            if transcript.segment_count() == 0 && scope.is_some() {
+                memory.put_source(&first_source, &serde_json::to_string(&package.meeting)?)?;
+            }
             let value = transcript.stage(&memory)?;
             let tx = db.transaction_with_behavior(Immediate)?;
             if let Some(sequence) = existing(&tx)? {
@@ -91,6 +94,16 @@ impl Packages {
             Ok(sequence)
         })
         .await?
+    }
+
+    pub(super) fn silent_meeting(&self, run: &RunId) -> Result<(String, Meeting)> {
+        let (source, metadata): (String, String) = self.connect()?.query_row(
+            "SELECT p.first_source, p.metadata FROM meeting_package p
+             JOIN meeting_worker_scope s ON s.id=p.meeting_id WHERE s.run=?1",
+            [&run.0],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        Ok((source, serde_json::from_str(&metadata)?))
     }
 
     pub(super) fn metadata(&self, evidence: &super::Evidence<'_>) -> Result<Option<Meeting>> {

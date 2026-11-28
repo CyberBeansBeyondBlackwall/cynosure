@@ -201,6 +201,7 @@ impl Demo {
             .as_ref()
             .expect("meeting replay clock")
             .pause_at(ChronoDuration::minutes(5).num_milliseconds());
+        let silent = take.package.transcript()?.segment_count() == 0;
         let run = meeting_protocol::ingest_package(&self.host, take.package.clone()).await?;
         loop {
             match self.host.status(&run).await {
@@ -210,6 +211,7 @@ impl Demo {
                     crate::chat::sync(&self.host).await?;
                     return Ok(());
                 }
+                Ok(Status::Completed { .. }) if silent => return Ok(()),
                 Ok(Status::Failed { .. } | Status::Denied | Status::Completed { .. }) => {
                     return Err("meeting run ended without a draft".into());
                 }
