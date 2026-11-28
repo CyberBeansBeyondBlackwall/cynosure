@@ -268,8 +268,10 @@ test("chat decisions use the real owners, preserve replies, refresh a stale tab,
   await expect(change).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await expect(outcome).toHaveText("Выполню в 12:01 · изменить");
   expect((await card.boundingBox())?.height).toBe(height);
+  await expect
+    .poll(async () => (await state()).decision?.change_until)
+    .toBe(Date.parse("2026-12-08T12:01:00+03:00"));
   const held = (await state()).decision;
-  expect(held?.change_until).toBe(Date.parse("2026-12-08T12:01:00+03:00"));
   expect(
     (await page.request.post("/_fixture/before-grace-deadline")).status(),
   ).toBe(204);

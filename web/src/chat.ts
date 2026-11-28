@@ -937,7 +937,9 @@ export function mountChat(
             due === undefined
               ? undefined
               : Date.now() + Math.max(0, due - now()),
-          title: plain(decisionQuestion(page.card)).replace(/\?$/, ""),
+          title: plain(page.card.question).trim().replace(/\?+$/, ""),
+          notDone:
+            answer === "yes" ? page.card.yes_not_done : page.card.no_not_done,
         }))
       )
         interactiveOffers.delete(page.id);

@@ -259,6 +259,12 @@ impl ModelStep for Script {
                         ""
                     }),
                 );
+                if correction {
+                    fields.insert(
+                        "yes_not_done".into(),
+                        Value::Optional(Some(Box::new(text("Ещё не отметил бронь для проверки")))),
+                    );
+                }
             }
             if !repair_outcome || correction {
                 self.letters.lock().unwrap().pop_front().unwrap();
@@ -322,6 +328,10 @@ async fn malformed_card_outcome_is_retried_before_the_card_is_published() -> Res
         Some("Отмечу для проверки")
     );
     assert_eq!(page.card.no_outcome.as_deref(), Some("Отклонено"));
+    assert_eq!(
+        page.card.yes_not_done.as_deref(),
+        Some("Ещё не отметил бронь для проверки")
+    );
     Ok(())
 }
 

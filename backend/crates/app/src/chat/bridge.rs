@@ -552,6 +552,8 @@ async fn new_pages(
             no_label: "Отклонить".into(),
             yes_outcome: None,
             no_outcome: None,
+            yes_not_done: None,
+            no_not_done: None,
         };
         pages.push((a, page(DecisionKind::DraftReview, card)));
     }
@@ -603,6 +605,8 @@ async fn new_pages(
                     no_label: "Отказать".into(),
                     yes_outcome: None,
                     no_outcome: None,
+                    yes_not_done: None,
+                    no_not_done: None,
                 };
                 let mut page = page(DecisionKind::ExactApproval, card);
                 page.editable = editable.then_some(true);
@@ -721,6 +725,8 @@ async fn structures(host: &UserHost) -> Result<Vec<(Authority, DecisionPage)>> {
                     no_label: no_label.into(),
                     yes_outcome: None,
                     no_outcome: None,
+                    yes_not_done: None,
+                    no_not_done: None,
                 };
                 pages.push((
                     Authority::Structure {

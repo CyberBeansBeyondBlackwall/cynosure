@@ -198,8 +198,25 @@ impl<'a, E: Entities + ?Sized> Checker<'a, E> {
         ] {
             // A published card can predate outcome phrases.
             if let Some(phrase) = phrase {
-                self.out
-                    .extend(check_outcome(join(&card, field), &question, Some(phrase)));
+                self.out.extend(check_decision_phrase(
+                    join(&card, field),
+                    &question,
+                    Some(phrase),
+                    false,
+                ));
+            }
+        }
+        for (field, phrase) in [
+            ("yes_not_done", page.card.yes_not_done.as_deref()),
+            ("no_not_done", page.card.no_not_done.as_deref()),
+        ] {
+            if let Some(phrase) = phrase {
+                self.out.extend(check_decision_phrase(
+                    join(&card, field),
+                    &question,
+                    Some(phrase),
+                    true,
+                ));
             }
         }
         let text = page.card.draft.as_ref().map_or("", |d| d.text.as_str());
@@ -266,19 +283,44 @@ pub(crate) fn decision_outcomes(
 ) -> Vec<WidgetDiagnostic> {
     let question = flat(question);
     [
-        check_outcome("/card/yes_outcome".into(), &question, yes),
-        check_outcome("/card/no_outcome".into(), &question, no),
+        check_decision_phrase("/card/yes_outcome".into(), &question, yes, false),
+        check_decision_phrase("/card/no_outcome".into(), &question, no, false),
     ]
     .into_iter()
     .flatten()
     .collect()
 }
 
-fn check_outcome(
+/// Newly authored action outcomes also need a standalone delay phrase.
+pub(crate) fn decision_not_done(
+    question: &ChatText,
+    outcomes: [Option<&str>; 2],
+    phrases: [Option<&str>; 2],
+) -> Vec<WidgetDiagnostic> {
+    let question = flat(question);
+    ["/card/yes_not_done", "/card/no_not_done"]
+        .into_iter()
+        .zip(outcomes)
+        .zip(phrases)
+        .filter_map(|((pointer, outcome), phrase)| {
+            let action = outcome
+                .is_some_and(|outcome| !matches!(outcome.trim(), "" | "Принято" | "Отклонено"));
+            if action || phrase.is_some() {
+                check_decision_phrase(pointer.into(), &question, phrase, true)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn check_decision_phrase(
     pointer: String,
     question: &str,
     phrase: Option<&str>,
+    not_done: bool,
 ) -> Option<WidgetDiagnostic> {
+    let limit = if not_done { 60 } else { 30 };
     let (code, message) = match phrase {
         None => (
             WidgetCode::DecisionOutcome,
@@ -287,15 +329,25 @@ fn check_outcome(
         Some(phrase) if phrase.trim().is_empty() => {
             (WidgetCode::DecisionOutcome, "The outcome phrase is empty.")
         }
-        Some(phrase) if phrase.chars().count() > 30 => (
+        Some(phrase) if phrase.chars().count() > limit => (
             WidgetCode::DecisionOutcome,
-            "The outcome phrase has more than 30 characters.",
+            "The outcome phrase exceeds the character limit.",
         ),
         Some(phrase) if phrase.contains(['\n', '\r', '\u{2028}', '\u{2029}']) => (
             WidgetCode::DecisionOutcome,
             "The outcome phrase spans more than one line.",
         ),
         Some(phrase) if markup(phrase) => (WidgetCode::Markup, "The outcome contains markup."),
+        Some(phrase)
+            if not_done
+                && (!words(phrase).any(|word| word == "не")
+                    || phrase.trim_end().ends_with(['.', '?', '!', ':', '…'])) =>
+        {
+            (
+                WidgetCode::DecisionOutcome,
+                "Use a negative phrase without final punctuation.",
+            )
+        }
         Some(phrase) => {
             let title: Vec<_> = words(question).collect();
             let outcome: Vec<_> = words(phrase).collect();
@@ -312,7 +364,11 @@ fn check_outcome(
         code,
         pointer,
         message: message.into(),
-        hint: Some("Write one short plain Russian phrase about what will actually happen, e.g. «Выдам доступ». If nothing will happen, use the bare state «Принято» or «Отклонено».".into()),
+        hint: Some(if not_done {
+            "Write a plain Russian phrase of at most 60 characters naming the same action in first-person negative past tense, e.g. «Ещё не выдал доступ». Omit the cause, timing and final punctuation."
+        } else {
+            "Write one plain Russian phrase of at most 30 characters about what will actually happen, e.g. «Выдам доступ». If nothing will happen, use the bare state «Принято» or «Отклонено»."
+        }.into()),
     })
 }
 

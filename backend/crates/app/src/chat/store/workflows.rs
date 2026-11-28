@@ -804,6 +804,8 @@ fn proposal_card(
         no_label: "Оставить сценарий без изменений".into(),
         yes_outcome: None,
         no_outcome: None,
+        yes_not_done: None,
+        no_not_done: None,
     }
 }
 

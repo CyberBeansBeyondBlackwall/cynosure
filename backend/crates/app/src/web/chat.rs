@@ -260,18 +260,7 @@ pub(super) async fn action_delays(
             }) else {
                 continue;
             };
-            let title = approval_caption(page);
-            let detail = match reason {
-                DeliveryDelay::Reach => "Пока не удалось связаться с сервисом.",
-                DeliveryDelay::Service => "Сервис пока не подтвердил сохранение.",
-                DeliveryDelay::Unconfirmed => "Ожидаю подтверждения от сервиса.",
-            };
-            notices.push((
-                target,
-                format!(
-                    "Решение «{title}» ещё ждёт подтверждения. {detail} Продолжу, как только смогу."
-                ),
-            ));
+            notices.push((target, reason.notice(&page.card)));
         }
         host.chat
             .publish_missed_actions(host.clock.now_ms(), &notices)
@@ -279,6 +268,34 @@ pub(super) async fn action_delays(
             .map_err(WebError::internal)
     })
     .await
+}
+
+impl DeliveryDelay {
+    fn notice(self, card: &DecisionCard) -> String {
+        let (reason, next) = match self {
+            Self::Reach => (
+                "не удалось связаться с сервисом",
+                "Сделаю, как только он ответит.",
+            ),
+            Self::Service => (
+                "сервис не подтвердил сохранение",
+                "Повторю, как только сервис ответит.",
+            ),
+            Self::Unconfirmed => ("ещё жду ответа сервиса", "Сделаю, как только он ответит."),
+        };
+        // Only an overdue affirmative answer is reported by the outbox.
+        if let Some(action) = &card.yes_not_done {
+            return format!("{action}: {reason}. {next}");
+        }
+        let title = approval_caption(card);
+        let mut chars = reason.chars();
+        let first = chars.next().expect("delay reason is nonempty");
+        format!(
+            "Ещё не выполнил решение: «{title}». {}{}. {next}",
+            first.to_uppercase(),
+            chars.as_str(),
+        )
+    }
 }
 
 pub(super) fn decision_caption(
@@ -298,13 +315,12 @@ pub(super) fn decision_caption(
                 .pages()
                 .iter()
                 .find(|page| page.id == target.page)
-                .map(approval_caption)
+                .map(|page| approval_caption(&page.card))
         }))
 }
 
-fn approval_caption(page: &DecisionPage) -> String {
-    let title: String = page
-        .card
+fn approval_caption(card: &DecisionCard) -> String {
+    let title: String = card
         .question
         .iter()
         .map(|part| match part {
@@ -613,4 +629,40 @@ pub(super) async fn automation_links(
             .automation_links(path.0)
             .map_err(WebError::internal)?,
     ))
+}
+
+#[cfg(test)]
+mod delay_tests {
+    use super::*;
+
+    #[test]
+    fn notice_names_the_authored_action_and_explains_when_it_will_run() {
+        let card = DecisionCard {
+            question: plain("Перенести 600 тыс. ₽ с маркетинга на партнёров?"),
+            extra: None,
+            draft: None,
+            yes_label: "Да".into(),
+            no_label: "Нет".into(),
+            yes_outcome: Some("Перенесу 600 тыс. ₽".into()),
+            no_outcome: Some("Откажу Павлу".into()),
+            yes_not_done: Some("Ещё не перенёс 600 тыс. ₽".into()),
+            no_not_done: Some("Ещё не отказал Павлу".into()),
+        };
+        for (cause, expected) in [
+            (
+                DeliveryDelay::Reach,
+                "Ещё не перенёс 600 тыс. ₽: не удалось связаться с сервисом. Сделаю, как только он ответит.",
+            ),
+            (
+                DeliveryDelay::Service,
+                "Ещё не перенёс 600 тыс. ₽: сервис не подтвердил сохранение. Повторю, как только сервис ответит.",
+            ),
+            (
+                DeliveryDelay::Unconfirmed,
+                "Ещё не перенёс 600 тыс. ₽: ещё жду ответа сервиса. Сделаю, как только он ответит.",
+            ),
+        ] {
+            assert_eq!(cause.notice(&card), expected);
+        }
+    }
 }

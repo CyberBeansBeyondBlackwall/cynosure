@@ -139,6 +139,7 @@ function decision(page: DecisionPage, active: boolean, a: CardActions) {
   const waiting = a.waiting(page);
   const moves = a.moves(page);
   const status = a.status(page);
+  const subline = { class: { "chat-card-control-hidden": !pending } };
   return h(
     "div.chat-card",
     {
@@ -154,8 +155,8 @@ function decision(page: DecisionPage, active: boolean, a: CardActions) {
     [
       h("div.chat-question", [
         h("h3", rich(question, a.profile)),
-        ...(waiting ? [h("p.muted.chat-waiting", waiting)] : []),
-        ...(extra ? [h("p.muted", rich(extra, a.profile))] : []),
+        ...(waiting ? [h("p.muted.chat-waiting", subline, waiting)] : []),
+        ...(extra ? [h("p.muted", subline, rich(extra, a.profile))] : []),
         ...(moves.length
           ? [
               h(

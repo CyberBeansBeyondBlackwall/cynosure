@@ -22,6 +22,7 @@ type Delay = {
   target: ChatPageRevision;
   reason: DelayReason;
   title?: string;
+  notDone?: string;
 };
 
 type Write = (
@@ -32,6 +33,7 @@ type Write = (
       due?: number;
       dueAt?: number;
       title?: string;
+      notDone?: string;
     }
   | { kind: "delay"; body: Delay[]; recordedAt?: number }
   | { kind: "revise"; body: ChatDecisionRevision }
@@ -83,14 +85,23 @@ export function overdue(entry: Entry, clock?: number) {
   );
 }
 
-export function delayText({ title, reason }: Delay) {
-  const detail =
-    reason === "reach"
-      ? "Пока не удалось связаться с сервисом."
-      : reason === "service"
-        ? "Сервис пока не подтвердил сохранение."
-        : "Ожидаю подтверждения от сервиса.";
-  return `Решение${title ? ` «${title}»` : ""} ещё ждёт подтверждения. ${detail} Продолжу, как только смогу.`;
+export function delayText({ title, notDone, reason }: Delay) {
+  const [detail, next] = (
+    {
+      reach: [
+        "не удалось связаться с сервисом",
+        "Сделаю, как только он ответит.",
+      ],
+      service: [
+        "сервис не подтвердил сохранение",
+        "Повторю, как только сервис ответит.",
+      ],
+      unconfirmed: ["ещё жду ответа сервиса", "Сделаю, как только он ответит."],
+    } as const
+  )[reason];
+  if (notDone) return `${notDone}: ${detail}. ${next}`;
+  const action = title ? `: «${title}»` : "";
+  return `Ещё не выполнил решение${action}. ${detail.charAt(0).toUpperCase()}${detail.slice(1)}. ${next}`;
 }
 
 export function actionKey(write: Write): string | undefined {
@@ -264,6 +275,7 @@ export function chatOutbox(
           id: entry.id,
           target: entry.body.target,
           title: entry.title,
+          notDone: entry.notDone,
           reason:
             wasOffline || !navigator.onLine
               ? "reach"

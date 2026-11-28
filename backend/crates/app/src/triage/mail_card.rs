@@ -26,6 +26,7 @@ Examples:
 Return question as ordered parts. They concatenate exactly, so preserve spaces and punctuation at part boundaries. Link inflected names of relevant people, meetings or tasks by their exact observed memory IDs. Use null for entity when no matching entity was observed.
 Set requester_plural to the grammatical number of the displayed original sender. Use true for «Организаторы конференции» and false for singular people or «Команда проекта».
 Write yes_outcome and no_outcome in Russian for the two answers. Each is one plain-text phrase, at most 30 characters including spaces. For an action the workflow will actually carry out, use the assistant's first-person future tense, for example «Выдам доступ» for granting access or «Откажу Сергею» if the workflow will send a refusal. Give neither a time nor punctuation at the end. Use «Принято» or «Отклонено» if the answer only records a decision or the workflow does not establish an action for that answer. A request in a letter does not establish what the workflow will do. Leave out wording already in the question, including its infinitive, and any operational boilerplate.
+For each outcome that promises an action, write its matching yes_not_done or no_not_done phrase for a standalone delay notice. Use the assistant's first-person negative past tense and name the action and its object, e.g. «Ещё не выдал доступ» or «Ещё не перенёс 600 тыс. ₽». Use at most 60 characters, without the reason, timing, or final punctuation. Set the field to null when the outcome is «Принято» or «Отклонено».
 Before returning, count the characters in each joined question and shorten any over 60. Check that each question contains one clause and any caption adds a new fact.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +38,10 @@ pub(crate) struct MailCard {
     pub yes_outcome: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_outcome: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yes_not_done: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_not_done: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,6 +66,8 @@ pub(crate) fn schema() -> Type {
             ("requester_plural".into(), Type::Bool),
             ("yes_outcome".into(), Type::Text),
             ("no_outcome".into(), Type::Text),
+            ("yes_not_done".into(), optional_text()),
+            ("no_not_done".into(), optional_text()),
         ]
         .into(),
     )))
@@ -111,6 +118,11 @@ impl MailCard {
             self.yes_outcome.as_deref(),
             self.no_outcome.as_deref(),
         ));
+        issues.extend(widget_checks::decision_not_done(
+            &question,
+            [self.yes_outcome.as_deref(), self.no_outcome.as_deref()],
+            [self.yes_not_done.as_deref(), self.no_not_done.as_deref()],
+        ));
         Ok(issues)
     }
 
@@ -119,6 +131,8 @@ impl MailCard {
         page.card.extra = self.caption.as_ref().map(plain);
         page.card.yes_outcome = self.yes_outcome.as_deref().map(|s| s.trim().into());
         page.card.no_outcome = self.no_outcome.as_deref().map(|s| s.trim().into());
+        page.card.yes_not_done = self.yes_not_done.as_deref().map(|s| s.trim().into());
+        page.card.no_not_done = self.no_not_done.as_deref().map(|s| s.trim().into());
         page.requester_plural = Some(self.requester_plural);
     }
 }
@@ -161,6 +175,8 @@ pub(crate) fn fixture_card(question: Option<&str>) -> cynosure_contract::types::
                 ("requester_plural".into(), Value::Bool(false)),
                 ("yes_outcome".into(), Value::Text("Принято".into())),
                 ("no_outcome".into(), Value::Text("Отклонено".into())),
+                ("yes_not_done".into(), Value::Optional(None)),
+                ("no_not_done".into(), Value::Optional(None)),
             ]
             .into(),
         ))

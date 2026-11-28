@@ -26,7 +26,11 @@ export type DecisionCard = { question: Array<TextPart>, extra: Array<TextPart> |
 /**
  * Agent-authored status for this answer. Older cards omit it.
  */
-yes_outcome?: string, no_outcome?: string, };
+yes_outcome?: string, no_outcome?: string,
+/**
+ * Agent-authored negative past tense form of the action for this answer.
+ */
+yes_not_done?: string, no_not_done?: string, };
 export type DecisionReceipt = { "kind": "delayed" } | { "kind": "failed", action: string, } | { "kind": "completed", action: string, at_ms: number, };
 export type DecisionRepeats = { count: number,
 /**

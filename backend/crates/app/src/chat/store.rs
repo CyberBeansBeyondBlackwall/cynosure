@@ -858,8 +858,14 @@ impl ChatStore {
                 {
                     // A reopened approval keeps its authored outcomes even on an
                     // offline host that cannot look up the mail research plan.
-                    card.yes_outcome = card.yes_outcome.or_else(|| p.card.yes_outcome.take());
-                    card.no_outcome = card.no_outcome.or_else(|| p.card.no_outcome.take());
+                    if card.yes_outcome.is_none() {
+                        card.yes_outcome = p.card.yes_outcome.take();
+                        card.yes_not_done = p.card.yes_not_done.take();
+                    }
+                    if card.no_outcome.is_none() {
+                        card.no_outcome = p.card.no_outcome.take();
+                        card.no_not_done = p.card.no_not_done.take();
+                    }
                 }
                 if let Some(draft) = p.card.draft.take() {
                     p.previous_drafts.push(draft);
@@ -1174,6 +1180,8 @@ mod tests {
             no_label: "Нет".into(),
             yes_outcome: None,
             no_outcome: None,
+            yes_not_done: None,
+            no_not_done: None,
         };
         let page = DecisionPage {
             id: PageId(Uuid::new_v4()),
@@ -1181,6 +1189,7 @@ mod tests {
             kind: DecisionKind::ExactApproval,
             card: DecisionCard {
                 yes_outcome: Some("Выдам доступ".into()),
+                yes_not_done: Some("Ещё не выдал доступ".into()),
                 no_outcome: Some("Отклонено".into()),
                 ..replacement.clone()
             },
@@ -1234,6 +1243,8 @@ mod tests {
                 no_label: "Reject".into(),
                 yes_outcome: None,
                 no_outcome: None,
+                yes_not_done: None,
+                no_not_done: None,
             },
             previous_drafts: vec![],
             state: DecisionState::Pending,

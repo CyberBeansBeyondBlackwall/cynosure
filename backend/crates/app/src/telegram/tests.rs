@@ -98,6 +98,8 @@ async fn sends_only_opted_in_creations_and_keeps_independent_positions() {
                         no_label: "No".into(),
                         yes_outcome: None,
                         no_outcome: None,
+                        yes_not_done: None,
+                        no_not_done: None,
                     },
                     previous_drafts: vec![],
                     state: DecisionState::Pending,

@@ -73,6 +73,8 @@ fn page(question: ChatText, extra: Option<ChatText>, caption: &str, draft: &str)
             no_label: "Нет".into(),
             yes_outcome: None,
             no_outcome: None,
+            yes_not_done: None,
+            no_not_done: None,
         },
         previous_drafts: vec![],
         state: DecisionState::Pending,
@@ -139,13 +141,46 @@ fn new_outcome_phrases_are_checked_at_each_answer_field() {
 }
 
 #[test]
+fn delay_phrase_is_required_for_each_action_outcome() {
+    let question = plain("Дать доступ к CRM?");
+    let outcomes = [Some("Выдам доступ"), Some("Откажу Сергею")];
+    expect(
+        &decision_not_done(
+            &question,
+            outcomes,
+            [Some("Ещё не выдал доступ"), Some("Ещё не отказал Сергею")],
+        ),
+        &[],
+    );
+    expect(
+        &decision_not_done(&question, outcomes, [None, Some("Отказал Сергею")]),
+        &[
+            (WidgetCode::DecisionOutcome, "/card/yes_not_done"),
+            (WidgetCode::DecisionOutcome, "/card/no_not_done"),
+        ],
+    );
+    expect(
+        &decision_not_done(
+            &question,
+            [Some("Принято"), Some("Отклонено")],
+            [None, None],
+        ),
+        &[],
+    );
+}
+
+#[test]
 fn published_cards_allow_missing_outcome_phrases_but_check_present_values() {
     let mut saved = page(ask_question(), None, "", LETTER);
     expect(&decision(&known(), &saved).unwrap(), &[]);
     saved.card.no_outcome = Some("".into());
+    saved.card.yes_not_done = Some("<b>Ещё не выдал доступ</b>".into());
     expect(
         &decision(&known(), &saved).unwrap(),
-        &[(WidgetCode::DecisionOutcome, "/card/no_outcome")],
+        &[
+            (WidgetCode::DecisionOutcome, "/card/no_outcome"),
+            (WidgetCode::Markup, "/card/yes_not_done"),
+        ],
     );
 }
 

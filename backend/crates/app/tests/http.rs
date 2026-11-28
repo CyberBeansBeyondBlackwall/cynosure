@@ -400,11 +400,11 @@ async fn pending_approval_survives_restart_then_http_resumes_run() {
     let cynosure_contract::chat::ChatBody::Service { text } = notice.body else {
         panic!("expected a service notice");
     };
-    assert!(
-        serde_json::to_string(&text)
-            .unwrap()
-            .contains("Пока не удалось связаться с сервисом.")
-    );
+    let [cynosure_contract::chat::TextPart::Text { text }] = text.as_slice() else {
+        panic!("expected one plain notice");
+    };
+    assert!(text.starts_with("Ещё не выполнил решение: «"));
+    assert!(text.ends_with("Не удалось связаться с сервисом. Сделаю, как только он ответит."));
     assert!(
         server
             .post("/api/chat/action-delays", &report())
