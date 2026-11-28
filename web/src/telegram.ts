@@ -1,4 +1,5 @@
 import type { ChatLink } from "../generated/api";
+import { forgetRetiredScope, retiredScopeHeader } from "./chat-outbox";
 
 type Insets = Partial<Record<"top" | "bottom" | "left" | "right", number>>;
 type BridgeEvent =
@@ -71,6 +72,7 @@ async function session(initData: string) {
       (data.start_param !== null && typeof data.start_param !== "string")
     )
       return null;
+    forgetRetiredScope(response.headers.get(retiredScopeHeader));
     return { link: startLink(data.start_param) };
   } catch {
     return null;
@@ -110,6 +112,7 @@ export async function openTelegram() {
     if (bridge.isActive !== false)
       telegram.WebView?.postEvent?.("web_app_request_viewport");
   };
+  const resumes = new Set<() => void>();
   const activate = (initial = false) => {
     // Before the first viewport report the SDK assumes it is expanded.
     if (initial || bridge.isExpanded !== true) bridge.expand?.();
@@ -117,6 +120,7 @@ export async function openTelegram() {
       bridge.disableVerticalSwipes?.();
     syncTheme();
     refreshViewport();
+    if (!initial) for (const resume of resumes) resume();
   };
   const syncVisibility = () => {
     if (document.visibilityState === "visible" && bridge.isActive !== false)
@@ -159,6 +163,10 @@ export async function openTelegram() {
   back?.hide?.();
   return {
     link: verified.link,
+    onResume(resume: () => void) {
+      resumes.add(resume);
+      return () => resumes.delete(resume);
+    },
     setBack(handler: (() => void) | null) {
       if (!hasBack) return;
       if (Boolean(handler) !== Boolean(onBack)) {
@@ -169,6 +177,7 @@ export async function openTelegram() {
     },
     close() {
       stopLayout();
+      resumes.clear();
       onBack = null;
       if (hasBack) back.offClick?.(click);
       back?.hide?.();

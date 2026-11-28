@@ -74,10 +74,12 @@ import {
   delayText,
   type Entry,
   entryStatus,
+  forgetRetiredScope,
   type Outbox,
   overdue,
   rememberedScope,
   rememberScope,
+  retiredScopeHeader,
   scopeHeader,
 } from "./chat-outbox";
 import { chatTime } from "./chat-time";
@@ -150,6 +152,7 @@ export function mountChat(
   telegram?: {
     link: ChatLink | null;
     setBack: (handler: (() => void) | null) => void;
+    onResume: (handler: () => void) => () => void;
   },
   demo?: { bind: (outbox?: Outbox) => void; settled: () => void },
 ) {
@@ -593,7 +596,27 @@ export function mountChat(
       activity = "";
       offline = true;
       render();
+      void checkAccount();
     });
+  }
+  let checkingAccount = false;
+  async function checkAccount() {
+    if (!active || !scope || checkingAccount) return;
+    checkingAccount = true;
+    try {
+      const result = await request("/api/chat?limit=1", undefined, {
+        headers: accountHeaders(scope),
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (
+        active &&
+        !result.ok &&
+        (result.status === 401 || result.status === 412)
+      )
+        accountChanged(result.headers?.get(retiredScopeHeader) ?? null);
+    } finally {
+      checkingAccount = false;
+    }
   }
   function useScope(next: string) {
     if (scope === next && outbox) return;
@@ -613,8 +636,11 @@ export function mountChat(
     );
     demo?.bind(outbox);
   }
-  function accountChanged() {
+  function accountChanged(retired: string | null = null) {
+    active = false;
+    stream?.close();
     outbox?.close();
+    forgetRetiredScope(retired);
     if (!telegram) rememberScope(null);
     // Drop all in-memory views before opening the current account.
     location.reload();
@@ -798,7 +824,8 @@ export function mountChat(
         });
         if (!active) return;
         if (!result.ok) {
-          if (result.status === 412) accountChanged();
+          if (result.status === 412)
+            accountChanged(result.headers?.get(retiredScopeHeader) ?? null);
           else if (result.status === 0) {
             const previous = telegram ? null : rememberedScope();
             if (!scope && previous && !navigator.onLine) useScope(previous);
@@ -2270,6 +2297,7 @@ export function mountChat(
         : []),
     ]);
   }
+  const stopResume = telegram?.onResume(() => void checkAccount());
   window.addEventListener("online", networkChanged);
   window.addEventListener("offline", networkChanged);
   document.addEventListener("visibilitychange", watch);
@@ -2278,6 +2306,7 @@ export function mountChat(
     if (document.visibilityState === "visible") void refreshScenarios();
   }, 5000);
   return () => {
+    stopResume?.();
     window.clearInterval(scenarioTimer);
     active = false;
     telegram?.setBack(null);

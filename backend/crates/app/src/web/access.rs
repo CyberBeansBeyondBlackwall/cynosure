@@ -109,7 +109,7 @@ impl WebConfig {
             .telegram
             .as_mut()
             .ok_or("jury requires Telegram Mini App configuration")?;
-        app.enable_jury(jury.state());
+        app.enable_jury(jury.state())?;
         Ok(self)
     }
 

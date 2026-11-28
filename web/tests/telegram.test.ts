@@ -99,3 +99,45 @@ test("Telegram refreshes viewport dimensions across lifecycle events", async () 
     });
   }
 });
+
+test("opening Telegram discards only the retired outbox", async () => {
+  const retired = "a".repeat(64);
+  const current = "b".repeat(64);
+  const other = "c".repeat(64);
+  const key = (scope: string) => `cynosure.chat.outbox.v1:${scope}`;
+  const storage = new Map(
+    [retired, current, other].map((scope) => [key(scope), "pending actions"]),
+  );
+  const previous = {
+    window: Reflect.get(globalThis, "window"),
+    document: Reflect.get(globalThis, "document"),
+    localStorage: Reflect.get(globalThis, "localStorage"),
+  };
+  Object.assign(globalThis, {
+    window: Object.assign(new EventTarget(), {
+      Telegram: { WebApp: { initData: "synthetic" } },
+    }),
+    document: Object.assign(new EventTarget(), {
+      documentElement: {
+        dataset: {},
+        style: { setProperty() {}, removeProperty() {} },
+      },
+    }),
+    localStorage: { removeItem: storage.delete.bind(storage) },
+  });
+  const fetch = spyOn(globalThis, "fetch").mockResolvedValue(
+    Response.json(
+      { start_param: null },
+      { headers: { "x-cynosure-retired-outbox-scope": retired } },
+    ),
+  );
+  try {
+    const app = await openTelegram();
+    expect(app).not.toBeNull();
+    expect([...storage.keys()]).toEqual([key(current), key(other)]);
+    app?.close();
+  } finally {
+    fetch.mockRestore();
+    Object.assign(globalThis, previous);
+  }
+});

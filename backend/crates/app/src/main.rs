@@ -261,8 +261,9 @@ async fn main() -> Result<()> {
         }
     };
     let storage = storage.with_meeting_worker_from_env()?;
+    let zone = std::env::var("CYNOSURE_USER_TIME_ZONE").unwrap_or_else(|_| "UTC".into());
     let host = if let Some(jury) = &jury {
-        jury.open_team(storage)?
+        jury.open_team(storage, user.clone(), zone.clone(), chat_replies)?
     } else if triage || offline {
         UserHost::open_triage(&storage, build_think)?
     } else {
@@ -286,26 +287,24 @@ async fn main() -> Result<()> {
             Err(err) => eprintln!("could not read the meeting invitation: {}", err.kind()),
         }
     }
-    let worker = tokio::spawn({
+    let worker = jury.is_none().then(|| {
         let host = host.clone();
-        async move { host.drive().await }
+        tokio::spawn(async move { host.drive().await })
     });
-    let chat_worker = chat_replies.then(|| {
+    let chat_worker = (jury.is_none() && chat_replies).then(|| {
         let host = host.clone();
         tokio::spawn(async move { host.drive_chat_replies().await })
     });
     println!("http://{}", listener.local_addr()?);
-    let mut user = MockUser::new(user, host);
-    if let Ok(zone) = std::env::var("CYNOSURE_USER_TIME_ZONE") {
-        user = user.with_time_zone(zone)?;
-    }
-    let router = web.router(user, assets)?;
+    let router = web.router(MockUser::new(user, host).with_time_zone(zone)?, assets)?;
     let jury_worker = jury.map(|jury| tokio::spawn(jury.run()));
     let result = axum::serve(listener, router).await;
     if let Some(jury_worker) = jury_worker {
         jury_worker.abort();
     }
-    worker.abort();
+    if let Some(worker) = worker {
+        worker.abort();
+    }
     if let Some(worker) = chat_worker {
         worker.abort();
     }

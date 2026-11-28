@@ -7,7 +7,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs::{File, OpenOptions},
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use cynosure_contract::{clock::Clock, think::Effort};
@@ -31,6 +31,9 @@ const INVITE_ATTEMPTS: u32 = 5;
 const INVITE_WINDOW: i64 = 600;
 const LEGACY_DEMO_START_MS: i64 = datetime!(2026-12-10 08:05 +03:00).unix_timestamp() * 1000;
 
+// Telegram IDs are positive; reserve zero for the shared team workspace.
+const TEAM: i64 = 0;
+
 struct Generation {
     name: String,
     opened: i64,
@@ -51,7 +54,9 @@ pub(crate) struct State {
     hourly: u32,
     invitations: Vec<Invitation>,
     meeting: meeting_protocol::MeetingPackage,
-    active: Mutex<HashMap<i64, Reviewer>>,
+    active: Mutex<HashMap<i64, Workspace>>,
+    mapped: OnceLock<HashSet<i64>>,
+    team: OnceLock<Team>,
     wall_clock: Arc<dyn Clock>,
     _lock: File,
 }
@@ -125,14 +130,20 @@ fn invitations(json: &str, expires: OffsetDateTime) -> Result<Vec<Invitation>> {
         .collect()
 }
 
-struct Reviewer {
+struct Team {
+    user: String,
+    zone: String,
+    chat_replies: bool,
+}
+
+struct Workspace {
     user: MockUser,
     host: Arc<UserHost>,
-    workers: [JoinHandle<()>; 2],
+    workers: Vec<JoinHandle<()>>,
     live: watch::Sender<()>,
 }
 
-impl Drop for Reviewer {
+impl Drop for Workspace {
     fn drop(&mut self) {
         for worker in &self.workers {
             worker.abort();
@@ -205,8 +216,21 @@ impl Jury {
         self.state.clone()
     }
 
-    pub fn open_team(&self, storage: UserStorage) -> Result<Arc<UserHost>> {
-        self.state.open_team(storage)
+    pub fn open_team(
+        &self,
+        storage: UserStorage,
+        user: String,
+        zone: String,
+        chat_replies: bool,
+    ) -> Result<Arc<UserHost>> {
+        self.state.start_team(
+            storage,
+            Team {
+                user,
+                zone,
+                chat_replies,
+            },
+        )
     }
 
     pub async fn run(self) {
@@ -304,6 +328,8 @@ impl State {
             invitations,
             meeting,
             active: Mutex::default(),
+            mapped: OnceLock::new(),
+            team: OnceLock::new(),
             wall_clock: Arc::new(DemoClock::System),
             _lock: lock,
         })
@@ -355,14 +381,16 @@ impl State {
     }
 
     fn reset(&self, id: i64) -> Result<bool> {
+        let id = self.workspace_id(id);
         let mut active = self.active.lock().expect("jury reviewer lock");
         let conn = connect(&self.database)?;
-        if generation(&conn, id)?.is_none() {
+        if !active.contains_key(&id) && generation(&conn, id)?.is_none() {
             return Ok(false);
         }
         let (generation, reviewer, start) = self.copy(id)?;
         conn.execute(
-            "UPDATE reviewer SET generation=?2, opened=?3 WHERE telegram=?1",
+            "INSERT INTO reviewer VALUES (?1,?2,?3)
+             ON CONFLICT(telegram) DO UPDATE SET generation=excluded.generation, opened=excluded.opened",
             params![id, generation.name, generation.opened],
         )?;
         active.insert(id, reviewer);
@@ -370,7 +398,7 @@ impl State {
         Ok(true)
     }
 
-    fn copy(&self, id: i64) -> Result<(Generation, Reviewer, watch::Sender<bool>)> {
+    fn copy(&self, id: i64) -> Result<(Generation, Workspace, watch::Sender<bool>)> {
         let generation = Generation {
             name: Uuid::new_v4().to_string(),
             opened: self.wall_clock.now_ms().div_euclid(1000),
@@ -399,7 +427,7 @@ impl State {
             demo_clock::START_MS,
             true,
         )?;
-        let (reviewer, start) = self.open_reviewer(id, &generation, clock)?;
+        let (reviewer, start) = self.open_copy(id, &generation, clock)?;
         let _ = directory.keep();
         Ok((generation, reviewer, start))
     }
@@ -431,13 +459,61 @@ impl State {
         )
     }
 
-    fn open_reviewer(
+    pub(crate) fn set_mapped(&self, ids: impl Iterator<Item = u64>) -> Result<()> {
+        self.mapped
+            .set(ids.map(|id| id as i64).collect())
+            .map_err(|_| "jury mapping already configured".into())
+    }
+
+    fn workspace_id(&self, id: i64) -> i64 {
+        if self.mapped.get().is_some_and(|ids| ids.contains(&id)) {
+            TEAM
+        } else {
+            id
+        }
+    }
+
+    fn start_team(&self, storage: UserStorage, team: Team) -> Result<Arc<UserHost>> {
+        self.team.set(team).map_err(|_| "team already configured")?;
+        if let Some(host) = self.resolve(TEAM, |workspace| workspace.host.clone())? {
+            return Ok(host);
+        }
+        let team = self.team.get().expect("configured team");
+        let host = self.open_team(storage)?;
+        let (workspace, start) = Self::workspace(
+            &team.user,
+            &team.zone,
+            host.clone(),
+            None,
+            team.chat_replies,
+        )?;
+        self.active
+            .lock()
+            .expect("jury workspace lock")
+            .insert(TEAM, workspace);
+        let _ = start.send(true);
+        Ok(host)
+    }
+
+    fn open_copy(
         &self,
         id: i64,
         generation: &Generation,
         clock: Arc<dyn Clock>,
-    ) -> Result<(Reviewer, watch::Sender<bool>)> {
+    ) -> Result<(Workspace, watch::Sender<bool>)> {
         let storage = UserStorage::new(self.copy_database(generation), clock)?;
+        if id == TEAM {
+            let team = self.team.get().ok_or("team is not configured")?;
+            let host =
+                self.open_demo(storage.with_meeting_worker_from_env()?, self.team_model())?;
+            return Self::workspace(
+                &team.user,
+                &team.zone,
+                host,
+                Some(&generation.name),
+                team.chat_replies,
+            );
+        }
         let model = self.model.clone().with_observer(usage::observer(
             self.database.clone(),
             id.to_string(),
@@ -445,33 +521,50 @@ impl State {
         ));
         let host = self.open_demo(storage, model)?;
         // The replay's workflow actor is local to this DB. Browser state
-        // and sessions are scoped independently to the exact reviewer copy.
-        let user = MockUser::new(demo_starters::ACTOR.into(), host.clone())
-            .with_outbox_scope(&generation.name)
-            .with_time_zone(ZONE.into())?;
+        // and sessions are scoped independently to the exact workspace copy.
+        Self::workspace(
+            demo_starters::ACTOR,
+            ZONE,
+            host,
+            Some(&generation.name),
+            true,
+        )
+    }
+
+    fn workspace(
+        id: &str,
+        zone: &str,
+        host: Arc<UserHost>,
+        generation: Option<&str>,
+        chat_replies: bool,
+    ) -> Result<(Workspace, watch::Sender<bool>)> {
+        let mut user = MockUser::new(id.into(), host.clone()).with_time_zone(zone.into())?;
+        if let Some(generation) = generation {
+            user = user.with_outbox_scope(generation);
+        }
         let (start, mut ready) = watch::channel(false);
         let mut chat_ready = ready.clone();
         let (live, _) = watch::channel(());
-        let workers = [
-            tokio::spawn({
-                let host = host.clone();
-                async move {
-                    if ready.wait_for(|open| *open).await.is_ok() {
-                        host.drive().await;
-                    }
+        let mut workers = vec![tokio::spawn({
+            let host = host.clone();
+            async move {
+                if ready.wait_for(|open| *open).await.is_ok() {
+                    host.drive().await;
                 }
-            }),
-            tokio::spawn({
+            }
+        })];
+        if chat_replies {
+            workers.push(tokio::spawn({
                 let host = host.clone();
                 async move {
                     if chat_ready.wait_for(|open| *open).await.is_ok() {
                         host.drive_chat_replies().await;
                     }
                 }
-            }),
-        ];
+            }));
+        }
         Ok((
-            Reviewer {
+            Workspace {
                 user,
                 host,
                 workers,
@@ -485,10 +578,7 @@ impl State {
         self.generations.join(&generation.name).join("demo.sqlite")
     }
 
-    fn resolve<T>(&self, id: i64, read: impl FnOnce(&Reviewer) -> T) -> Result<Option<T>> {
-        if id <= 0 {
-            return Ok(None);
-        }
+    fn resolve<T>(&self, id: i64, read: impl FnOnce(&Workspace) -> T) -> Result<Option<T>> {
         let mut active = self.active.lock().expect("jury reviewer lock");
         if let Some(reviewer) = active.get(&id) {
             return Ok(Some(read(reviewer)));
@@ -504,7 +594,7 @@ impl State {
             LEGACY_DEMO_START_MS,
             false,
         )?;
-        let (reviewer, start) = self.open_reviewer(id, &generation, clock)?;
+        let (reviewer, start) = self.open_copy(id, &generation, clock)?;
         let value = read(&reviewer);
         active.insert(id, reviewer);
         let _ = start.send(true);
@@ -512,11 +602,19 @@ impl State {
     }
 
     pub(crate) fn user(&self, id: u64) -> Result<Option<(MockUser, watch::Receiver<()>)>> {
-        let Ok(id) = i64::try_from(id) else {
+        let Ok(id @ 1..) = i64::try_from(id) else {
             return Ok(None);
         };
-        self.resolve(id, |reviewer| {
-            (reviewer.user.clone(), reviewer.live.subscribe())
+        self.workspace_user(self.workspace_id(id))
+    }
+
+    pub(crate) fn team_user(&self) -> Result<Option<(MockUser, watch::Receiver<()>)>> {
+        self.workspace_user(TEAM)
+    }
+
+    fn workspace_user(&self, id: i64) -> Result<Option<(MockUser, watch::Receiver<()>)>> {
+        self.resolve(id, |workspace| {
+            (workspace.user.clone(), workspace.live.subscribe())
         })
     }
 

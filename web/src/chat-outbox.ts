@@ -12,6 +12,7 @@ import type { Result } from "./api";
 import type { ProfileAction, ProfileSection } from "./assistant-profile";
 
 export const scopeHeader = "x-cynosure-outbox-scope";
+export const retiredScopeHeader = "x-cynosure-retired-outbox-scope";
 export const actionHeader = "x-cynosure-action-id";
 const remembered = "cynosure.chat.account";
 export const accountHeaders = (scope: string) => ({ [scopeHeader]: scope });
@@ -185,6 +186,17 @@ export function rememberScope(scope: string | null) {
   }
 }
 
+const outboxKey = (scope: string) => `cynosure.chat.outbox.v1:${scope}`;
+
+export function forgetRetiredScope(scope: string | null) {
+  if (!scope || !/^[0-9a-f]{64}$/.test(scope)) return;
+  try {
+    localStorage.removeItem(outboxKey(scope));
+  } catch {
+    // The new generation still uses a different key.
+  }
+}
+
 // Keep the existing key and the original send IDs so an upgrade can resume
 // older message and decision entries. Separate locks protect writes and drains.
 export function chatOutbox(
@@ -192,11 +204,11 @@ export function chatOutbox(
   changed: () => void,
   canDeliver: () => boolean,
   deliver: (entry: Entry) => Promise<Result<unknown>>,
-  accountChanged: () => void,
+  accountChanged: (retired: string | null) => void,
   storageError: (message?: string) => void,
   clock: () => number | undefined,
 ) {
-  const key = `cynosure.chat.outbox.v1:${scope}`;
+  const key = outboxKey(scope);
   let entries: Entry[] = [];
   // Show an answer during the storage lock wait. Delivery reads only the journal.
   const stagedAnswers = new Map<string, Entry>();
@@ -332,7 +344,7 @@ export function chatOutbox(
           const result = await deliver(head);
           if (closed) break;
           if (!result.ok && (result.status === 401 || result.status === 412)) {
-            accountChanged();
+            accountChanged(result.headers?.get(retiredScopeHeader) ?? null);
             break;
           }
           if (

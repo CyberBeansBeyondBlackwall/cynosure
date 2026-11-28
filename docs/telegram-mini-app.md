@@ -95,9 +95,16 @@ time, independent of the reviewer's demo clock.
 
 The bot reads private chat messages using long polling. Run only one
 `getUpdates` consumer and use a bot without a webhook. The reply keyboard opens
-the Mini App, resets the reviewer's copy, or shows help. Reset switches to a
-fresh snapshot copy and ends streams for the previous copy. Reopen the Mini
-App after reset. The service removes retired copies at its next start. The
+the Mini App, resets the demo, or shows help. Reset opens a fresh snapshot
+and starts its clock at 08:30 Moscow time on 10 December. The bot confirms
+after it switches workspaces and ends streams for the previous copy. Invited
+accounts reset their own copies. Mapped Telegram accounts and the browser
+share the team workspace, so resetting it switches all those entry points.
+The configured team database remains on disk. After the first team reset,
+the active team copy is recorded in the jury registry and survives restarts.
+The Mini App reloads on a generation change and discards the previous
+generation's pending actions. The service removes retired copies at its
+next start. The
 bot menu and command registration require no writes for this flow. The
 Telegram path continues to use signed Mini App sessions and the regular
 browser entry point continues through the existing stand proxy.

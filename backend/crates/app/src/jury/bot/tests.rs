@@ -655,3 +655,208 @@ async fn reviewer_clock_follows_its_copy_through_chat_reset_and_reopen() -> Resu
     assert_eq!(open_team()?.clock.now_ms(), team_time);
     Ok(())
 }
+
+fn sign_launch(token: &str, id: i64) -> String {
+    use ring::hmac;
+    let date = now().to_string();
+    let user = json!({"id": id}).to_string();
+    let data = format!("auth_date={date}\nuser={user}");
+    let hash = hmac::sign(&crate::telegram::init_data::key(token), data.as_bytes());
+    let hash: String = hash
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let mut proof = Url::parse(ORIGIN).unwrap();
+    proof
+        .query_pairs_mut()
+        .append_pair("auth_date", &date)
+        .append_pair("user", &user)
+        .append_pair("hash", &hash);
+    proof.query().unwrap().into()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mapped_telegram_reset_switches_the_shared_team_workspace_before_confirming() -> Result<()>
+{
+    use axum::http::{StatusCode, header};
+    use cynosure_contract::chat::{ChatBody, ChatHistory};
+
+    const MAPPED: i64 = 321;
+    const TOKEN: &str = "123:synthetic_fixture";
+    const MARKER: &str = "Проверка сброса";
+    let dir = tempfile::tempdir()?;
+    let mut state = fixture(dir.path())?;
+    state.wall_clock = Arc::new(DemoClock::fixed_rfc3339("2026-11-28T09:00:00Z")?);
+    let start = crate::demo_clock::START_MS;
+    let seed = crate::chat::ChatStore::open(&state.snapshot)?.publish(
+        "morning/reset-fixture",
+        start - 30 * 60_000,
+        ChatBody::Morning {
+            date: "2026-12-10".into(),
+            time_zone: "Europe/Moscow".into(),
+            pages: vec![],
+            done: vec![],
+            day: vec![],
+            day_groups: vec![],
+            summary: None,
+        },
+        None,
+        &[],
+    )?;
+    let team_db = dir.path().join("team.sqlite");
+    std::fs::copy(&state.snapshot, &team_db)?;
+    crate::workflow_repo::copy_if_present(&state.snapshot, &team_db)?;
+    let storage = || UserStorage::new(&team_db, Arc::new(DemoClock::System));
+    let team = || crate::jury::Team {
+        user: demo_starters::ACTOR.into(),
+        zone: "Europe/Moscow".into(),
+        chat_replies: false,
+    };
+    let host = state.start_team(storage()?, team())?;
+    let state = Arc::new(state);
+    let browser = crate::MockUser::new(demo_starters::ACTOR.into(), host);
+    let app = crate::web::jury_fixture_router(
+        state.clone(),
+        browser,
+        PathBuf::new(),
+        ORIGIN.into(),
+        TOKEN,
+        MAPPED as u64,
+    )?;
+    let requests = Requests::default();
+    let app = app.route(
+        "/fake-bot/{method}",
+        post(mock).with_state(requests.clone()),
+    );
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+    let url = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let bot = Bot::new(Url::parse(&format!("{url}/fake-bot/"))?, ORIGIN)?;
+    let usage = Usage::new(state.database.clone(), "fixture-key", "1")?;
+    let client = Client::new();
+    let proof = sign_launch(TOKEN, MAPPED);
+    let exchange = || {
+        client
+            .post(format!("{url}/telegram/session"))
+            .header(header::HOST, "example.test")
+            .header(header::ORIGIN, ORIGIN)
+            .json(&json!({"init_data":proof}))
+    };
+    let read = |path: &str| {
+        client
+            .get(format!("{url}{path}"))
+            .header(header::HOST, "example.test")
+    };
+    let response = exchange().send().await?.error_for_status()?;
+    let cookie = response.headers()[header::SET_COOKIE]
+        .to_str()?
+        .split(';')
+        .next()
+        .unwrap();
+    let mini = || read("/telegram/api/chat").header(header::COOKIE, cookie);
+    let old_scope =
+        mini().send().await?.error_for_status()?.headers()["x-cynosure-outbox-scope"].clone();
+    let send = || {
+        client
+            .post(format!("{url}/telegram/api/chat"))
+            .header(header::HOST, "example.test")
+            .header(header::ORIGIN, ORIGIN)
+            .header(header::COOKIE, cookie)
+            .header("x-cynosure-outbox-scope", old_scope.clone())
+            .json(&json!({"text": MARKER, "reply_to": null, "scenario_revision": null}))
+    };
+    send().send().await?.error_for_status()?;
+    let initial: ChatHistory = read("/api/chat")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert!(
+        initial
+            .messages
+            .iter()
+            .any(|message| matches!(&message.body, ChatBody::User { text, .. } if text == MARKER))
+    );
+    let mut events = read("/telegram/api/chat/events")
+        .header(header::COOKIE, cookie)
+        .send()
+        .await?
+        .error_for_status()?
+        .bytes_stream();
+    assert!(futures_util::StreamExt::next(&mut events).await.is_some());
+
+    bot.accept_update(
+        &state,
+        &usage,
+        serde_json::from_value(update(1, MAPPED, RESET))?,
+    )
+    .await?;
+    {
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].1["text"],
+            "Ваше демо сброшено до утра 10 декабря. Откройте Cynosure заново."
+        );
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while futures_util::StreamExt::next(&mut events).await.is_some() {}
+    })
+    .await?;
+    let old = mini().send().await?;
+    assert_eq!(old.status(), StatusCode::PRECONDITION_FAILED);
+    assert_eq!(old.headers()["x-cynosure-retired-outbox-scope"], old_scope);
+    assert_eq!(exchange().send().await?.status(), StatusCode::UNAUTHORIZED);
+    let reopened = exchange()
+        .header(header::COOKIE, cookie)
+        .send()
+        .await?
+        .error_for_status()?;
+    assert_eq!(
+        reopened.headers()["x-cynosure-retired-outbox-scope"],
+        old_scope
+    );
+    assert_eq!(
+        send().send().await?.status(),
+        StatusCode::PRECONDITION_FAILED
+    );
+
+    let fresh = mini().send().await?.error_for_status()?;
+    let fresh_scope = fresh.headers()["x-cynosure-outbox-scope"].clone();
+    assert_ne!(fresh_scope, old_scope);
+    assert_eq!(fresh.headers()["x-cynosure-now-ms"], start.to_string());
+    let fresh: ChatHistory = fresh.json().await?;
+    assert!(fresh.messages.contains(&seed));
+    assert!(
+        !fresh
+            .messages
+            .iter()
+            .any(|message| matches!(&message.body, ChatBody::User { text, .. } if text == MARKER))
+    );
+    let browser = read("/api/chat").send().await?.error_for_status()?;
+    assert_eq!(browser.headers()["x-cynosure-outbox-scope"], fresh_scope);
+    assert_eq!(
+        browser.json::<ChatHistory>().await?.messages,
+        fresh.messages
+    );
+
+    server.abort();
+    let _ = server.await;
+    drop(state);
+    let restarted = State::open(
+        dir.path().join("jury"),
+        dir.path().join("snapshot.sqlite"),
+        "/usr/bin/git".into(),
+        OpenAiThink::new("http://127.0.0.1:1", "fixture", None)?,
+        2,
+        vec![],
+        meeting_protocol::MeetingPackage::parse(include_str!(
+            "../../../tests/fixtures/meeting.json"
+        ))?,
+    )?;
+    let host = restarted.start_team(storage()?, team())?;
+    assert_eq!(host.chat.history(None, 10)?.messages, fresh.messages);
+    Ok(())
+}

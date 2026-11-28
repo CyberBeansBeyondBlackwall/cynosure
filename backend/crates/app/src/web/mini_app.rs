@@ -25,6 +25,7 @@ use tower_http::{services::ServeDir, set_header::SetResponseHeaderLayer};
 use super::{MockUser, WebError, WebResult, access::PublicOrigin};
 use crate::telegram::init_data::{self, MAX_AGE, MAX_INIT_DATA};
 
+const RETIRED_SCOPE: &str = "x-cynosure-retired-outbox-scope";
 const COOKIE: &str = "__Secure-cynosure-telegram";
 const SESSION_TTL: u64 = 3600;
 const CAPACITY: usize = 1024;
@@ -75,27 +76,32 @@ impl MiniApp {
         }
     }
 
-    pub(super) fn enable_jury(&mut self, jury: Arc<crate::jury::State>) {
+    pub(super) fn enable_jury(&mut self, jury: Arc<crate::jury::State>) -> crate::Result<()> {
+        jury.set_mapped(self.mapping.keys().copied())?;
         self.jury = Some(jury);
+        Ok(())
+    }
+
+    pub(super) fn jury(&self) -> Option<Arc<crate::jury::State>> {
+        self.jury.clone()
     }
 
     fn account(&self, id: u64, users: &Users) -> WebResult<Option<Account>> {
-        if let Some(mapped) = self.mapping.get(&id) {
-            return Ok(users
-                .get(mapped)
-                .cloned()
-                .map(|user| Account { user, live: None }));
+        if let Some(jury) = &self.jury {
+            return Ok(jury
+                .user(id)
+                .map_err(|_| unavailable())?
+                .map(|(user, live)| Account {
+                    user,
+                    live: Some(live),
+                }));
         }
-        let Some(jury) = &self.jury else {
-            return Ok(None);
-        };
-        Ok(jury
-            .user(id)
-            .map_err(|_| unavailable())?
-            .map(|(user, live)| Account {
-                user,
-                live: Some(live),
-            }))
+        Ok(self
+            .mapping
+            .get(&id)
+            .and_then(|mapped| users.get(mapped))
+            .cloned()
+            .map(|user| Account { user, live: None }))
     }
 
     pub(super) fn all_mapped_users(&self, provisioned: impl Fn(&str) -> bool) -> bool {
@@ -187,17 +193,17 @@ async fn exchange(
         start_param: proof.start_param,
     })
     .into_response();
+    let scope = account.user.outbox_scope;
     if store.redeemed.contains_key(&proof.hash) {
         // Reload/retry only from the browser that already holds this session.
         let session = cookie(&headers)
-            .and_then(|id| store.sessions.get(id))
+            .and_then(|id| store.sessions.get_mut(id))
             .ok_or_else(denied)?;
-        if session.proof != proof.hash
-            || session.scope != account.user.outbox_scope
-            || session.telegram_id != proof.telegram_id
-        {
+        if session.proof != proof.hash || session.telegram_id != proof.telegram_id {
             return Err(denied());
         }
+        retire_scope(&mut response, session, proof.telegram_id, &scope);
+        session.scope = scope;
         return Ok(response);
     }
     // Never evict a live redemption to admit another proof. Sessions and
@@ -220,8 +226,8 @@ async fn exchange(
     let set_cookie = format!(
         "{COOKIE}={id}; Max-Age={SESSION_TTL}; Path=/telegram; Secure; HttpOnly; SameSite=Lax"
     );
-    if let Some(old) = cookie(&headers) {
-        store.sessions.remove(old);
+    if let Some(old) = cookie(&headers).and_then(|id| store.sessions.remove(id)) {
+        retire_scope(&mut response, &old, proof.telegram_id, &scope);
     }
     store
         .redeemed
@@ -230,7 +236,7 @@ async fn exchange(
         id,
         Session {
             telegram_id: proof.telegram_id,
-            scope: account.user.outbox_scope,
+            scope,
             expires: now.saturating_add(SESSION_TTL),
             proof: proof.hash,
         },
@@ -242,11 +248,35 @@ async fn exchange(
     Ok(response)
 }
 
-async fn authenticate(
-    (app, users): (MiniApp, Users),
-    mut request: Request,
+fn retire_scope(response: &mut Response, session: &Session, id: u64, scope: &HeaderValue) {
+    if session.telegram_id == id && session.scope != scope {
+        response
+            .headers_mut()
+            .insert(RETIRED_SCOPE, session.scope.clone());
+    }
+}
+
+pub(super) async fn select_team(
+    jury: Arc<crate::jury::State>,
+    request: Request,
     next: Next,
 ) -> Response {
+    let Ok(Some((user, live))) = jury.team_user() else {
+        return unavailable().into_response();
+    };
+    serve_account(
+        Account {
+            user,
+            live: Some(live),
+        },
+        request,
+        next,
+        None,
+    )
+    .await
+}
+
+async fn authenticate((app, users): (MiniApp, Users), request: Request, next: Next) -> Response {
     let now = (app.wall_time)();
     let Some((id, scope, remaining)) = cookie(request.headers()).and_then(|id| {
         let store = app.store.lock().ok()?;
@@ -261,10 +291,25 @@ async fn authenticate(
     };
     let account = match app.account(id, &users) {
         Ok(Some(account)) if account.user.outbox_scope == scope => account,
-        Ok(_) => return denied().into_response(),
+        Ok(Some(_)) => {
+            let mut response =
+                WebError(StatusCode::PRECONDITION_FAILED, "demo was reset").into_response();
+            response.headers_mut().insert(RETIRED_SCOPE, scope);
+            return response;
+        }
+        Ok(None) => return denied().into_response(),
         Err(err) => return err.into_response(),
     };
     let deadline = tokio::time::Instant::now() + Duration::from_secs(remaining);
+    serve_account(account, request, next, Some(deadline)).await
+}
+
+async fn serve_account(
+    account: Account,
+    mut request: Request,
+    next: Next,
+    deadline: Option<tokio::time::Instant>,
+) -> Response {
     request.extensions_mut().insert(account.user);
     let response = next.run(request).await;
     // A client cannot keep either event stream open beyond session expiry.
@@ -283,7 +328,12 @@ async fn authenticate(
                 }
             };
             tokio::select! {
-                _ = tokio::time::sleep_until(deadline) => (),
+                _ = async {
+                    match deadline {
+                        Some(deadline) => tokio::time::sleep_until(deadline).await,
+                        None => std::future::pending().await,
+                    }
+                } => (),
                 _ = reset => (),
             }
         });

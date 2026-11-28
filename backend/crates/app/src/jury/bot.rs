@@ -196,6 +196,7 @@ impl Bot {
     }
 
     async fn handle(&self, state: &State, id: i64, text: &str) -> Result<Option<Answer>> {
+        let workspace = state.workspace_id(id);
         match text {
             RESET => {
                 return Ok(Some(if state.reset(id)? {
@@ -206,7 +207,7 @@ impl Bot {
             }
             HELP => {
                 return Ok(Some(
-                    if id == ADMIN || state.resolve(id, |_| ())?.is_some() {
+                    if id == ADMIN || state.resolve(workspace, |_| ())?.is_some() {
                         Answer::Guide
                     } else {
                         Answer::Greeting
@@ -229,11 +230,11 @@ impl Bot {
         } else {
             text
         };
-        if id == ADMIN {
+        if id == ADMIN || workspace != id {
             return Ok(Some(Answer::Guide));
         }
         if command == "/start" && code.is_empty() {
-            return Ok(Some(if state.resolve(id, |_| ())?.is_some() {
+            return Ok(Some(if state.resolve(workspace, |_| ())?.is_some() {
                 Answer::Guide
             } else {
                 Answer::Greeting

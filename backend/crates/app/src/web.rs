@@ -186,7 +186,13 @@ fn build_router(
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-store"),
         ));
-    let browser_api = api.clone().layer(axum::Extension(browser));
+    let jury = telegram.as_ref().and_then(mini_app::MiniApp::jury);
+    let browser_api = match jury.clone() {
+        Some(jury) => api.clone().layer(middleware::from_fn(move |req, next| {
+            mini_app::select_team(jury.clone(), req, next)
+        })),
+        None => api.clone().layer(axum::Extension(browser)),
+    };
     let browser = Router::new()
         .nest("/api", browser_api)
         .fallback_service(ServeDir::new(assets.clone()));
@@ -199,7 +205,15 @@ fn build_router(
     match telegram {
         Some(tg) => browser.nest(
             "/telegram",
-            tg.router(api, assets.join("telegram"), Arc::new(users)),
+            tg.router(
+                api,
+                assets.join("telegram"),
+                Arc::new(if jury.is_some() {
+                    HashMap::new()
+                } else {
+                    users
+                }),
+            ),
         ),
         None => browser,
     }
@@ -339,4 +353,27 @@ fn profile_routes() -> Router {
             get(preferences::notice),
         );
     routes
+}
+
+#[cfg(test)]
+pub(crate) fn jury_fixture_router(
+    jury: Arc<crate::jury::State>,
+    browser: MockUser,
+    assets: PathBuf,
+    origin: String,
+    token: &str,
+    mapped: u64,
+) -> crate::Result<Router> {
+    let origin = access::PublicOrigin::parse(origin)?;
+    let mut telegram =
+        mini_app::MiniApp::new(origin.clone(), token, [(mapped, browser.id.clone())].into());
+    telegram.enable_jury(jury)?;
+    Ok(build_router(
+        browser,
+        assets,
+        Some(origin),
+        Some(telegram),
+        HashMap::new(),
+        None,
+    ))
 }
