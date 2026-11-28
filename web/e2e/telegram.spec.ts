@@ -94,8 +94,9 @@ async function bridge(page: Page, legacy = false) {
       const events = new Map();
       const app = { initData: ${JSON.stringify(init)}, initDataUnsafe: { start_param: 'm_${compact(uuid(99))}', user: { id: 99 } }, colorScheme: 'light', ready() {} };
       window.Telegram = { WebApp: app };
-      window.telegramTest = { call: (name) => events.get(name)?.(), shown: false, count: () => events.size };
+      window.telegramTest = { call: (name) => events.get(name)?.(), shown: false, count: () => events.size, swipeCalls: 0 };
       if (!${legacy}) Object.assign(app, {
+        disableVerticalSwipes() { window.telegramTest.swipeCalls++; },
         viewportStableHeight: 760,
         safeAreaInset: { top: 21, bottom: 19, left: 5, right: 7 },
         contentSafeAreaInset: { top: 40, bottom: 11, left: 3, right: 5 },
@@ -370,6 +371,130 @@ test("Telegram theme, safe viewport and native back reuse the nested sheet", asy
     window.dispatchEvent(new PageTransitionEvent("pagehide")),
   );
   expect(await bridgeCall(page, "back")).toEqual({ shown: false, count: 0 });
+});
+
+test("Telegram touch sheets share gestures with their native scroller", async ({
+  page,
+  context,
+}) => {
+  await bridge(page);
+  await api(page, "/telegram");
+  await page.route("**/telegram/session", (r) =>
+    r.fulfill({ json: { start_param: null }, headers: cookie }),
+  );
+  await page.route("**/telegram/api/entity-profile?*", (r) =>
+    r.fulfill({
+      json: {
+        ...profile(false),
+        facts: Array.from({ length: 50 }, (_, i) =>
+          line(`Синтетическая заметка ${i + 1} для проверки прокрутки`),
+        ),
+      },
+    }),
+  );
+  await page.goto("/telegram/");
+  const trigger = page.getByRole("button", { name: "Первая карточка" });
+  await trigger.tap();
+  expect(
+    await page.evaluate(() => Reflect.get(window, "telegramTest").swipeCalls),
+  ).toBe(1);
+
+  const sheet = page.getByRole("dialog");
+  const scroll = sheet.locator(".chat-sheet-scroll");
+  const title = sheet.getByRole("heading", { name: "Первый профиль" });
+  const thread = page.locator(".chat-thread");
+  await expect(title).toBeVisible();
+  await expect(scroll).toHaveCSS("overscroll-behavior-y", "contain");
+  await sheet.getByText("Подробнее", { exact: true }).tap();
+  await sheet.getByText("ещё 47", { exact: true }).tap();
+  await scroll.evaluate((el) => {
+    el.scrollTop = 0;
+  });
+  await sheet.evaluate((el) =>
+    Promise.all(el.getAnimations().map((a) => a.finished)),
+  );
+  await expect
+    .poll(() => scroll.evaluate((el) => el.scrollHeight - el.clientHeight))
+    .toBeGreaterThan(160);
+  const originalThreadScroll = await thread.evaluate((el) => el.scrollTop);
+  const top = async () => (await sheet.boundingBox())?.y;
+  const medium = await top();
+  expect(medium).toBeCloseTo(350, 0);
+  const cdp = await context.newCDPSession(page);
+  const touchAt = async (where: "header" | "body") => {
+    const box = await (where === "header" ? title : scroll).boundingBox();
+    if (!box) throw new Error("Missing touch surface");
+    const x = Math.round(box.x + box.width / 2);
+    const y = Math.round(box.y + (where === "header" ? box.height / 2 : 110));
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ x, y }],
+    });
+    return {
+      async move(dy: number) {
+        await cdp.send("Input.dispatchTouchEvent", {
+          type: "touchMove",
+          touchPoints: [{ x, y: y + dy }],
+        });
+      },
+      async end() {
+        await cdp.send("Input.dispatchTouchEvent", {
+          type: "touchEnd",
+          touchPoints: [],
+        });
+      },
+    };
+  };
+
+  // Upward drags in scrollable content scroll it. A downward drag that
+  // starts below the top keeps scrolling even when it reaches the top.
+  const up = await touchAt("body");
+  for (const distance of [-20, -60, -100]) await up.move(distance);
+  await up.end();
+  await expect
+    .poll(() => scroll.evaluate((el) => el.scrollTop))
+    .toBeGreaterThan(0);
+  await scroll.evaluate((el) => {
+    el.scrollTop = 40;
+  });
+  const down = await touchAt("body");
+  for (const distance of [22, 60, 135]) await down.move(distance);
+  await down.end();
+  await expect.poll(() => scroll.evaluate((el) => el.scrollTop)).toBe(0);
+  expect(await top()).toBe(medium);
+  expect(await thread.evaluate((el) => el.scrollTop)).toBe(
+    originalThreadScroll,
+  );
+
+  const short = await touchAt("body");
+  for (const distance of [3, 6, 15, 22]) await short.move(distance);
+  expect(await top()).toBeCloseTo(372, 0);
+  await short.end();
+  await expect.poll(top).toBe(medium);
+
+  const expand = await touchAt("header");
+  await expand.move(-55);
+  expect(await top()).toBeCloseTo(295, 0);
+  await expand.move(-140);
+  await expand.end();
+  await expect.poll(top).toBe(85);
+
+  const flick = await touchAt("body");
+  await flick.move(75);
+  await flick.end();
+  await expect(sheet).toHaveCount(0);
+
+  await trigger.tap();
+  await expect(title).toBeVisible();
+  await sheet.evaluate((el) =>
+    Promise.all(el.getAnimations().map((a) => a.finished)),
+  );
+  const threshold = await touchAt("body");
+  await threshold.move(125);
+  // Release after the flick window so distance alone decides dismissal.
+  await page.waitForTimeout(125);
+  await threshold.end();
+  await expect(sheet).toHaveCount(0);
 });
 
 for (const touch of [true, false]) {

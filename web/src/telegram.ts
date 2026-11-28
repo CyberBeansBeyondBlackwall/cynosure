@@ -22,6 +22,8 @@ type Bridge = {
   offEvent?: (event: BridgeEvent, run: () => void) => void;
   BackButton?: BackButton;
   ready?: () => void;
+  isVersionAtLeast?: (version: string) => boolean;
+  disableVerticalSwipes?: () => void;
 };
 
 const toUuid = (hex: string) =>
@@ -91,6 +93,8 @@ export async function openTelegram() {
   };
   syncTheme();
   syncLayout();
+  if (bridge.isVersionAtLeast?.("7.7") !== false)
+    bridge.disableVerticalSwipes?.();
   bridge.ready?.();
   const verified =
     typeof bridge.initData === "string" && bridge.initData

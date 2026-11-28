@@ -981,6 +981,7 @@ button.todo-drop {
   max-height: var(--sheet-large);
   padding: 0;
   overflow: hidden;
+  overscroll-behavior: contain;
   border: 0;
   border-radius: 0;
   color: var(--ink);

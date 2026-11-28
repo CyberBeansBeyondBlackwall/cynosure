@@ -103,7 +103,7 @@ import {
   scenarioList,
   scenarioTitle,
 } from "./scenario-views";
-import { sheetHandle, sheetStack } from "./sheet-stack";
+import { sheetGestures, sheetStack } from "./sheet-stack";
 import { slashComposer } from "./slash-menu";
 import { alert, button } from "./ui";
 import { apiPath, inTelegram } from "./web-context";
@@ -759,7 +759,7 @@ export function mountChat(
     if (modal?.hasAttribute("data-fixed"))
       titleElement()?.focus({ preventScroll: true });
   }
-  const grip = sheetHandle(requestDismiss);
+  const gestures = sheetGestures(requestDismiss);
   function requestDismiss() {
     if (sheet?.kind === "offer") void saveRule("ask");
     else if (!ruleBusy && !preferencesBusy) dismiss();
@@ -1263,12 +1263,14 @@ export function mountChat(
           "data-enter": playEnter && fixed,
         },
         on: {
+          ...gestures.on,
           cancel: (event: Event) => {
             event.preventDefault();
             if (parent) back();
             else requestDismiss();
           },
           click: (event: MouseEvent) => {
+            if (gestures.consumeClick(event)) return;
             if (event.target !== event.currentTarget) return;
             const rect = (
               event.currentTarget as HTMLElement
@@ -1285,7 +1287,9 @@ export function mountChat(
       },
       [
         h("div.chat-sheet-content", [
-          grip(),
+          h("div.chat-sheet-grip", { attrs: { "aria-hidden": "true" } }, [
+            h("div.chat-sheet-handle"),
+          ]),
           h("div.chat-sheet-nav", previous ? [previous] : []),
           h("div.chat-sheet-scroll", { key: pageKeys.get(open) }, [
             h("h2#chat-sheet-title", { attrs: { tabindex: -1 } }, title),
