@@ -110,16 +110,19 @@ impl Demo {
         let host = &self.host;
         // Configure through the scheduler, while the replay clock is still
         // before the occurrence. Do not run general chat reconciliation yet.
-        let schedule = assignment_followup::create_digest_schedule(host, CADENCE.into()).await?;
-        for _ in 0..8 {
-            if matches!(host.status(&schedule).await?, Status::Completed { .. }) {
-                break;
+        if host.demo_starters.is_none() {
+            let schedule =
+                assignment_followup::create_digest_schedule(host, CADENCE.into()).await?;
+            for _ in 0..8 {
+                if matches!(host.status(&schedule).await?, Status::Completed { .. }) {
+                    break;
+                }
+                host.tick_scheduler().await?;
+                host.poll_run(&schedule).await?;
             }
-            host.tick_scheduler().await?;
-            host.poll_run(&schedule).await?;
-        }
-        if !matches!(host.status(&schedule).await?, Status::Completed { .. }) {
-            return Err("could not configure the morning schedule".into());
+            if !matches!(host.status(&schedule).await?, Status::Completed { .. }) {
+                return Err("could not configure the morning schedule".into());
+            }
         }
 
         if self.import_pending {
@@ -182,8 +185,12 @@ impl Demo {
     }
 
     fn router(self: &Arc<Self>, assets: PathBuf) -> Result<axum::Router> {
-        let user = MockUser::new(uuid::Uuid::new_v4().to_string(), self.host.clone())
-            .with_time_zone(ZONE.into())?;
+        let actor = if self.host.demo_starters.is_some() {
+            crate::demo_starters::ACTOR.into()
+        } else {
+            uuid::Uuid::new_v4().to_string()
+        };
+        let user = MockUser::new(actor, self.host.clone()).with_time_zone(ZONE.into())?;
         Ok(crate::web::with_live_morning(user, assets, self.clone()))
     }
 }
@@ -291,6 +298,12 @@ pub async fn run_checkpoint(db: &Path, port: u16) -> Result<()> {
     let clock = morning_clock()?;
     let model = Arc::new(ChatGptThink::new(MODEL)?);
     let storage = morning_storage(db, &clock, model)?;
+    let regular_day = crate::demo_starters::is_regular_day(db)?;
+    let storage = if regular_day {
+        crate::demo_starters::configure(storage)?
+    } else {
+        storage
+    };
     let host = UserHost::open_ingestion(&storage, Arc::new(SettledMail), 1)?;
     let pages = host.chat.pending_pages()?;
     let authorities = host.list_mail_decisions(64).await?;

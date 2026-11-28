@@ -119,6 +119,12 @@ struct Plan {
 
 #[derive(Serialize, Deserialize)]
 enum Intent {
+    ArchiveNewsletter,
+    MoveMeeting {
+        meeting: EntityId,
+        requested: String,
+    },
+    CollectStatus(String),
     Join {
         authority: MailDecisionRef,
         comparison: String,
@@ -191,6 +197,36 @@ impl Ingestion {
             think: MemoryThink::open(model, reader, steps)?,
             db: Mutex::new(db),
         })
+    }
+
+    pub(crate) fn starter_effect(
+        &self,
+        source: &str,
+    ) -> Result<Option<crate::demo_starters::MailEffect>> {
+        use crate::demo_starters::MailEffect;
+        use rusqlite::OptionalExtension;
+        let db = self.db.lock().expect("mail ingestion db");
+        let plan: Option<String> = db
+            .query_row(
+                "SELECT plan FROM mail_ingestion_v1 WHERE source=?1 AND status='applied'",
+                [source],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(
+            match plan
+                .map(|plan| serde_json::from_str::<Plan>(&plan))
+                .transpose()?
+                .map(|p| p.intent)
+            {
+                Some(Intent::ArchiveNewsletter) => Some(MailEffect::Archive),
+                Some(Intent::MoveMeeting { meeting, requested }) => {
+                    Some(MailEffect::Move { meeting, requested })
+                }
+                Some(Intent::CollectStatus(message)) => Some(MailEffect::Status(message)),
+                _ => None,
+            },
+        )
     }
 
     pub(crate) async fn dispatch(&self, host: &UserHost) -> Result<()> {
@@ -349,7 +385,7 @@ impl Ingestion {
             let observed = self
                 .think
                 .run_observed_recovering(
-                    request(cmd.invocation(), event),
+                    request(cmd.invocation(), event, host.demo_starters.is_some()),
                     ObservedOptions {
                         find_open_mail_decisions: Some(Arc::new(move |query| {
                             // A neutral browse, not a join heuristic. Search terms only
@@ -498,6 +534,12 @@ impl Ingestion {
         Ok(match plan.intent {
             Intent::Join { .. } => outcome(event, "joined", "", false),
             Intent::Decision(msg) => outcome(event, "decision", &msg, true),
+            Intent::ArchiveNewsletter | Intent::CollectStatus(_) | Intent::MoveMeeting { .. } => {
+                outcome(event, "record", "", false)
+            }
+            Intent::Starter(_) if host.demo_starters.is_some() => {
+                outcome(event, "uncertain", "", false)
+            }
             Intent::Starter(msg) => outcome(
                 event,
                 "starter_review",
@@ -551,7 +593,7 @@ fn decision_row(
     }))
 }
 
-fn request(invocation: &InvocationRef, event: &Bindings) -> ThinkRequest {
+fn request(invocation: &InvocationRef, event: &Bindings, regular_day: bool) -> ThinkRequest {
     let response = Type::Record(
         [
             ("summary".into(), Type::Text),
@@ -574,7 +616,13 @@ fn request(invocation: &InvocationRef, event: &Bindings) -> ThinkRequest {
     ThinkRequest {
         invocation: invocation.clone(),
         spec: ThinkSpec {
-            task: TASK.into(),
+            task: if regular_day {
+                format!(
+                    "{TASK} The manager already accepted starter scenarios. Never emit starter. Use archive_newsletter for unsolicited newsletters and promotions (reference null). Use collect_status for a colleague reporting a work status without requesting a decision, signature or direct reply (reference null); describe the status in message. Use move_internal_meeting for a participant's explicit request to move an internal meeting to a specific new time. Reference the exact Meeting entity ID returned by successful memory lookup. Put only the resolved RFC3339 new start (Moscow +03:00) in message. Resolve relative dates using the delivery date and the matched calendar event. If the meeting or new time is unclear, use uncertain. Keep decision and task handling for consequential requests. To detect repeats, browse further if the first page has no match. Compare the full body and material terms of similar letters."
+                )
+            } else {
+                TASK.into()
+            },
             inputs: event_port(),
             response,
             effort: None,
@@ -639,6 +687,20 @@ fn validate(
         },
         ("decision", None) if !message.is_empty() => Intent::Decision(message.into()),
         ("starter", None) if !message.is_empty() => Intent::Starter(message.into()),
+        ("move_internal_meeting", Some(id)) if host.demo_starters.is_some() => {
+            let meeting = EntityId(id.into());
+            if !entities.contains(&meeting) || DateTime::parse_from_rfc3339(message).is_err() {
+                return Err(reject("move_requires_observed_meeting_and_exact_time"));
+            }
+            Intent::MoveMeeting {
+                meeting,
+                requested: message.into(),
+            }
+        }
+        ("archive_newsletter", None) if host.demo_starters.is_some() => Intent::ArchiveNewsletter,
+        ("collect_status", None) if host.demo_starters.is_some() && !message.is_empty() => {
+            Intent::CollectStatus(message.into())
+        }
         ("manager_reply" | "manager_signature", Some(id))
             if id == source
                 && sources.contains(id)
@@ -674,7 +736,14 @@ fn validate(
         {
             return Err(reject("invalid_or_unobserved_mail_link"));
         }
-        links.insert((kind.into(), id));
+        if reader
+            .slot_entity(&id)
+            .ok()
+            .flatten()
+            .is_some_and(|target| effects::link_matches_type(kind, &target))
+        {
+            links.insert((kind.into(), id));
+        }
     }
     if links
         .iter()

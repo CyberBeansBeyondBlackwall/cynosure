@@ -317,6 +317,29 @@ impl ChatStore {
         })
     }
 
+    pub(crate) fn accept_onboarding_workflow(
+        &self,
+        actor: &str,
+        at: i64,
+        shown: &WorkflowSnapshot,
+        checked: &CheckedFlow,
+    ) -> Result<()> {
+        self.write(|db| {
+            if latest(db, actor, &shown.version.name)?.is_none() {
+                record(
+                    db,
+                    actor,
+                    at,
+                    shown,
+                    "enable",
+                    None,
+                    Some(&checked.flow.trigger),
+                )?;
+            }
+            Ok(())
+        })
+    }
+
     pub(crate) fn enabled_workflow(
         &self,
         actor: &str,

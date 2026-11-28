@@ -1200,3 +1200,91 @@ async fn chronological_ingestion_settles_past_long_shared_reply_history() -> Res
     assert_eq!(applied, LETTERS as i64);
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn regular_day_runs_accepted_mail_scenarios_without_proposals() -> Result<()> {
+    use cynosure_contract::think::ThinkRequest;
+    use cynosure_llm_client::{ModelStep, Step, StepFuture, ToolMode, ToolTurn};
+
+    struct Classify;
+    impl ModelStep for Classify {
+        fn step<'a>(
+            &'a self,
+            request: &'a ThinkRequest,
+            _: &'a [ToolTurn],
+            _: ToolMode,
+        ) -> StepFuture<'a> {
+            Box::pin(async move {
+                let Value::Record(event) = &request.inputs["event"] else {
+                    panic!("expected mail event");
+                };
+                let kind = if event["id"] == text("end") {
+                    "collect_status"
+                } else {
+                    "archive_newsletter"
+                };
+                Ok(Step::Final(Value::Record(
+                    [
+                        ("summary".into(), text("Synthetic update")),
+                        ("links".into(), Value::List(vec![])),
+                        (
+                            "intent".into(),
+                            Value::Record(
+                                [
+                                    ("kind".into(), text(kind)),
+                                    ("message".into(), text("Test status collected")),
+                                    ("reference".into(), Value::Optional(None)),
+                                ]
+                                .into(),
+                            ),
+                        ),
+                    ]
+                    .into(),
+                )))
+            })
+        }
+    }
+
+    let temp = tempfile::tempdir()?;
+    let archive = temp.path().join("synthetic.zip");
+    let db = temp.path().join("replay.sqlite");
+    replay_archive(&archive, Some(&REPLAY_MAIL.replace("2031-", "2026-")));
+    let first =
+        crate::triage::replay::run_regular_day(&archive, &db, Arc::new(Classify), 3).await?;
+    assert_eq!(
+        (first.letters_released, first.open_mail_authorities),
+        (4, 0)
+    );
+    let resumed =
+        crate::triage::replay::run_regular_day(&archive, &db, Arc::new(Classify), 3).await?;
+    assert_eq!(resumed.letters_released, 0);
+
+    let conn = rusqlite::Connection::open(db)?;
+    let count = |sql: &str| -> Result<i64> { Ok(conn.query_row(sql, [], |r| r.get(0))?) };
+    assert_eq!(
+        count("SELECT count(*) FROM authored_activation WHERE action='enable'")?,
+        4
+    );
+    assert_eq!(count("SELECT count(*) FROM authored_proposal")?, 0);
+    assert_eq!(count("SELECT count(*) FROM authored_run_pin")?, 10);
+    assert_eq!(count("SELECT count(*) FROM scheduler_schedules")?, 2);
+    assert_eq!(
+        count("SELECT count(*) FROM demo_simulated_mail_effect WHERE disposition='archived'")?,
+        3
+    );
+    assert_eq!(
+        count(
+            "SELECT count(*) FROM demo_simulated_mail_effect WHERE disposition='status_collected'"
+        )?,
+        1
+    );
+    assert_eq!(
+        count("SELECT count(*) FROM messages WHERE plugin='automation-effects'")?,
+        4
+    );
+    assert_eq!(
+        count("SELECT count(*) FROM chat_event WHERE pending > 0")?,
+        0
+    );
+    Ok(())
+}

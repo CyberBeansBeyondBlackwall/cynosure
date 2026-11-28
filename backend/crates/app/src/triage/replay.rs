@@ -101,6 +101,34 @@ pub async fn run_with_repeat_visibility(
     max_steps: u32,
     diagnose_repeat_visibility: bool,
 ) -> Result<Report> {
+    run_configured(
+        archive,
+        db,
+        model,
+        max_steps,
+        diagnose_repeat_visibility,
+        false,
+    )
+    .await
+}
+
+pub async fn run_regular_day(
+    archive: &Path,
+    db: &Path,
+    model: Arc<dyn ModelStep>,
+    max_steps: u32,
+) -> Result<Report> {
+    run_configured(archive, db, model, max_steps, true, true).await
+}
+
+async fn run_configured(
+    archive: &Path,
+    db: &Path,
+    model: Arc<dyn ModelStep>,
+    max_steps: u32,
+    diagnose_repeat_visibility: bool,
+    regular_day: bool,
+) -> Result<Report> {
     let db = std::path::absolute(db)?;
     prepare_db(&db)
         .map_err(|_| "cannot open replay state; use a new or existing replay-only DB")?;
@@ -109,10 +137,18 @@ pub async fn run_with_repeat_visibility(
     {
         return Err("replay has a terminal ingestion failure; normal replay will not advance (an eligible pre-plan failure requires explicit frontier retry)".into());
     }
+    if !regular_day && crate::demo_starters::is_regular_day(&db)? {
+        return Err("resume this replay with --regular-day".into());
+    }
     let clock = Arc::new(ReplayClock(AtomicI64::new(millis(
         datetime!(2026-12-07 0:00 +03:00),
     ))));
     let storage = UserStorage::new(db, clock.clone())?;
+    let storage = if regular_day {
+        crate::demo_starters::configure(storage)?
+    } else {
+        storage
+    };
     demo_import::import_static_with_storage(archive, &storage)
         .await
         .map_err(|_| "replay static import failed; check archive and replay DB")?;
@@ -136,12 +172,22 @@ pub async fn run_with_repeat_visibility(
         diagnose_repeat_visibility,
     )
     .map_err(|_| "cannot open mail ingestion host")?;
+    if regular_day {
+        if last.is_none() {
+            crate::demo_starters::accept(&host).await?;
+        } else if host.workflow_rules(crate::demo_starters::ACTOR)?.is_empty() {
+            return Err("regular-day starter acceptance must precede mail replay".into());
+        }
+    }
     if let Some(receipt) = &last {
         host.drain_mail().await.map_err(|drain| ReplayDrainError {
             boundary: DrainBoundary::PreviousFrontier,
             ordinal: receipt.ordinal,
             drain,
         })?;
+        if regular_day {
+            crate::demo_starters::drain(&host).await?;
+        }
     }
 
     let mut letters_released = 0;
@@ -159,6 +205,9 @@ pub async fn run_with_repeat_visibility(
             ordinal: receipt.ordinal,
             drain,
         })?;
+        if regular_day {
+            crate::demo_starters::drain(&host).await?;
+        }
         letters_released += 1;
     }
 
@@ -178,7 +227,13 @@ pub async fn retry_frontier(
     let db = std::path::absolute(db)?;
     check_db(&db).map_err(|_| "retry requires an existing replay-only DB")?;
     let clock = Arc::new(ReplayClock(AtomicI64::new(0)));
+    let regular_day = crate::demo_starters::is_regular_day(&db)?;
     let storage = UserStorage::new(db, clock.clone())?;
+    let storage = if regular_day {
+        crate::demo_starters::configure(storage)?
+    } else {
+        storage
+    };
     let intake = ReplayIntake::open(
         archive,
         &storage,
@@ -193,6 +248,9 @@ pub async fn retry_frontier(
     let host = UserHost::open_replay_ingestion(&storage, model, max_steps, &intake, false)
         .map_err(|_| "cannot open mail ingestion host")?;
     recovery::retry(&host, &intake, expected_id).await?;
+    if regular_day {
+        crate::demo_starters::drain(&host).await?;
+    }
     report(&host, 0, true).await
 }
 

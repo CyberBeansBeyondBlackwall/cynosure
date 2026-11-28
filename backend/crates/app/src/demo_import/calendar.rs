@@ -10,6 +10,7 @@ pub(super) struct Meeting<'a> {
     pub start: OffsetDateTime,
     pub end: OffsetDateTime,
     pub attendees: Vec<String>,
+    pub organizer: Option<String>,
     pub about: String,
 }
 
@@ -46,7 +47,7 @@ pub(super) fn parse(input: &str) -> Result<Vec<Meeting<'_>>> {
     Ok(meetings)
 }
 
-fn event(original: &str) -> Result<Meeting<'_>> {
+pub(super) fn event(original: &str) -> Result<Meeting<'_>> {
     let mut lines: Vec<String> = Vec::new();
     for line in original.lines() {
         if let Some(suffix) = line.strip_prefix([' ', '\t']) {
@@ -60,6 +61,7 @@ fn event(original: &str) -> Result<Meeting<'_>> {
     }
     let (mut uid, mut summary, mut start, mut end) = (None, None, None, None);
     let mut attendees = Vec::new();
+    let mut organizer = None;
     let mut about = None;
     for line in lines.iter().skip(1).take(lines.len() - 2) {
         // Quoted parameters can themselves contain colons.
@@ -80,11 +82,11 @@ fn event(original: &str) -> Result<Meeting<'_>> {
             "DTSTART" if start.is_none() => start = Some(date_time(parameters, value)?),
             "DTEND" if end.is_none() => end = Some(date_time(parameters, value)?),
             "DESCRIPTION" if about.is_none() => about = Some(decode(value)),
+            "ORGANIZER" if organizer.is_none() => {
+                organizer = mailbox(value).map(str::to_owned);
+            }
             "ATTENDEE" => {
-                let address = value
-                    .get(..7)
-                    .filter(|scheme| scheme.eq_ignore_ascii_case("mailto:"))
-                    .map_or("", |_| &value[7..]);
+                let address = mailbox(value).unwrap_or("");
                 attendees.push(address.into());
             }
             "UID" | "SUMMARY" | "DTSTART" | "DTEND" => {
@@ -108,8 +110,15 @@ fn event(original: &str) -> Result<Meeting<'_>> {
         start,
         end,
         attendees,
+        organizer,
         about: about.unwrap_or_default(),
     })
+}
+
+fn mailbox(uri: &str) -> Option<&str> {
+    uri.get(..7)
+        .filter(|scheme| scheme.eq_ignore_ascii_case("mailto:"))
+        .map(|_| &uri[7..])
 }
 
 fn date_time(parameters: &str, value: &str) -> Result<OffsetDateTime> {

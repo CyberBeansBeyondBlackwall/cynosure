@@ -14,7 +14,9 @@ use cynosure_contract::{
     slot::{Slot, SlotChange, SlotSelector},
     types::{Bindings, ComponentDescription, EntityId, Ports, Type, Value},
 };
-use cynosure_memory_store::{MemoryReader, MemoryStore, SlotEventKind, SlotFieldFilter};
+use cynosure_memory_store::{
+    MemoryReader, MemoryStore, SlotEntity, SlotEventKind, SlotFieldFilter,
+};
 
 use crate::{
     Result, UserHost,
@@ -47,6 +49,21 @@ pub(crate) fn register_component(catalog: &mut ComponentCatalog) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn link_matches_type(kind: &str, target: &SlotEntity) -> bool {
+    let nominal = match kind {
+        "sender" => &["Person", "ProfileMailbox"][..],
+        "person" => &["Person"][..],
+        "task" => &["Task"],
+        "meeting" => &["Meeting"],
+        "letter" => &[COMPONENT, "ReceivedMail"],
+        _ => return false,
+    };
+    target
+        .slots
+        .values()
+        .any(|entry| nominal.contains(&entry.slot.type_id.0.as_str()))
+}
+
 /// Record the actual inbound, not a model-provided copy of it. The source is
 /// already stored by intake. The host clock timestamps the write event, while
 /// `received` is the actual inbound time for as-of lookups. One Set commits both
@@ -58,7 +75,19 @@ pub(crate) fn record(
     summary: &str,
     links: &[(String, EntityId)],
 ) -> Result<()> {
-    record_mail(&host.memory, event, summary, links)
+    // Older saved plans can contain a mailbox misclassified as a person.
+    // Recheck the links when applying them so the letter can still settle.
+    let reader = host.memory.reader();
+    let mut valid = Vec::with_capacity(links.len());
+    for (kind, id) in links {
+        if reader
+            .slot_entity(id)?
+            .is_some_and(|target| link_matches_type(kind, &target))
+        {
+            valid.push((kind.clone(), id.clone()));
+        }
+    }
+    record_mail(&host.memory, event, summary, &valid)
 }
 
 fn record_mail(
@@ -100,22 +129,10 @@ fn record_mail(
     fields.insert("summary".into(), Value::Text(summary.into()));
     let mut canonical = BTreeSet::new();
     for (kind, target) in links {
-        let nominal = match kind.as_str() {
-            "sender" | "person" => &["Person"][..],
-            "task" => &["Task"],
-            "meeting" => &["Meeting"],
-            "letter" => &[COMPONENT, "ReceivedMail"],
-            _ => return Err("unknown ingestion link kind".into()),
-        };
         let target = reader
             .slot_entity(target)?
             .ok_or("ingestion link target is missing")?;
-        if target.id == entity
-            || !target
-                .slots
-                .values()
-                .any(|entry| nominal.contains(&entry.slot.type_id.0.as_str()))
-        {
+        if target.id == entity || !link_matches_type(kind, &target) {
             return Err(
                 "ingestion link target has the wrong entity type or is self-referential".into(),
             );

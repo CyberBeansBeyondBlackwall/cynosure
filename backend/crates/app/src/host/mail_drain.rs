@@ -119,13 +119,9 @@ impl UserHost {
                 }
             } else {
                 for run in active {
-                    tokio::task::block_in_place(|| {
-                        tokio::runtime::Handle::current().block_on(
-                            self.executor
-                                .poll_with_reply_batch(&run, self.clock.now_ms()),
-                        )
-                    })
-                    .map_err(|err| MailDrainError::classify(PollRun, &err))?;
+                    self.poll_run_batched(&run)
+                        .await
+                        .map_err(|err| MailDrainError::classify(PollRun, &err))?;
                 }
             }
             self.dispatch_triage()

@@ -13,7 +13,7 @@ use cynosure_contract::{
 };
 use cynosure_memory_store::{MemoryReader, SlotFilter};
 use cynosure_plugin_channels::{Channels, PluginEndpoint, ReceivedCommand};
-use rusqlite::{Connection, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -93,6 +93,59 @@ impl Installed {
             );",
         )?;
         Ok(Self { path, endpoint })
+    }
+
+    pub(crate) fn simulate_participant_move(
+        &self,
+        host: &UserHost,
+        run: &cynosure_contract::channel::RunId,
+        meeting: &EntityId,
+        requested: &str,
+        sender: &str,
+    ) -> Result<Option<String>> {
+        let reader = host.memory.reader();
+        let mut db = connect(&self.path)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing = tx
+            .query_row(
+                "SELECT simulated_text FROM calendar_local_move WHERE run=?1",
+                [&run.0],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if existing.is_some() {
+            return Ok(existing);
+        }
+        let events = events(&tx, &reader)?;
+        let Some(old) = events.iter().find(|event| &event.id == meeting) else {
+            return Ok(None);
+        };
+        let Some(original) = reader.source(&old.source)? else {
+            return Ok(None);
+        };
+        let start = parse(requested)?;
+        let now = host.clock.now_ms();
+        let is_future =
+            |at: OffsetDateTime| at.unix_timestamp_nanos() / 1_000_000 > i128::from(now);
+        if !is_future(old.start)
+            || !is_future(start)
+            || start.offset() != MOSCOW
+            || !crate::demo_import::is_internal_participant(&original, sender)?
+        {
+            return Ok(None);
+        }
+        let Some(moved) = shifted(&events, old, start) else {
+            return Ok(None);
+        };
+        let action = format!("Перенёс «{}» на {} (МСК)", old.title, label(moved.start)?);
+        tx.execute(
+            "INSERT INTO calendar_local_move (run,entity,source,old_start,old_end,new_start,new_end,simulated_to,simulated_text)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            params![run.0, old.id.0, old.source, wire(old.start)?, wire(old.end)?,
+                wire(moved.start)?, wire(moved.end)?, sender, action],
+        )?;
+        tx.commit()?;
+        Ok(Some(action))
     }
 
     pub(crate) async fn dispatch(&self, host: &UserHost) -> Result<()> {

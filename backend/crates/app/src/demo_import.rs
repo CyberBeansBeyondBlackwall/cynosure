@@ -654,6 +654,27 @@ struct CsvRow<'a> {
 }
 
 mod calendar;
+
+pub(crate) fn is_internal_participant(event: &str, address: &str) -> Result<bool> {
+    let meeting = calendar::event(event)?;
+    let Some((_, domain)) = meeting
+        .organizer
+        .as_deref()
+        .and_then(|value| value.rsplit_once('@'))
+    else {
+        return Ok(false);
+    };
+    Ok(!domain.is_empty()
+        && meeting
+            .attendees
+            .iter()
+            .any(|attendee| attendee.eq_ignore_ascii_case(address))
+        && meeting.attendees.iter().all(|attendee| {
+            attendee
+                .rsplit_once('@')
+                .is_some_and(|(_, other)| other.eq_ignore_ascii_case(domain))
+        }))
+}
 mod replay;
 
 pub use replay::{ReleasedLetter, ReplayIntake};

@@ -298,6 +298,21 @@ impl UserHost {
         Ok(true)
     }
 
+    /// Record a version already accepted through trusted onboarding.
+    pub(crate) async fn accept_onboarding_workflow(&self, version: &WorkflowVersion) -> Result<()> {
+        let authored = self.authored()?;
+        let _guard = authored.transition.lock().await;
+        let snapshot = authored.exact(version)?;
+        let checked = authored.check(&snapshot)?;
+        self.executor.validate_flow(checked.flow.clone())?;
+        self.chat.accept_onboarding_workflow(
+            &authored.config.actor,
+            self.clock.now_ms(),
+            &snapshot,
+            &checked,
+        )
+    }
+
     pub(crate) fn workflow_rules(&self, actor: &str) -> Result<Vec<WorkflowRule>> {
         let Some(authored) = &self.authored_workflows else {
             return Ok(vec![]);

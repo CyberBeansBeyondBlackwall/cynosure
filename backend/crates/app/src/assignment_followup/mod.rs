@@ -120,7 +120,27 @@ pub(crate) async fn create_event_schedule(
 ) -> Result<cynosure_contract::channel::RunId> {
     let run =
         cynosure_contract::channel::RunId(format!("schedule:{event}:{}", uuid::Uuid::new_v4()));
-    let flow = Flow {
+    let status = host
+        .start(
+            run.clone(),
+            create_schedule_flow(),
+            Start::Manual(
+                [
+                    ("event".into(), text(event)),
+                    ("expression".into(), text(expression)),
+                ]
+                .into(),
+            ),
+        )
+        .await?;
+    if matches!(status, Status::Failed { .. }) {
+        return Err("could not start schedule creation".into());
+    }
+    Ok(run)
+}
+
+pub(crate) fn create_schedule_flow() -> Flow {
+    Flow {
         trigger: Trigger::Manual,
         entry: "create".into(),
         nodes: [(
@@ -138,24 +158,16 @@ pub(crate) async fn create_event_schedule(
         control_edges: Default::default(),
         data_edges: vec![],
         titles: Default::default(),
-    };
-    let status = host
-        .start(
-            run.clone(),
-            flow,
-            Start::Manual(
-                [
-                    ("event".into(), text(event)),
-                    ("expression".into(), text(expression)),
-                ]
-                .into(),
-            ),
-        )
-        .await?;
-    if matches!(status, Status::Failed { .. }) {
-        return Err("could not start schedule creation".into());
     }
-    Ok(run)
+}
+
+pub(crate) fn deadline_count(host: &UserHost, at: &str) -> Result<usize> {
+    Ok(
+        snapshot::scan(&host.memory.reader(), &Scope::default(), at)?
+            .into_iter()
+            .filter(|assignment| assignment.overdue)
+            .count(),
+    )
 }
 
 struct Followup {

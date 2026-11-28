@@ -341,3 +341,11 @@ previous morning run. This mode retains the replay's pending decisions and
 existing tasks, and skips mail import and research. The copy is modified by
 the demo; keep the original checkpoint untouched. The same debug button
 triggers the scheduled morning on the copy.
+
+To reproduce the regular-day setup, pass `--regular-day` after the private
+database path in `just replay-email-ingestion --live-chatgpt ARCHIVE DB --regular-day`.
+Use a fresh database under ignored `tmp/`. Onboarding activates the exact
+starter versions before the first delivery. Mail triage and internal meeting
+moves use local effects. The scheduler checks deadlines at 09:00 Moscow time.
+After replay settles, make a private database copy and use the checkpoint command
+above. If a replay pauses, resume with the same options and database.

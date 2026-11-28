@@ -85,6 +85,7 @@ pub struct UserStorage {
     calendar_reschedule: bool,
     timed_notice_fixture: bool,
     authored_workflows: Option<crate::authored_workflows::AuthoredWorkflows>,
+    pub(crate) demo_starters: bool,
     morning_model: Option<Arc<dyn Think>>,
     #[cfg(unix)]
     pub(crate) preference_repo: Option<Arc<crate::workflow_repo::WorkflowRepo>>,
@@ -109,6 +110,7 @@ impl UserStorage {
             calendar_reschedule: false,
             timed_notice_fixture: false,
             authored_workflows: None,
+            demo_starters: false,
             morning_model: None,
             #[cfg(unix)]
             preference_repo: None,
@@ -323,6 +325,7 @@ pub struct UserHost {
     #[cfg(unix)]
     preference_repo: Option<Arc<crate::workflow_repo::WorkflowRepo>>,
     pub(crate) authored_workflows: Option<crate::authored_workflows::Installed>,
+    pub(crate) demo_starters: Option<crate::demo_starters::Installed>,
     pub chat: crate::chat::ChatStore,
     pub(crate) todo: crate::todo::Store,
     pub(crate) todo_waiting: Option<crate::assignment_followup::Scope>,
@@ -339,7 +342,7 @@ pub struct UserHost {
     pub(crate) ingestion: Option<triage::ingest::Ingestion>,
     pub(crate) meeting_protocol: Option<crate::meeting_protocol::Installed>,
     scheduler: Option<scheduler::Installed>,
-    calendar: Option<calendar_reschedule::Installed>,
+    pub(crate) calendar: Option<calendar_reschedule::Installed>,
     digest: Option<morning_digest::Installed>,
     pub(crate) compose: Arc<morning_digest::ComposeState>,
     pub(crate) clock: Arc<dyn Clock>,
@@ -581,6 +584,10 @@ impl UserHost {
             .then(|| calendar_reschedule::Installed::register(&storage.path, &mut channels))
             .transpose()?;
         let journal = Arc::new(SqliteJournal::open(&storage.path)?);
+        let demo_starters = storage
+            .demo_starters
+            .then(|| crate::demo_starters::Installed::register(&storage.path, &mut channels))
+            .transpose()?;
         let authored_workflows =
             storage
                 .authored_workflows
@@ -622,6 +629,7 @@ impl UserHost {
             #[cfg(unix)]
             preference_repo: storage.preference_repo.clone(),
             authored_workflows,
+            demo_starters,
             chat,
             todo: crate::todo::Store::open(&storage.path, storage.todo_cap)?,
             todo_waiting: storage.todo_waiting.clone(),
@@ -719,6 +727,9 @@ impl UserHost {
         if let Some(ingestion) = &self.ingestion {
             ingestion.dispatch(self).await?;
         }
+        if let Some(starters) = &self.demo_starters {
+            starters.dispatch(self).await?;
+        }
         Ok(())
     }
 
@@ -766,6 +777,18 @@ impl UserHost {
     ) -> cynosure_flow_executor::Result<cynosure_flow_executor::Step> {
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(self.executor.poll(run, self.clock.now_ms()))
+        })
+    }
+
+    pub(crate) async fn poll_run_batched(
+        &self,
+        run: &RunId,
+    ) -> cynosure_flow_executor::Result<cynosure_flow_executor::Step> {
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(
+                self.executor
+                    .poll_with_reply_batch(run, self.clock.now_ms()),
+            )
         })
     }
 
