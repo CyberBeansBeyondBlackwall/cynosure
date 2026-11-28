@@ -130,6 +130,16 @@ pub(super) async fn step_with_authoring_phase(
         inputs: inputs.into(),
     };
     #[cfg(unix)]
+    if let Some((actor, _)) = host.chat_authoring_context()
+        && host.chat.workflow_edit_target(actor, user.id)?.is_some()
+    {
+        let output = super::authoring::author(host, think, &user, request.inputs, phase)
+            .await?
+            .map(|text| ChatBody::Assistant { text: plain(text) });
+        host.chat.finish_reply(user.id, at(), None, output)?;
+        return Ok(true);
+    }
+    #[cfg(unix)]
     let authoring_inputs = request.inputs.clone();
     let answer = think.think(request).await?;
     let Value::Record(mut fields) = answer else {
@@ -402,6 +412,7 @@ mod tests {
             .send(
                 0,
                 ChatSend {
+                    scenario_revision: None,
                     text: " Ок! ".into(),
                     reply_to: None,
                 },
@@ -427,6 +438,7 @@ mod tests {
             .send(
                 0,
                 ChatSend {
+                    scenario_revision: None,
                     text: "What did you mean?".into(),
                     reply_to: Some(ChatLink {
                         message: old.id,
@@ -522,6 +534,7 @@ mod tests {
             host.chat.send(
                 0,
                 ChatSend {
+                    scenario_revision: None,
                     text: "Get their contact".into(),
                     reply_to: None,
                 },

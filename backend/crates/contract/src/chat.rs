@@ -370,6 +370,8 @@ pub struct ChatHistory {
 pub struct ChatSend {
     pub text: String,
     pub reply_to: Option<ChatLink>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scenario_revision: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, TS)]

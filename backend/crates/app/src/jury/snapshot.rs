@@ -45,6 +45,14 @@ pub fn prepare_snapshot(replay: &Path, output: &Path) -> Result<()> {
     open(replay)?.execute("VACUUM INTO ?1", [path])?;
     validate(stage.path())?;
     stage.as_file().sync_all()?;
-    stage.persist_noclobber(output)?;
+    #[cfg(unix)]
+    let sidecar = crate::workflow_repo::copy_if_present(replay, &output)?;
+    if let Err(err) = stage.persist_noclobber(output) {
+        #[cfg(unix)]
+        if let Some(sidecar) = sidecar {
+            let _ = std::fs::remove_dir_all(sidecar);
+        }
+        return Err(err.into());
+    }
     Ok(())
 }

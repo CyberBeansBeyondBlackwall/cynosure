@@ -64,8 +64,11 @@ notification selection, approved recipient and delivery behavior are unchanged.
 Prepare the private snapshot with `just jury-snapshot REPLAY_DB SNAPSHOT_DB`.
 Use the database after the regular-day replay and after the 10 December
 morning message has been published. The command captures the committed SQLite
-state once and refuses to overwrite an existing snapshot. Mount the snapshot
-read-only and keep it outside Git and the web asset directory.
+state once and refuses to overwrite an existing snapshot. Keep the adjacent
+`SNAPSHOT_DB.workflows` directory with the database when it is present. The app
+copies it into each reviewer workspace so the published scenarios retain their
+Git history. Mount both read-only and keep them outside Git and the web asset
+directory.
 
 Keep the usual Mini App origin, token and static team mapping. Enable jury
 mode on one app process per bot with the following private runtime settings.

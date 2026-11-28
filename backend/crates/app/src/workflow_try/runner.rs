@@ -210,6 +210,14 @@ impl Driver<'_> {
                 }
             }
             TrialStart::Manual(inputs) => Start::Manual(inputs),
+            TrialStart::ScheduleTick
+                if matches!(self.checked.flow.trigger, Trigger::Schedule { .. }) =>
+            {
+                Start::ScheduleOccurrence {
+                    id: "trial".into(),
+                    at: "2026-12-10T05:00:00Z".into(),
+                }
+            }
             TrialStart::ScheduleTick => Start::Schedule,
         };
         for event in case.followups {

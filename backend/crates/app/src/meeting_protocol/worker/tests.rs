@@ -350,6 +350,7 @@ async fn chat_meeting_proposal_starts_once_and_links_its_transcript() -> Result<
             .send(
                 clock.now_ms(),
                 ChatSend {
+                    scenario_revision: None,
                     text: text.into(),
                     reply_to: None,
                 },

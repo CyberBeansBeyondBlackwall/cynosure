@@ -99,6 +99,7 @@ fn send(host: &UserHost, text: &str, reply_to: Option<ChatLink>) -> Result<ChatM
         .send(
             host.clock.now_ms(),
             ChatSend {
+                scenario_revision: None,
                 text: text.into(),
                 reply_to,
             },
@@ -668,5 +669,162 @@ async fn daily_mail_report_is_checked_and_runs_only_the_approved_version() -> Re
             .count(),
         2,
     );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn predefined_schedules_use_the_same_checked_chat_edit() -> Result<()> {
+    use crate::demo_starters::{self, ACTOR};
+    use cynosure_contract::clock::Clock;
+    use cynosure_flow_executor::Status;
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    struct TestClock(AtomicI64);
+    impl Clock for TestClock {
+        fn now_ms(&self) -> i64 {
+            self.0.load(Ordering::Relaxed)
+        }
+    }
+    let (_dir, mut storage) = setup()?;
+    let instant = |s: &str| {
+        s.parse::<chrono::DateTime<chrono::Utc>>()
+            .unwrap()
+            .timestamp_millis()
+    };
+    let clock = Arc::new(TestClock(AtomicI64::new(instant("2026-12-10T04:30:00Z"))));
+    storage.clock = clock.clone();
+    let storage = demo_starters::configure(
+        storage.with_morning_model(Arc::new(crate::morning_digest::StubModel)),
+    )?;
+    let host = open(&storage)?;
+    let initial = host.workflow_rules(ACTOR)?;
+    assert_eq!(initial.len(), 4);
+    for rule in &initial {
+        assert!(rule.enabled);
+        assert_eq!(rule.version.commit.len(), 40);
+        assert!(
+            host.scenario_detail(ACTOR, rule.revision.parse()?)?
+                .current
+                .graph
+                .is_some()
+        );
+        host.checked_authored_flow(&rule.version)?;
+    }
+
+    for (name, time, tool) in [
+        (
+            "morning-digest",
+            "07:45",
+            r#"{"op":"workflow_write","schedule":"45 7 * * *"}"#,
+        ),
+        (
+            "deadline-control",
+            "07:50",
+            r#"{"op":"workflow_write","schedule":"50 7 * * *"}"#,
+        ),
+    ] {
+        let prior = initial.iter().find(|rule| rule.name == name).unwrap();
+        let user = host
+            .chat
+            .send_with_key(
+                clock.now_ms(),
+                ChatSend {
+                    text: format!("Перенеси запуск на {time} каждый день"),
+                    reply_to: None,
+                    scenario_revision: Some(prior.revision.clone()),
+                },
+                None,
+                ACTOR,
+            )?
+            .unwrap();
+        let model = Script::new(&[
+            ("tool", tool, ""),
+            ("tool", TRY, "checked"),
+            ("tool", PROPOSE, "tried"),
+        ]);
+        assert!(step_replies(&host, &model).await?);
+        assert!(model.empty());
+        let link = card(&host, &user)?;
+        let proposed = host
+            .chat
+            .authored_turn_target(ACTOR, link, i64::MAX)?
+            .unwrap()
+            .snapshot;
+        assert_eq!(proposed.version.name, name);
+        assert_ne!(proposed.version.commit, prior.version.commit);
+        assert_eq!(
+            host.chat.enabled_workflow(ACTOR, name)?.unwrap().1.version,
+            prior.version
+        );
+        let before = host.checked_authored_flow(&prior.version)?;
+        let after = host.checked_authored_flow(&proposed.version)?;
+        assert_eq!(before.nodes, after.nodes);
+        assert_ne!(before.trigger, after.trigger);
+        assert!(host.decide_workflow(ACTOR, decision(link, 1)).await?);
+        assert_eq!(
+            host.chat.enabled_workflow(ACTOR, name)?.unwrap().1.version,
+            proposed.version
+        );
+    }
+
+    clock
+        .0
+        .store(instant("2026-12-10T04:44:00Z"), Ordering::Relaxed);
+    host.dispatch_authored_schedules().await?;
+    assert!(host.executor.runs().await?.is_empty());
+    clock
+        .0
+        .store(instant("2026-12-10T04:50:00Z"), Ordering::Relaxed);
+    for _ in 0..8 {
+        host.drive_once().await;
+    }
+    for name in ["morning-digest", "deadline-control"] {
+        let runs = host.chat.scenario_runs(ACTOR, name)?;
+        assert_eq!(runs.len(), 1);
+        assert!(matches!(
+            host.status(&RunId(runs[0].id.clone())).await?,
+            Status::Completed { .. }
+        ));
+        assert_eq!(
+            runs[0].commit,
+            host.chat
+                .enabled_workflow(ACTOR, name)?
+                .unwrap()
+                .1
+                .version
+                .commit
+        );
+    }
+    assert!(
+        host.chat
+            .history(None, 40)?
+            .messages
+            .iter()
+            .any(|m| matches!(&m.body, ChatBody::Morning {date, ..} if date == "2026-12-10"))
+    );
+
+    let morning = host
+        .workflow_rules(ACTOR)?
+        .into_iter()
+        .find(|r| r.name == "morning-digest")
+        .unwrap();
+    host.update_workflow_rule(
+        ACTOR,
+        crate::authored_workflows::WorkflowRuleUpdate::Disable {
+            name: morning.name.clone(),
+            revision: morning.revision,
+        },
+    )
+    .await?;
+    drop(host);
+    let reopened = open(&storage)?;
+    let disabled = reopened
+        .workflow_rules(ACTOR)?
+        .into_iter()
+        .find(|r| r.name == morning.name)
+        .unwrap();
+    assert!(!disabled.enabled);
+    assert_eq!(disabled.version, morning.version);
+    assert_eq!(reopened.chat.scenario_runs(ACTOR, &disabled.name)?.len(), 1);
     Ok(())
 }

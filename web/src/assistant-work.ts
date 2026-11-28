@@ -195,7 +195,6 @@ export function workSheet(
   open: WorkSheet,
   profile: Profile,
   show: (sheet: WorkSheet) => void,
-  edit: () => void,
 ): { title: string; content: VNode[] } {
   switch (open.kind) {
     case "work-details": {
@@ -228,7 +227,6 @@ export function workSheet(
             link("Открыть сценарий", () =>
               show({ kind: "work-scenario", scenario: row.scenario }),
             ),
-            ...(row.scenario.local_reminder ? [link("Изменить", edit)] : []),
           ]),
         ],
       };
@@ -299,17 +297,7 @@ export function workSheet(
       const { scenario } = open;
       return {
         title: scenario.title,
-        content: [
-          h(
-            "p",
-            scenario.local_reminder
-              ? "По расписанию проверяет поручения и сроки. Напоминание при расхождении записывается в локальную историю; письмо не отправляется."
-              : scenario.rule_revision
-                ? "Действие записано в журнале по этому сценарию."
-                : "По расписанию собирает данные для утренней сводки.",
-          ),
-          ...(scenario.local_reminder ? [button("Изменить", edit)] : []),
-        ],
+        content: [h("p.muted", "Сценарий недоступен.")],
       };
     }
   }

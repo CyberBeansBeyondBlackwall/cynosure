@@ -18,7 +18,7 @@ pub(super) fn timestamp(fields: &Bindings, key: &str) -> Result<DateTime<Utc>> {
     Ok(DateTime::parse_from_rfc3339(at)?.to_utc())
 }
 
-pub(super) fn midnight(zone: Tz, date: NaiveDate) -> Result<DateTime<Utc>> {
+pub(crate) fn midnight(zone: Tz, date: NaiveDate) -> Result<DateTime<Utc>> {
     let local = date.and_hms_opt(0, 0, 0).ok_or("invalid digest midnight")?;
     // First instant of the civil date: earliest on a fold, end of the gap
     // if midnight was skipped. A wholly skipped date is an empty interval.

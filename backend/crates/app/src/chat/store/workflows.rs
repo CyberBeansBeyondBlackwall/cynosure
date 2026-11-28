@@ -29,6 +29,20 @@ pub(crate) struct AuthoringLink {
     pub previous: Option<MessageId>,
 }
 
+pub(super) fn current_scenario_revision(
+    db: &Connection,
+    actor: &str,
+    revision: i64,
+) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM authored_activation a WHERE a.actor=?1 AND a.sequence=?2
+           AND NOT EXISTS(SELECT 1 FROM authored_activation n
+             WHERE n.actor=a.actor AND n.name=a.name AND n.sequence>a.sequence))",
+        params![actor, revision],
+        |r| r.get(0),
+    )?)
+}
+
 struct Activation {
     sequence: i64,
     enabled: bool,
@@ -79,6 +93,12 @@ impl ChatStore {
                 return Err(WorkflowError::Stale.into());
             }
             let current = latest(db, actor, &snapshot.version.name)?;
+            if let Some(turn) = &link.authoring {
+                let edit = workflow_edit(db, turn.source)?;
+                if edit.is_some_and(|revision| current.as_ref().map(|a| a.sequence) != Some(revision)) {
+                    return Err(WorkflowError::Stale.into());
+                }
+            }
             let previous = current.as_ref().filter(|a| a.enabled).map(|a| &a.snapshot);
             let page = PageId(if self.1 {
                 crate::demo_starters::stable_id("workflow-page", &next_position(db)?.to_string())
@@ -142,6 +162,26 @@ impl ChatStore {
     pub(crate) fn authored_turn_published(&self, source: MessageId) -> Result<bool> {
         let db = self.0.lock().expect("chat database lock");
         Ok(authored_turn_link(&db, source)?.is_some())
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn workflow_edit_target(
+        &self,
+        actor: &str,
+        message: MessageId,
+    ) -> Result<Option<Option<WorkflowSnapshot>>> {
+        let db = self.0.lock().expect("chat database lock");
+        let Some(revision) = workflow_edit(&db, message)? else {
+            return Ok(None);
+        };
+        if !current_scenario_revision(&db, actor, revision)? {
+            return Ok(Some(None));
+        }
+        Ok(Some(Some(db.query_row(
+            "SELECT name,commit_id,document FROM authored_activation WHERE sequence=?1",
+            [revision],
+            |r| snapshot(r, 0),
+        )?)))
     }
 
     #[cfg(unix)]
@@ -323,23 +363,66 @@ impl ChatStore {
         })
     }
 
-    pub(crate) fn accept_onboarding_workflow(
+    #[cfg(unix)]
+    pub(crate) fn latest_scenario_snapshot(
+        &self,
+        actor: &str,
+        name: &str,
+    ) -> Result<Option<WorkflowSnapshot>> {
+        let db = self.0.lock().expect("chat database lock");
+        Ok(latest(&db, actor, name)?.map(|row| row.snapshot))
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn install_predefined_workflow(
         &self,
         actor: &str,
         at: i64,
-        shown: &WorkflowSnapshot,
-        checked: &CheckedFlow,
+        legacy: &WorkflowVersion,
+        installed: &WorkflowSnapshot,
+        trigger: &Trigger,
+        retired: Option<(&str, Option<i64>)>,
     ) -> Result<()> {
         self.write(|db| {
-            if latest(db, actor, &shown.version.name)?.is_none() {
-                record(
-                    db,
-                    actor,
-                    at,
-                    shown,
-                    "enable",
-                    None,
-                    Some(&checked.flow.trigger),
+            let current = latest(db, actor, &installed.version.name)?;
+            match current {
+                None => record(db, actor, at, installed, "enable", None, Some(trigger))?,
+                Some(row) if row.snapshot.version == *legacy => {
+                    // Existing activations retain their state and event readers. Existing runs
+                    // keep their original pin, and new runs pin the checked Git version.
+                    db.execute(
+                        "UPDATE authored_activation SET commit_id=?1,document=?2
+                         WHERE actor=?3 AND name=?4 AND commit_id=?5",
+                        params![
+                            installed.version.commit,
+                            installed.document,
+                            actor,
+                            legacy.name,
+                            legacy.commit
+                        ],
+                    )?;
+                    if let Some((_, Some(last))) = retired {
+                        db.execute(
+                            "INSERT INTO authored_schedule_floor VALUES (?1,?2)",
+                            params![row.sequence, last],
+                        )?;
+                    }
+                }
+                Some(_) => return Ok(()),
+            }
+            if let Some((event, _)) = retired {
+                db.execute(
+                    "INSERT OR IGNORE INTO scheduler_retired_event VALUES (?1)",
+                    [event],
+                )?;
+                db.execute(
+                    "INSERT OR IGNORE INTO authored_run_pin
+                     SELECT c.run,?1,?2 FROM messages m
+                     JOIN checkpoints c ON c.run='scheduler/triggers:' || m.sequence
+                     WHERE m.plugin='scheduler' AND m.direction='inbound'
+                       AND json_extract(m.payload,'$.kind')='event'
+                       AND json_extract(m.payload,'$.event')=?3",
+                    params![installed.version.name, installed.version.commit, event],
                 )?;
             }
             Ok(())
@@ -386,7 +469,9 @@ impl ChatStore {
             "SELECT a.sequence,a.name,a.commit_id,a.document,
                 coalesce((SELECT max(r.through_ms) FROM authored_schedule_start r
                           JOIN checkpoints c ON c.run=r.run
-                          WHERE r.activation=a.sequence AND r.scheduled=1), a.at_ms)
+                          WHERE r.activation=a.sequence AND r.scheduled=1),
+                         (SELECT through_ms FROM authored_schedule_floor WHERE activation=a.sequence),
+                         a.at_ms)
              FROM authored_activation a
              WHERE a.actor=?1 AND a.action<>'disable'
                AND json_extract(a.document,'$.trigger.kind') IN ('schedule','once')
@@ -547,6 +632,21 @@ impl ChatStore {
         })
     }
 
+    pub(crate) fn workflow_schedule_time_zone(&self, run: &RunId) -> Result<Option<chrono_tz::Tz>> {
+        let db = self.0.lock().expect("chat database lock");
+        let zone: Option<String> = db
+            .query_row(
+                "SELECT json_extract(a.document,'$.trigger.time_zone')
+             FROM authored_schedule_start s JOIN authored_activation a ON a.sequence=s.activation
+             WHERE s.run=?1",
+                [&run.0],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(zone.map(|zone| zone.parse()).transpose()?)
+    }
+
     pub(crate) fn workflow_run_version(&self, run: &RunId) -> Result<Option<WorkflowVersion>> {
         let db = self.0.lock().expect("chat database lock");
         Ok(db
@@ -594,6 +694,16 @@ fn snapshot(row: &rusqlite::Row<'_>, start: usize) -> rusqlite::Result<WorkflowS
         },
         document: row.get(start + 2)?,
     })
+}
+
+fn workflow_edit(db: &Connection, message: MessageId) -> Result<Option<i64>> {
+    Ok(db
+        .query_row(
+            "SELECT activation FROM chat_workflow_edit WHERE message=?1",
+            [message.0.to_string()],
+            |r| r.get(0),
+        )
+        .optional()?)
 }
 
 fn latest(db: &Connection, actor: &str, name: &str) -> Result<Option<Activation>> {
@@ -781,6 +891,90 @@ impl ChatStore {
                 })
             })?
             .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(crate) fn scenario_runs(
+        &self,
+        actor: &str,
+        name: &str,
+    ) -> Result<Vec<crate::authored_workflows::scenarios::ScenarioRun>> {
+        use crate::authored_workflows::scenarios::ScenarioRun;
+        let db = self.0.lock().expect("chat database lock");
+        let mut query = db.prepare(
+            "SELECT p.run,p.commit_id,
+                    coalesce(strftime('%Y-%m-%dT%H:%M:%fZ',s.through_ms/1000.0,'unixepoch'),
+                             json_extract(m.payload,'$.value.data.scheduled_at.data')),
+                    CASE
+                      WHEN json_type(c.state,'$.phase.Completed') IS NOT NULL THEN 'completed'
+                      WHEN json_extract(c.state,'$.phase')='Denied' THEN 'denied'
+                      WHEN json_type(c.state,'$.phase.Failed') IS NOT NULL THEN 'failed'
+                      ELSE 'active'
+                    END
+             FROM authored_run_pin p JOIN checkpoints c USING(run)
+             LEFT JOIN authored_schedule_start s USING(run)
+             LEFT JOIN messages m ON m.plugin='scheduler' AND m.direction='inbound'
+                 AND p.run='scheduler/triggers:' || m.sequence
+             WHERE p.name=?2 AND EXISTS (
+                 SELECT 1 FROM authored_activation a WHERE a.actor=?1 AND a.name=p.name)
+               AND (s.run IS NOT NULL OR m.sequence IS NOT NULL OR
+                    NOT EXISTS (
+                      SELECT 1 FROM json_each(c.state,'$.plan.flow.nodes') n
+                      WHERE json_extract(n.value,'$.node.plugin')='scheduler'
+                        AND json_extract(n.value,'$.node.name')='create'
+                        AND json_extract(c.state,'$.plan.flow.trigger.kind')='manual'
+                        AND NOT EXISTS (SELECT 1 FROM authored_activation active
+                          WHERE active.actor=?1 AND active.name=p.name AND active.commit_id=p.commit_id)))
+             ORDER BY 3 DESC,p.run DESC LIMIT 20",
+        )?;
+        Ok(query
+            .query_map(params![actor, name], |r| {
+                Ok(ScenarioRun {
+                    id: r.get(0)?,
+                    commit: r.get(1)?,
+                    at: r.get(2)?,
+                    status: r.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(crate) fn scheduled_scenario_runs(
+        &self,
+        actor: &str,
+        date: chrono::NaiveDate,
+        zone: chrono_tz::Tz,
+    ) -> Result<Vec<(String, crate::authored_workflows::scenarios::ScenarioRun)>> {
+        let mut rows = vec![];
+        for rule in self.workflow_rules(actor)? {
+            for run in self.scenario_runs(actor, &rule.name)? {
+                if run
+                    .at
+                    .as_ref()
+                    .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                    .is_some_and(|at| at.with_timezone(&zone).date_naive() == date)
+                {
+                    rows.push((rule.name.clone(), run));
+                }
+            }
+        }
+        Ok(rows)
+    }
+
+    pub(crate) fn previous_scenario_occurrence(
+        &self,
+        name: &str,
+        at: i64,
+    ) -> Result<Option<chrono::DateTime<chrono::Utc>>> {
+        let db = self.0.lock().expect("chat database lock");
+        let last: Option<i64> = db.query_row(
+            "SELECT max(through_ms) FROM (
+                SELECT s.through_ms FROM authored_schedule_start s JOIN authored_run_pin p USING(run)
+                 JOIN checkpoints c USING(run) WHERE p.name=?1 AND s.scheduled=1 AND s.through_ms<?2
+                UNION ALL
+                SELECT floor.through_ms FROM authored_schedule_floor floor JOIN authored_activation a
+                 ON a.sequence=floor.activation WHERE a.name=?1 AND floor.through_ms<?2
+            )", params![name, at], |r| r.get(0))?;
+        Ok(last.and_then(chrono::DateTime::from_timestamp_millis))
     }
 
     pub(crate) fn scenario_viewed(&self, actor: &str, sequence: i64) -> Result<()> {

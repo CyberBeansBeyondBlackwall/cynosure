@@ -61,6 +61,16 @@ pub(super) fn transaction(root: &Path) -> Result<File> {
     Ok(guard)
 }
 
+pub(super) fn read_transaction(root: &Path) -> Result<File> {
+    private_dir(root)?;
+    let path = root.join("lock");
+    regular(&fs::symlink_metadata(&path)?)?;
+    let guard = File::open(path)?;
+    guard.lock_shared()?;
+    check(root)?;
+    Ok(guard)
+}
+
 pub(super) fn initialize(root: &Path) -> Result<()> {
     entries(root, |name, _| {
         known(name, &["lock", "history.git", "drafts"])

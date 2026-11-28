@@ -24,11 +24,21 @@ pub struct ScenarioDetail {
     pub current: ScenarioState,
     pub prior: Option<ScenarioState>,
     pub now_ms: String,
+    pub runs: Vec<ScenarioRun>,
+}
+
+#[derive(Serialize, TS)]
+pub struct ScenarioRun {
+    pub id: String,
+    pub commit: String,
+    pub at: Option<String>,
+    pub status: String,
 }
 
 #[derive(Serialize, TS)]
 pub struct ScenarioState {
     pub enabled: bool,
+    pub restore_commit: Option<String>,
     pub graph: Option<ScenarioGraph>,
 }
 
@@ -200,12 +210,18 @@ impl UserHost {
                 enabled,
                 // Registrations can change or disappear. Keep history but don't
                 // show an unchecked graph or an incorrect gate badge in that case.
+                restore_commit: (!enabled
+                    && serde_json::from_str::<Flow>(&snapshot.document)
+                        .is_ok_and(|flow| !matches!(flow.trigger, Trigger::Once { .. })))
+                .then(|| snapshot.version.commit.clone()),
                 graph: authored
                     .check(&snapshot)
                     .ok()
                     .map(|checked| graph(&checked, old)),
             };
+        let runs = self.chat.scenario_runs(actor, &current.1.version.name)?;
         Ok(ScenarioDetail {
+            runs,
             current: state(current, old.as_ref()),
             prior: prior.map(|prior| state(prior, None)),
             now_ms: self.clock.now_ms().to_string(),

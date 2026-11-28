@@ -184,6 +184,29 @@ export function mountChat(
     if (follow) end();
   }
   async function openWork(next: WorkSheet) {
+    if (next.kind === "work-scenario") {
+      // Saved reports from before scenario IDs used the visible title only.
+      const name =
+        next.scenario.name ??
+        (
+          {
+            "Утренняя сводка": "morning-digest",
+            "Контроль поручений": "deadline-control",
+            "Контроль сроков": "deadline-control",
+            "Разбор почты": "mail-triage",
+            "Перенос внутренних встреч": "internal-meeting-moves",
+          } as Record<string, string>
+        )[next.scenario.title];
+      if (name) {
+        const from = sheet;
+        if (!latestScenario(name)) await refreshScenarios();
+        if (!active || sheet !== from) return;
+        if (latestScenario(name)) {
+          openScenario(name);
+          return;
+        }
+      }
+    }
     show(next);
     if (next.kind === "work-details" && next.row.mail) {
       const mail = await workApi.conversation(next.row.mail.source);
@@ -389,6 +412,7 @@ export function mountChat(
   let observer: IntersectionObserver | undefined;
   let thread: HTMLElement | undefined;
   let reply: ChatLink | null = null;
+  let scenarioEdit: ScenarioChange | null = null;
   let input = "";
   let sending = false;
   let active = true;
@@ -915,13 +939,20 @@ export function mountChat(
     if (saved && typeof answer === "object" && sheet === open) dismiss();
   }
   function discuss(link: ChatLink) {
+    scenarioEdit = null;
     reply = link;
     render();
     composer()?.focus({ preventScroll: true });
   }
+  function editScenario(change: ScenarioChange) {
+    reply = null;
+    scenarioEdit = change;
+    dismiss();
+    composer()?.focus({ preventScroll: true });
+  }
   async function submit(text: string) {
     if (!text || sending || !outbox) return;
-    if (text === "/ждут" && !reply) {
+    if (text === "/ждут" && !reply && !scenarioEdit) {
       input = "";
       const field = composer();
       if (field) field.value = "";
@@ -932,12 +963,17 @@ export function mountChat(
     error = null;
     sending = true;
     const respondingTo = reply;
-    if (!reply && (text === "/задачи" || text === "/списки"))
+    const editing = scenarioEdit;
+    if (!reply && !editing && (text === "/задачи" || text === "/списки"))
       void refreshTodos();
     render();
     const saved = await outbox.enqueue({
       kind: "message",
-      body: { text, reply_to: respondingTo },
+      body: {
+        text,
+        reply_to: respondingTo,
+        ...(editing ? { scenario_revision: editing.revision } : {}),
+      },
     });
     if (!active) return;
     sending = false;
@@ -946,6 +982,7 @@ export function mountChat(
       return;
     }
     if (reply === respondingTo) reply = null;
+    if (scenarioEdit === editing) scenarioEdit = null;
     input = "";
     const field = composer();
     if (field) field.value = "";
@@ -1044,8 +1081,8 @@ export function mountChat(
       ...details.value,
       current:
         body.action === "revert"
-          ? (prior ?? { enabled: false, graph: null })
-          : { ...current, enabled: false },
+          ? (prior ?? { enabled: false, graph: null, restore_commit: null })
+          : { ...current, enabled: body.action === "restore" },
       prior: current,
     };
     void outbox?.enqueue({ kind: "workflow", body, preview });
@@ -1267,9 +1304,7 @@ export function mountChat(
       case "work-details":
       case "work-other":
       case "work-scenario":
-        ({ title, content } = workSheet(open, profile, openWork, () =>
-          openRule("edit-rule"),
-        ));
+        ({ title, content } = workSheet(open, profile, openWork));
         break;
       case "offer":
       case "edit-rule": {
@@ -1465,6 +1500,14 @@ export function mountChat(
                   name: change.name,
                   revision: change.revision,
                 }),
+              (commit) =>
+                void updateWorkflow({
+                  action: "restore",
+                  name: change.name,
+                  revision: change.revision,
+                  commit,
+                }),
+              () => editScenario(change),
             )
           : [h("p.muted", "Сценарий недоступен.")];
         const status = statusLine(`workflow:${open.name}`);
@@ -2040,19 +2083,27 @@ export function mountChat(
                 : []),
               ...(unseen ? [scenarioChip(() => jumpScenario(unseen))] : []),
             ]),
-            ...(reply
+            ...(reply || scenarioEdit
               ? [
                   h("div.chat-reply", [
-                    h("span", [chatIcon("reply"), quote(reply)]),
+                    h("span", [
+                      chatIcon("reply"),
+                      scenarioEdit
+                        ? `Изменить «${scenarioTitle(scenarioEdit.name)}»`
+                        : reply
+                          ? quote(reply)
+                          : "",
+                    ]),
                     button("Убрать ответ", () => {
                       reply = null;
+                      scenarioEdit = null;
                       render();
                     }),
                   ]),
                 ]
               : []),
             slashComposer(
-              reply ? "" : input,
+              reply || scenarioEdit ? "" : input,
               (command) => void submit(command),
               sending || !outbox,
               h("div.chat-input", [

@@ -7,4 +7,6 @@ CREATE TABLE IF NOT EXISTS scheduler_schedules (
     last_ms INTEGER
 ) STRICT, WITHOUT ROWID;
 
+CREATE TABLE IF NOT EXISTS scheduler_retired_event (event TEXT PRIMARY KEY) STRICT;
+
 CREATE INDEX IF NOT EXISTS scheduler_due ON scheduler_schedules (next_ms, id);

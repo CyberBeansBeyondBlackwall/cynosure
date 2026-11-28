@@ -62,6 +62,7 @@ pub async fn accept_chat_mail_workflow(
         .send(
             host.clock.now_ms(),
             ChatSend {
+                scenario_revision: None,
                 text: request.into(),
                 reply_to: None,
             },

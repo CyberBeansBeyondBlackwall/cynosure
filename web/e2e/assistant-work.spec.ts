@@ -9,7 +9,7 @@ for (const theme of ["dark", "light"] as const) {
     const text = (value: string) => [{ kind: "text" as const, text: value }];
     const scenario = {
       title: "Контроль поручений",
-      local_reminder: true,
+      name: "deadline-control",
       rule_revision: "synthetic",
     };
     const person = { id: "p-1", name: "Сотрудник 1" };
@@ -138,7 +138,7 @@ for (const theme of ["dark", "light"] as const) {
       "auto",
     );
     await expect(
-      dialog.getByRole("button", { name: "Изменить", exact: true }),
+      dialog.getByRole("button", { name: "Открыть сценарий", exact: true }),
     ).toBeVisible();
     await expect(dialog.getByRole("button", { name: /отменить/i })).toHaveCount(
       0,

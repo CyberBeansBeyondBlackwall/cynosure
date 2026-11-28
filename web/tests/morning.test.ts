@@ -12,7 +12,7 @@ const run = (state: WorkRun["state"]): WorkRun => ({
   scenario: {
     title: "Контроль поручений",
     rule_revision: null,
-    local_reminder: true,
+    name: "deadline-control",
   },
 });
 

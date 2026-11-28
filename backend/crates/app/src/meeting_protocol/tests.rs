@@ -239,6 +239,7 @@ async fn assert_deadline_through_revision_and_approval(
             .send(
                 0,
                 ChatSend {
+                    scenario_revision: None,
                     text: text.into(),
                     reply_to: Some(link),
                 },

@@ -621,7 +621,8 @@ impl UserHost {
         let digest_zone = storage
             .scheduler
             .as_ref()
-            .and_then(|config| config.bound_time_zone(morning_digest::EVENT));
+            .and_then(|config| config.bound_time_zone(morning_digest::EVENT))
+            .or_else(|| storage.demo_starters.then_some(chrono_tz::Europe::Moscow));
         let web = channels.register(
             PluginRegistration {
                 plugin: "web".into(),
@@ -785,7 +786,7 @@ impl UserHost {
         if authored_workflows.is_some() {
             chat.install_authored_event_guard()?;
         }
-        Ok(Arc::new(Self {
+        let host = Arc::new(Self {
             #[cfg(unix)]
             preference_repo: storage.preference_repo.clone(),
             authored_workflows,
@@ -814,7 +815,11 @@ impl UserHost {
             compose,
             clock: storage.clock.clone(),
             _replay_lock: replay_lock,
-        }))
+        });
+        if storage.demo_starters {
+            crate::demo_starters::seed(&host, &storage.path)?;
+        }
+        Ok(host)
     }
 
     pub async fn start(&self, run: RunId, flow: Flow, start: Start) -> Result<Status> {
@@ -957,14 +962,17 @@ impl UserHost {
         zone: chrono_tz::Tz,
         date: chrono::NaiveDate,
     ) -> Result<Vec<scheduler::Occurrence>> {
-        match &self.scheduler {
+        let mut rows = match &self.scheduler {
             Some(scheduler) => {
                 scheduler
                     .work_schedule(self.journal.as_ref(), zone, date)
-                    .await
+                    .await?
             }
-            None => Ok(vec![]),
-        }
+            None => vec![],
+        };
+        rows.extend(self.authored_work_schedule(zone, date)?);
+        rows.sort_by_key(|run| run.at);
+        Ok(rows)
     }
 
     pub(crate) async fn tick_scheduler(&self) -> Result<()> {

@@ -382,6 +382,8 @@ impl State {
         let temp_db = directory.path().join("demo.sqlite");
         std::fs::copy(&self.snapshot, &temp_db)?;
         #[cfg(unix)]
+        crate::workflow_repo::copy_if_present(&self.snapshot, &temp_db)?;
+        #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&temp_db, std::fs::Permissions::from_mode(0o600))?;

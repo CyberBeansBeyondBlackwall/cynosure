@@ -50,7 +50,8 @@ pub enum WorkEvidence {
 pub struct WorkScenario {
     pub title: String,
     pub rule_revision: Option<String>,
-    pub local_reminder: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, TS)]
@@ -240,7 +241,11 @@ pub(crate) async fn report(
                     effect.rule.label
                 },
                 rule_revision: Some(effect.rule.revision),
-                local_reminder: effect.rule.id == AutomationCase::ID,
+                name: Some(if effect.rule.id == AutomationCase::ID {
+                    crate::demo_starters::DEADLINES.into()
+                } else {
+                    effect.rule.id
+                }),
             },
         };
         if is_mail {
@@ -252,18 +257,18 @@ pub(crate) async fn report(
     work.statuses = statuses.into_values().collect();
     let now = host.clock.now_ms();
     for run in host.work_schedule(zone, date).await? {
-        let (title, label, done_label, local_reminder) = match run.event.as_str() {
-            assignment_followup::EVENT => (
+        let (name, title, label, done_label) = match run.event.as_str() {
+            assignment_followup::EVENT | crate::demo_starters::DEADLINES => (
+                crate::demo_starters::DEADLINES,
                 "Контроль поручений",
                 "Проверю поручения и сроки",
                 "Проверил поручения и сроки",
-                true,
             ),
             morning_digest::EVENT => (
+                morning_digest::EVENT,
                 "Утренняя сводка",
                 "Соберу утреннюю сводку",
                 "Собрал утреннюю сводку",
-                false,
             ),
             _ => continue,
         };
@@ -282,7 +287,7 @@ pub(crate) async fn report(
             scenario: WorkScenario {
                 title: title.into(),
                 rule_revision: None,
-                local_reminder,
+                name: Some(name.into()),
             },
         });
     }

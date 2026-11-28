@@ -503,6 +503,7 @@ async fn chat_revises_in_place_and_only_the_latest_ask_can_record_the_reminder()
             .send(
                 f.clock.now_ms(),
                 ChatSend {
+                    scenario_revision: None,
                     text: body.into(),
                     reply_to: Some(link),
                 },

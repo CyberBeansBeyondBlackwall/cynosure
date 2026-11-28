@@ -147,6 +147,11 @@ pub enum Start {
     Manual(Bindings),
     /// A tick already validated and selected by the host scheduler.
     Schedule,
+    /// A recurring occurrence with the host-selected time and stable schedule identity.
+    ScheduleOccurrence {
+        id: String,
+        at: String,
+    },
     /// Consume the next unscoped event from a stable host-selected trigger reader.
     PluginEvent {
         reader: String,
@@ -296,6 +301,31 @@ impl Executor {
         let (inputs, cursors) = match (&plan.flow.trigger, start) {
             (Trigger::Manual, Start::Manual(inputs)) => (inputs, vec![]),
             (Trigger::Schedule { .. }, Start::Schedule) => (Bindings::new(), vec![]),
+            (Trigger::Schedule { .. }, Start::ScheduleOccurrence { id, at }) => {
+                let (ports, _) = plan.ports(&plan.flow.nodes[&plan.flow.entry])?;
+                let inputs = if ports.is_empty() {
+                    Bindings::new()
+                } else {
+                    [(
+                        "event".into(),
+                        cynosure_contract::types::Value::Record(
+                            [
+                                (
+                                    "schedule_id".into(),
+                                    cynosure_contract::types::Value::Text(id),
+                                ),
+                                (
+                                    "scheduled_at".into(),
+                                    cynosure_contract::types::Value::Time(at),
+                                ),
+                            ]
+                            .into(),
+                        ),
+                    )]
+                    .into()
+                };
+                (inputs, vec![])
+            }
             (Trigger::Once { inputs, .. }, Start::Schedule) => (inputs.clone(), vec![]),
             (Trigger::PluginEvent { plugin, event }, Start::PluginEvent { reader }) => {
                 if reader.starts_with("flow-executor/") {
@@ -371,6 +401,12 @@ impl Executor {
     pub async fn status(&self, run: &RunId) -> Result<Status> {
         let (_, state) = self.host.load(run).await?.ok_or(Error::MissingRun)?;
         Ok(state.status())
+    }
+
+    /// Read the definition pinned in a run's checkpoint.
+    pub async fn run_node(&self, run: &RunId, node: &str) -> Result<Option<Node>> {
+        let (_, state) = self.host.load(run).await?.ok_or(Error::MissingRun)?;
+        Ok(state.plan.flow.nodes.get(node).cloned())
     }
 
     /// Perform at most one durable transition. The host drives polling and wakeups.

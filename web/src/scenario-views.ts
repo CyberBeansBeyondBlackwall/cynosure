@@ -32,7 +32,7 @@ const starterTitles: ReadonlyMap<string, string> = new Map([
   ["mail-triage", "Разбор почты"],
   ["internal-meeting-moves", "Перенос внутренних встреч"],
   ["morning-digest", "Утренняя сводка"],
-  ["deadline-control", "Контроль сроков"],
+  ["deadline-control", "Контроль поручений"],
 ]);
 export const scenarioTitle = (name: string) =>
   name.startsWith("mail-stats-")
@@ -205,12 +205,6 @@ function stateView(value: ScenarioState | null, mark: boolean) {
     : [h("p.muted", "Сценарий ещё не был включён.")];
 }
 
-const note = () =>
-  h(
-    "p.scenario-note.muted",
-    "Поменять сценарий — попросите в чате: покажу новую схему и включу после вашего «Да».",
-  );
-
 export function scenarioDetails(
   sheet: ScenarioSheet,
   change: ScenarioChange,
@@ -220,27 +214,62 @@ export function scenarioDetails(
   busy: boolean,
   revert: () => void,
   disable: () => void,
+  enable: (commit: string) => void,
+  edit: () => void,
 ) {
   if (!result) return [h("p.muted", "Загрузка…")];
   if (!result.ok) return [alert(result.message)];
-  const { current, prior } = result.value;
+  const { current, prior, runs } = result.value;
   const today = calendar.day(Number(change.at_ms)) === calendar.day(now);
   const sub = h("p.scenario-sub.muted", changedAt(change, now, calendar));
-  if (sheet.mode === "flow")
-    return [
-      sub,
-      ...stateView(current, today),
-      note(),
-      ...(current.enabled
+  const actions = h("div.scenario-actions", [
+    button("Изменить", edit, busy),
+    ...(current.enabled
+      ? [button("Выключить сценарий", disable, busy)]
+      : current.restore_commit
         ? [
-            h("div.scenario-actions", [
-              button("Выключить сценарий", disable, busy),
-            ]),
+            button(
+              "Включить сценарий",
+              () => enable(current.restore_commit as string),
+              busy,
+            ),
           ]
         : []),
-    ];
+  ]);
+  const statuses: Record<string, string> = {
+    completed: "Завершён",
+    denied: "Отклонён",
+    failed: "Ошибка",
+    active: "Выполняется",
+  };
+  const history = h("details.scenario-version", [
+    h("summary.scenario-label", "История запусков"),
+    ...(runs?.length
+      ? [
+          h(
+            "ul",
+            runs.map((run) =>
+              h("li", { key: run.id }, [
+                run.at
+                  ? `${calendar.shortDate(Date.parse(run.at))} в ${calendar.time(Date.parse(run.at))} · `
+                  : "",
+                statuses[run.status] ?? run.status,
+                h(
+                  "small.muted",
+                  { attrs: { title: run.commit } },
+                  ` · ${run.commit.slice(0, 7)}`,
+                ),
+              ]),
+            ),
+          ),
+        ]
+      : [h("p.muted", "Запусков пока нет.")]),
+  ]);
+  if (sheet.mode === "flow")
+    return [sub, actions, ...stateView(current, today), history];
   return [
     sub,
+    actions,
     h("section.scenario-version", [
       h("h3.scenario-label", "Сейчас"),
       ...stateView(current, today),
@@ -249,6 +278,9 @@ export function scenarioDetails(
       h("summary.scenario-label", "До этого"),
       ...stateView(prior, false),
     ]),
-    h("div.scenario-actions", [button("Вернуть как было", revert, busy)]),
+    history,
+    ...(prior
+      ? [h("div.scenario-actions", [button("Вернуть как было", revert, busy)])]
+      : []),
   ];
 }

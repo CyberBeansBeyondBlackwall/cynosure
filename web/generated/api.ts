@@ -2,7 +2,7 @@
 
 type JsonValue = number | string | boolean | Array<JsonValue> | { [key in string]?: JsonValue } | null;
 export type WorkPerson = { id: string | null, name: string, };
-export type WorkScenario = { title: string, rule_revision: string | null, local_reminder: boolean, };
+export type WorkScenario = { title: string, rule_revision: string | null, name?: string | null, };
 export type WorkMail = { person: WorkPerson, subject: string, source: string, };
 export type WorkReceipt = { id: string, action: Array<TextPart>, note: Array<TextPart>, mail: WorkMail | null, scenario: WorkScenario, };
 export type WorkStatus = { person: WorkPerson, action: Array<TextPart>, };
@@ -129,7 +129,7 @@ export type ChatChange = { sequence: string, created: boolean, message: ChatMess
 notification: ChatNotification | null, pending_count: number, };
 export type ChatNotification = { text: string, target: ChatLink, };
 export type ChatHistory = { messages: Array<ChatMessage>, next_before: string | null, cursor: string, pending_count: number, };
-export type ChatSend = { text: string, reply_to: ChatLink | null, };
+export type ChatSend = { text: string, reply_to: ChatLink | null, scenario_revision?: string | null, };
 export type ChatPageRevision = { message: MessageId, page: PageId, revision: number, };
 export type ChatDecision = { target: ChatPageRevision, answer: ChatAnswer, };
 export type ChatDecisionRevision = { "action": "reopen", target: ChatPageRevision, } | { "action": "edit", target: ChatPageRevision, text: string, };
@@ -141,8 +141,9 @@ export type TodoView = { active: number, mail: Array<TodoRow>, actions: Array<To
 export type TodoUpdate = { id: string, from: TodoStatus, to: TodoStatus, };
 export type TodoLetter = { body: string, };
 export type ScenarioChange = { name: string, revision: string, at_ms: string, latest: boolean, viewed: boolean, enabled: boolean, };
-export type ScenarioDetail = { current: ScenarioState, prior: ScenarioState | null, now_ms: string, };
-export type ScenarioState = { enabled: boolean, graph: ScenarioGraph | null, };
+export type ScenarioDetail = { current: ScenarioState, prior: ScenarioState | null, now_ms: string, runs: Array<ScenarioRun>, };
+export type ScenarioRun = { id: string, commit: string, at: string | null, status: string, };
+export type ScenarioState = { enabled: boolean, restore_commit: string | null, graph: ScenarioGraph | null, };
 export type ScenarioGraph = { trigger: string, entry: number, steps: Array<ScenarioStep>, };
 export type ScenarioStep = { kind: string,
 /**

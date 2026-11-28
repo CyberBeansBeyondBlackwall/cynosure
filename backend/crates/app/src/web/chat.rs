@@ -145,7 +145,13 @@ pub(super) async fn send(
     body: Result<Json<ChatSend>, JsonRejection>,
 ) -> WebResult<(StatusCode, Json<ChatMessage>)> {
     let Json(send) = body?;
-    if send.text.trim().is_empty() || send.text.len() > 16 * 1024 {
+    if send.text.trim().is_empty()
+        || send.text.len() > 16 * 1024
+        || send
+            .scenario_revision
+            .as_ref()
+            .is_some_and(|revision| send.reply_to.is_some() || revision.parse::<i64>().is_err())
+    {
         return Err(WebError::bad_request());
     }
     let key = headers
@@ -161,7 +167,8 @@ pub(super) async fn send(
         })
         .transpose()?;
     let at = user.host.clock.now_ms();
-    if send.reply_to.is_none() && send.text.trim() == "/работа" {
+    if send.reply_to.is_none() && send.scenario_revision.is_none() && send.text.trim() == "/работа"
+    {
         let report = super::assistant_work::build_report(&user, None, at).await?;
         return blocking(move || {
             user.host
@@ -175,8 +182,8 @@ pub(super) async fn send(
     blocking(move || {
         user.host
             .chat
-            .send_with_key(at, send, key)
-            .map_err(WebError::internal)?
+            .send_with_key(at, send, key, &user.id)
+            .map_err(super::workflows::error)?
             .map(|m| (StatusCode::CREATED, Json(m)))
             .ok_or_else(WebError::missing)
     })

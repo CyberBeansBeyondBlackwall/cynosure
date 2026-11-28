@@ -206,7 +206,9 @@ impl Schedule {
 fn drain_due(tx: &Transaction<'_>, endpoint: &PluginEndpoint, now: i64) -> Result<bool> {
     let mut query = tx.prepare_cached(
         "SELECT id, expression, event, time_zone, next_ms FROM scheduler_schedules
-                                       WHERE next_ms <= ?1 ORDER BY next_ms, id LIMIT 1",
+                                       WHERE next_ms <= ?1 AND NOT EXISTS (
+                                         SELECT 1 FROM scheduler_retired_event r WHERE r.event=scheduler_schedules.event
+                                       ) ORDER BY next_ms, id LIMIT 1",
     )?;
     for _ in 0..BATCH {
         let Some(schedule) = query.query_row([now], Schedule::from_row).optional()? else {

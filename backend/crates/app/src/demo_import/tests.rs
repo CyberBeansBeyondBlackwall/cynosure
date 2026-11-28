@@ -1300,7 +1300,13 @@ async fn regular_day_runs_accepted_mail_scenarios_without_proposals() -> Result<
     );
     assert_eq!(count("SELECT count(*) FROM authored_proposal")?, 0);
     assert_eq!(count("SELECT count(*) FROM authored_run_pin")?, 10);
-    assert_eq!(count("SELECT count(*) FROM scheduler_schedules")?, 2);
+    assert_eq!(count("SELECT count(*) FROM scheduler_schedules")?, 0);
+    assert_eq!(
+        count(
+            "SELECT count(*) FROM authored_activation WHERE json_extract(document,'$.trigger.kind')='schedule'"
+        )?,
+        2
+    );
     assert_eq!(
         count("SELECT count(*) FROM demo_simulated_mail_effect WHERE disposition='archived'")?,
         3

@@ -257,11 +257,59 @@ impl crate::UserStorage {
 
     /// Use the already-resolved user's database path, never an agent-supplied path.
     pub fn open_workflow_repo(&self, trusted_git: &Path) -> Result<WorkflowRepo> {
-        let file = self.path.file_name().ok_or(Error::Layout)?;
-        let mut directory = file.to_os_string();
-        directory.push(".workflows");
-        WorkflowRepo::open(&self.path.with_file_name(directory), trusted_git)
+        WorkflowRepo::open(&workflow_path(&self.path)?, trusted_git)
     }
+}
+
+fn workflow_path(db: &Path) -> Result<std::path::PathBuf> {
+    let mut directory = db.file_name().ok_or(Error::Layout)?.to_os_string();
+    directory.push(".workflows");
+    Ok(db.with_file_name(directory))
+}
+
+/// A jury database and its Git history are copied together. Older snapshots
+/// have no sidecar and are provisioned when they are first opened.
+pub(crate) fn copy_if_present(
+    source_db: &Path,
+    destination_db: &Path,
+) -> Result<Option<std::path::PathBuf>> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let source = workflow_path(source_db)?;
+    match std::fs::symlink_metadata(&source) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err.into()),
+        Ok(_) => {}
+    }
+    let _lock = layout::read_transaction(&source)?;
+    let dest = workflow_path(destination_db)?;
+    let parent = dest.parent().ok_or(Error::Layout)?;
+    let stage = tempfile::tempdir_in(parent)?;
+    std::fs::set_permissions(stage.path(), std::fs::Permissions::from_mode(0o700))?;
+    fn copy_children(from: &Path, to: &Path) -> Result<()> {
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            if entry.file_name() == "lock" {
+                continue;
+            }
+            let target = to.join(entry.file_name());
+            if entry.file_type()?.is_dir() {
+                std::fs::DirBuilder::new().mode(0o700).create(&target)?;
+                copy_children(&entry.path(), &target)?;
+            } else {
+                std::fs::copy(entry.path(), target)?;
+            }
+        }
+        Ok(())
+    }
+    copy_children(&source, stage.path())?;
+    std::fs::copy(source.join("lock"), stage.path().join("lock"))?;
+    // Reserve the name first so a pre-existing sidecar is never replaced.
+    std::fs::DirBuilder::new().mode(0o700).create(&dest)?;
+    if let Err(err) = std::fs::rename(stage.path(), &dest) {
+        let _ = std::fs::remove_dir(&dest);
+        return Err(err.into());
+    }
+    Ok(Some(dest))
 }
 
 impl WorkflowRepo {
@@ -279,6 +327,35 @@ impl WorkflowRepo {
         layout::initialize(&root)?;
         layout::check(&root)?;
         Ok(Self { root, executable })
+    }
+
+    /// Install the initial checked document under the same history lock as chat writes.
+    pub(crate) fn seed(
+        &self,
+        name: &WorkflowName,
+        document: &str,
+        registry: &Registry,
+    ) -> Result<CommitId> {
+        let _lock = layout::transaction(&self.root)?;
+        check_json(document, registry).map_err(|d| Error::InvalidVersion(Box::new(d)))?;
+        let history = self.history();
+        let head = history.head()?;
+        let mut tree = history.tree(head.as_ref())?;
+        let file = name.file();
+        let blob = history.write_blob(document.as_bytes())?;
+        if let Some(existing) = tree.get(&file) {
+            if existing != &blob {
+                return Err(Error::Revision);
+            }
+            return history.last_change(head.as_ref().ok_or(Error::Layout)?, &file);
+        }
+        if layout::read(&self.draft(name), MAX_DOCUMENT)?.is_none() {
+            layout::atomic_write(&self.draft(name), document.as_bytes())?;
+        }
+        tree.insert(file, blob);
+        let commit = history.commit(head.as_ref(), &tree, "Install predefined scenario")?;
+        history.publish(head.as_ref(), &commit)?;
+        Ok(commit)
     }
 
     pub fn write(

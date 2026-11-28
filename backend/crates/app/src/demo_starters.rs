@@ -34,7 +34,7 @@ const TRIAGE: &str = "mail-triage";
 const MOVE: &str = "internal-meeting-moves";
 const APPLY: &str = "apply";
 const DIGEST: &str = "morning-digest";
-const DEADLINES: &str = "deadline-control";
+pub(crate) const DEADLINES: &str = "deadline-control";
 const ZONE: &str = "Europe/Moscow";
 const SCHEDULES: [(&str, &str, &str); 2] = [
     (DIGEST, morning_digest::EVENT, "0 8 10 12 *"),
@@ -89,13 +89,6 @@ fn mail_flow(name: &str, label: &str) -> Flow {
         control_edges: Default::default(),
         data_edges: vec![],
         titles: [(APPLY.into(), label.into())].into(),
-    }
-}
-
-fn schedule_key() -> NodeKey {
-    NodeKey {
-        plugin: scheduler::PLUGIN.into(),
-        name: "create".into(),
     }
 }
 
@@ -155,109 +148,153 @@ pub(crate) fn stable_id(namespace: &str, key: &str) -> uuid::Uuid {
     uuid::Builder::from_custom_bytes(digest[..16].try_into().expect("16 digest bytes")).into_uuid()
 }
 
-pub(crate) fn configure(mut storage: UserStorage) -> Result<UserStorage> {
+pub(crate) fn configure(storage: UserStorage) -> Result<UserStorage> {
+    configure_jury(storage, Path::new("/usr/bin/git"))
+}
+
+#[cfg(unix)]
+pub(crate) fn configure_jury(mut storage: UserStorage, git: &Path) -> Result<UserStorage> {
     storage.demo_starters = true;
-    let mut deadlines = mail_flow(DEADLINES, "Контроль сроков");
-    deadlines.trigger = Trigger::PluginEvent {
-        plugin: scheduler::PLUGIN.into(),
-        event: assignment_followup::EVENT.into(),
-    };
+    let file = storage
+        .path
+        .file_name()
+        .ok_or("missing database name")?
+        .to_owned();
+    storage.path = storage
+        .path
+        .parent()
+        .ok_or("missing database directory")?
+        .canonicalize()?
+        .join(file);
+    let repo = Arc::new(storage.open_workflow_repo(git)?);
     let storage = storage
         .with_calendar_reschedule()
         .with_scheduler(scheduler::Config::new(
             ZONE,
-            [
-                (morning_digest::EVENT.into(), Some(morning_digest::flow())),
-                (assignment_followup::EVENT.into(), Some(deadlines)),
-            ]
-            .into(),
+            SCHEDULES
+                .into_iter()
+                .map(|(_, event, _)| (event.into(), None))
+                .collect(),
         )?);
-    let workflows = AuthoredWorkflows::new(ACTOR.into(), Arc::new(versions()?), |_| Registry {
-        capabilities: [key(TRIAGE), key(MOVE), schedule_key()]
-            .into_iter()
-            .map(|key| {
-                (
-                    key,
-                    Capability {
-                        effect: Effect::Ordinary,
-                        approval_supported: false,
-                        slot_command_supported: false,
-                        wait: None,
-                    },
-                )
-            })
-            .collect(),
+    let review = || Registry {
+        capabilities: [
+            key(TRIAGE),
+            key(MOVE),
+            key(DEADLINES),
+            morning_digest::collect_registration().key,
+            morning_digest::widget_registration().key,
+        ]
+        .into_iter()
+        .map(|key| {
+            (
+                key,
+                Capability {
+                    effect: Effect::Ordinary,
+                    approval_supported: false,
+                    slot_command_supported: false,
+                    wait: None,
+                },
+            )
+        })
+        .collect(),
         ..Registry::default()
-    });
-    Ok(storage.with_authored_workflows(workflows))
-}
-
-#[cfg(unix)]
-pub(crate) fn configure_jury(storage: UserStorage, git: &Path) -> Result<UserStorage> {
-    let repo = Arc::new(storage.open_workflow_repo(git)?);
-    let mut storage = configure(storage)?;
-    let workflows = storage
-        .authored_workflows
-        .take()
-        .expect("starter configuration installed");
-    storage.preference_repo = Some(repo.clone());
-    Ok(storage.with_authored_workflows(workflows.with_chat_repo(repo)))
+    };
+    let workflows = AuthoredWorkflows::new(ACTOR.into(), Arc::new(versions()?), move |_| review())
+        .with_baseline_review(review)
+        .with_chat_repo(repo.clone());
+    let mut storage = storage.with_authored_workflows(workflows);
+    storage.preference_repo = Some(repo);
+    Ok(storage)
 }
 
 #[cfg(not(unix))]
 pub(crate) fn configure_jury(_: UserStorage, _: &Path) -> Result<UserStorage> {
-    Err("jury demo requires Unix for its private workflow store".into())
+    Err("regular-day demo requires Unix for its private workflow store".into())
 }
 
-pub(crate) async fn accept(host: &UserHost) -> Result<()> {
-    for snapshot in versions()?.0.values() {
-        host.accept_onboarding_workflow(&snapshot.version).await?;
-    }
-    for (name, event, expression) in SCHEDULES {
-        if host
-            .work_schedule(ZONE.parse()?, "2026-12-10".parse()?)
-            .await?
-            .iter()
-            .any(|row| row.event == event)
+#[cfg(unix)]
+pub(crate) fn seed(host: &UserHost, path: &Path) -> Result<()> {
+    use rusqlite::OptionalExtension;
+    let installed = host
+        .authored_workflows
+        .as_ref()
+        .ok_or("missing predefined workflows")?;
+    let db = Connection::open(path)?;
+    db.busy_timeout(Duration::from_secs(5))?;
+    for (name, legacy) in versions()?.0 {
+        if let Some(current) = host.chat.latest_scenario_snapshot(ACTOR, &name)?
+            && current.version != legacy.version
         {
+            if installed.exact(&current.version)? != current {
+                return Err(crate::authored_workflows::WorkflowError::ChangedSnapshot.into());
+            }
             continue;
         }
-        let Some(run) = host
-            .start_authored_manual(
+        let mut flow: Flow = serde_json::from_str(&legacy.document)?;
+        let mut retired = None;
+        if let Some((_, event, default)) = SCHEDULES.iter().find(|(key, _, _)| *key == name) {
+            let old: Option<(String, String, Option<i64>)> = db
+                .query_row(
+                    "SELECT expression,time_zone,last_ms FROM scheduler_schedules
+                 WHERE event=?1 ORDER BY last_ms DESC,id LIMIT 1",
+                    [event],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()?;
+            let (expression, time_zone, last) =
+                old.unwrap_or_else(|| ((*default).into(), ZONE.into(), None));
+            flow = if name == DIGEST {
+                morning_digest::flow()
+            } else {
+                mail_flow(DEADLINES, "Проверяю поручения и сроки")
+            };
+            flow.trigger = Trigger::Schedule {
+                expression,
+                time_zone,
+            };
+            retired = Some((*event, last));
+        }
+        let document = serde_json::to_string_pretty(&flow)? + "\n";
+        let commit =
+            installed
+                .repo()?
+                .seed(&name.parse()?, &document, &installed.registry(None))?;
+        let snapshot = WorkflowSnapshot {
+            version: WorkflowVersion {
                 name,
-                [
-                    ("event".into(), Value::Text(event.into())),
-                    ("expression".into(), Value::Text(expression.into())),
-                ]
-                .into(),
-            )
-            .await?
-        else {
-            return Err("onboarding schedule was not enabled".into());
+                commit: commit.to_string(),
+            },
+            document,
         };
-        for _ in 0..8 {
-            if matches!(host.status(&run).await?, Status::Completed { .. }) {
-                break;
-            }
-            host.tick_scheduler().await?;
-            host.poll_run_batched(&run).await?;
-        }
-        if !matches!(host.status(&run).await?, Status::Completed { .. }) {
-            return Err("onboarding schedule could not be configured".into());
-        }
+        let checked = installed.check(&snapshot)?;
+        host.executor.validate_flow(checked.flow)?;
+        host.chat.install_predefined_workflow(
+            ACTOR,
+            host.clock.now_ms(),
+            &legacy.version,
+            &snapshot,
+            &flow.trigger,
+            retired,
+        )?;
     }
     Ok(())
+}
+
+#[cfg(not(unix))]
+pub(crate) fn seed(_: &UserHost, _: &Path) -> Result<()> {
+    Err("regular-day demo requires Unix for its private workflow store".into())
 }
 
 pub(crate) async fn drain(host: &UserHost) -> Result<()> {
     host.tick_scheduler().await?;
     host.dispatch_authored_events().await?;
+    host.dispatch_authored_schedules().await?;
     for run in host.executor.runs().await? {
         if !run.0.starts_with("scheduler/triggers:")
             && !host
                 .authored_run_version(&run)
                 .await?
-                .is_some_and(|version| matches!(version.name.as_str(), TRIAGE | MOVE))
+                .is_some_and(|version| matches!(version.name.as_str(), TRIAGE | MOVE | DEADLINES))
         {
             continue;
         }
@@ -273,6 +310,27 @@ pub(crate) async fn drain(host: &UserHost) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(unix)]
+pub(crate) fn trial_stubs() -> std::collections::HashMap<NodeKey, crate::workflow_try::Simulation> {
+    use crate::workflow_try::{Simulated, Simulation};
+    [
+        (
+            key(TRIAGE),
+            (|_| Simulated::Reply(Bindings::new())) as Simulation,
+        ),
+        (
+            key(MOVE),
+            (|_| Simulated::Reply(Bindings::new())) as Simulation,
+        ),
+        (
+            key(DEADLINES),
+            (|_| Simulated::Reply([("overdue".into(), Value::Number(0.into()))].into()))
+                as Simulation,
+        ),
+    ]
+    .into()
 }
 
 pub(crate) struct Installed {
@@ -371,9 +429,7 @@ impl Installed {
             .authored_run_version(run)
             .await?
             .ok_or("mail starter run has no accepted version")?;
-        if versions()?.exact(&version)?.is_none() || version.name != command.node() {
-            return Err("unexpected mail starter version".into());
-        }
+
         let Value::Record(event) = &command.inputs()["event"] else {
             return Err("mail starter requires an inbound mail event".into());
         };
@@ -389,10 +445,10 @@ impl Installed {
         let Some(effect) = ingestion.starter_effect(source)? else {
             return Ok(());
         };
-        if matches!(&effect, MailEffect::Move { .. }) != (version.name == MOVE) {
+        if matches!(&effect, MailEffect::Move { .. }) != (command.node() == MOVE) {
             return Ok(());
         }
-        let id = format!("{}/{source}", version.name);
+        let id = format!("{}/{source}", command.node());
         if receipts::already_recorded(host, &id).await? {
             return Ok(());
         }

@@ -244,7 +244,7 @@ fn receipt(action: ChatText, subject: Option<&str>) -> WorkReceipt {
         scenario: WorkScenario {
             title: "Переносы встреч".into(),
             rule_revision: None,
-            local_reminder: false,
+            name: None,
         },
     }
 }
@@ -269,7 +269,7 @@ fn work() -> AssistantWork {
             scenario: WorkScenario {
                 title: "Справки к встречам".into(),
                 rule_revision: None,
-                local_reminder: false,
+                name: None,
             },
         }],
     }

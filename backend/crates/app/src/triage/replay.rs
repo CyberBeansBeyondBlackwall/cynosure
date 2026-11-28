@@ -174,13 +174,6 @@ async fn run_configured(
         diagnose_repeat_visibility,
     )
     .map_err(|_| "cannot open mail ingestion host")?;
-    if regular_day {
-        if last.is_none() {
-            crate::demo_starters::accept(&host).await?;
-        } else if host.workflow_rules(crate::demo_starters::ACTOR)?.is_empty() {
-            return Err("regular-day starter acceptance must precede mail replay".into());
-        }
-    }
     if let Some(receipt) = &last {
         host.drain_mail().await.map_err(|drain| ReplayDrainError {
             boundary: DrainBoundary::PreviousFrontier,

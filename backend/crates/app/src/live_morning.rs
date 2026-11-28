@@ -271,13 +271,19 @@ impl Demo {
             }
         }
         host.tick_scheduler().await?;
-        let runs: Vec<_> = host
-            .executor
-            .runs()
-            .await?
-            .into_iter()
-            .filter(|run| !existing.contains(run))
-            .collect();
+        host.dispatch_authored_schedules().await?;
+        let mut runs = Vec::new();
+        for run in host.executor.runs().await? {
+            if !existing.contains(&run)
+                && (host.demo_starters.is_none()
+                    || host
+                        .authored_run_version(&run)
+                        .await?
+                        .is_some_and(|version| version.name == morning_digest::EVENT))
+            {
+                runs.push(run);
+            }
+        }
         let [run] = runs.as_slice() else {
             return Err("expected one morning occurrence".into());
         };

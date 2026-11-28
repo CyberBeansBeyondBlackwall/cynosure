@@ -255,7 +255,7 @@ pub(crate) fn spec() -> ThinkSpec {
     }
 }
 
-fn is_compose(spec: &ThinkSpec) -> bool {
+pub(super) fn is_compose(spec: &ThinkSpec) -> bool {
     spec.task.starts_with(MARKER)
 }
 

@@ -31,6 +31,16 @@ pub(crate) fn visit<'a>(
     seen
 }
 
+pub(crate) fn scheduled_event_type() -> Type {
+    Type::Record(
+        [
+            ("schedule_id".into(), Type::Text),
+            ("scheduled_at".into(), Type::Time),
+        ]
+        .into(),
+    )
+}
+
 pub(crate) fn validate<'a>(
     flow: &'a Flow,
     ports: &PortTable<'a>,
@@ -47,7 +57,10 @@ pub(crate) fn validate<'a>(
     };
     let matches_trigger = match &flow.trigger {
         Trigger::Manual => true,
-        Trigger::Schedule { .. } => inputs.is_empty(),
+        Trigger::Schedule { .. } => {
+            inputs.is_empty()
+                || (inputs.len() == 1 && inputs.get("event") == Some(&scheduled_event_type()))
+        }
         Trigger::Once {
             inputs: scheduled, ..
         } => {

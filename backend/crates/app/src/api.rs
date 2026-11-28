@@ -270,6 +270,7 @@ pub fn typescript() -> String {
     emit!(
         ScenarioChange,
         ScenarioDetail,
+        ScenarioRun,
         ScenarioState,
         ScenarioGraph,
         ScenarioStep,

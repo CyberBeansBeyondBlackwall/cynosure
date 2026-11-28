@@ -68,6 +68,7 @@ fn fixture(root: &std::path::Path) -> Result<State> {
     host.chat.send(
         1,
         ChatSend {
+            scenario_revision: None,
             text: "/день".into(),
             reply_to: None,
         },
@@ -180,6 +181,7 @@ async fn mocked_telegram_admits_each_label_and_only_resets_the_requested_copy() 
         host(id).chat.send(
             2,
             ChatSend {
+                scenario_revision: None,
                 text: "/задачи".into(),
                 reply_to: None,
             },
@@ -583,6 +585,7 @@ async fn reviewer_clock_follows_its_copy_through_chat_reset_and_reopen() -> Resu
 
     let team_db = dir.path().canonicalize()?.join("team.sqlite");
     std::fs::copy(&state.snapshot, &team_db)?;
+    crate::workflow_repo::copy_if_present(&state.snapshot, &team_db)?;
     let open_team = || state.open_team(UserStorage::new(&team_db, Arc::new(DemoClock::System))?);
     let team = open_team()?;
     assert_eq!(team.clock.now_ms(), start);
@@ -616,6 +619,7 @@ async fn reviewer_clock_follows_its_copy_through_chat_reset_and_reopen() -> Resu
     let sent: ChatMessage = reqwest::Client::new()
         .post(&url)
         .json(&ChatSend {
+            scenario_revision: None,
             text: "Проверка часов".into(),
             reply_to: None,
         })

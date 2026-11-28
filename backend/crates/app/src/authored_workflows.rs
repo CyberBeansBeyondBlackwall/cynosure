@@ -92,6 +92,18 @@ impl WorkflowVersions for LocalAndStarterVersions {
 
 #[cfg(unix)]
 impl AuthoredWorkflows {
+    pub(crate) fn with_baseline_review(
+        mut self,
+        review: impl Fn() -> Registry + Send + Sync + 'static,
+    ) -> Self {
+        let exact = self.review;
+        self.review = Arc::new(move |snapshot| match snapshot {
+            Some(_) => exact(snapshot),
+            None => review(),
+        });
+        self
+    }
+
     pub(crate) fn with_chat_repo(mut self, repo: Arc<crate::workflow_repo::WorkflowRepo>) -> Self {
         use cynosure_flow_executor::checker::{Capability, Effect};
         self.chat_mail = true;
@@ -153,7 +165,7 @@ impl std::fmt::Display for WorkflowError {
 impl std::error::Error for WorkflowError {}
 
 impl Installed {
-    fn exact(&self, version: &WorkflowVersion) -> Result<WorkflowSnapshot> {
+    pub(crate) fn exact(&self, version: &WorkflowVersion) -> Result<WorkflowSnapshot> {
         if version.name.is_empty()
             || !matches!(version.commit.len(), 40 | 64)
             || !version
@@ -174,17 +186,13 @@ impl Installed {
         Ok(snapshot)
     }
 
-    fn check(&self, snapshot: &WorkflowSnapshot) -> Result<CheckedFlow> {
+    pub(crate) fn check(&self, snapshot: &WorkflowSnapshot) -> Result<CheckedFlow> {
         let registry = self.registry(Some(snapshot));
         let checked = check_json(&snapshot.document, &registry)
             .map_err(|d| WorkflowError::Rejected(Box::new(d)))?;
         match checked.flow.trigger {
             Trigger::Manual => Ok(checked),
-            Trigger::Schedule { .. }
-                if self.scheduler_zone.is_some() && mail_report::supports(&checked.flow) =>
-            {
-                Ok(checked)
-            }
+            Trigger::Schedule { .. } if self.scheduler_zone.is_some() => Ok(checked),
             Trigger::Schedule { .. } => Err(WorkflowError::UnsupportedTrigger("schedule").into()),
             Trigger::Once { .. }
                 if self.meeting_authoring() && meeting::supports(&checked.flow) =>
@@ -217,7 +225,7 @@ impl Installed {
             })
     }
 
-    fn registry(&self, snapshot: Option<&WorkflowSnapshot>) -> Registry {
+    pub(crate) fn registry(&self, snapshot: Option<&WorkflowSnapshot>) -> Registry {
         let mut registry = (self.config.review)(snapshot);
         // Only host-reviewed metadata is used; descriptors come from the installation.
         registry.plugins = self.plugins.clone();
@@ -325,13 +333,17 @@ impl UserHost {
         if !registry.capabilities.contains_key(&notify) {
             return None;
         }
-        let mail = registry.plugins.get(crate::mail::PLUGIN)?;
-        let mut web = registry.plugins.get("web")?.clone();
-        web.nodes.retain(|n| {
-            n.key == notify
-                || (n.key == mail_report::node() && registry.capabilities.contains_key(&n.key))
-        });
-        Some((&installed.config.actor, vec![mail.clone(), web]))
+        let plugins = registry
+            .plugins
+            .into_values()
+            .filter_map(|mut plugin| {
+                plugin
+                    .nodes
+                    .retain(|node| registry.capabilities.contains_key(&node.key));
+                (!plugin.nodes.is_empty() || !plugin.events.is_empty()).then_some(plugin)
+            })
+            .collect();
+        Some((&installed.config.actor, plugins))
     }
 
     /// Host-facing proposal hook, not a decision or start capability. The
@@ -403,21 +415,6 @@ impl UserHost {
                 Ok(checked)
             })?;
         Ok(true)
-    }
-
-    /// Record a version already accepted through trusted onboarding.
-    pub(crate) async fn accept_onboarding_workflow(&self, version: &WorkflowVersion) -> Result<()> {
-        let authored = self.authored()?;
-        let _guard = authored.transition.lock().await;
-        let snapshot = authored.exact(version)?;
-        let checked = authored.check(&snapshot)?;
-        self.executor.validate_flow(checked.flow.clone())?;
-        self.chat.accept_onboarding_workflow(
-            &authored.config.actor,
-            self.clock.now_ms(),
-            &snapshot,
-            &checked,
-        )
     }
 
     pub(crate) fn workflow_rules(&self, actor: &str) -> Result<Vec<WorkflowRule>> {
@@ -562,6 +559,61 @@ impl UserHost {
         Ok(true)
     }
 
+    pub(crate) fn authored_work_schedule(
+        &self,
+        zone: chrono_tz::Tz,
+        date: chrono::NaiveDate,
+    ) -> Result<Vec<crate::scheduler::Occurrence>> {
+        use crate::scheduler::Occurrence;
+        use chrono::{DateTime, Utc};
+        let Some(authored) = &self.authored_workflows else {
+            return Ok(vec![]);
+        };
+        let actor = &authored.config.actor;
+        let mut rows = Vec::new();
+        for (name, run) in self.chat.scheduled_scenario_runs(actor, date, zone)? {
+            let Some(at) = run.at.as_deref() else {
+                continue;
+            };
+            rows.push(Occurrence {
+                id: run.id,
+                event: name,
+                at: at.parse()?,
+                triggered: true,
+            });
+        }
+        for (_, snapshot, last) in self.chat.enabled_schedules(actor)? {
+            let flow: cynosure_contract::flow::Flow = serde_json::from_str(&snapshot.document)?;
+            let Trigger::Schedule {
+                expression,
+                time_zone,
+            } = flow.trigger
+            else {
+                continue;
+            };
+            let cron = cynosure_base_types::parse_schedule_cron(&expression)?;
+            let schedule_zone = time_zone.parse()?;
+            let midnight = crate::morning_digest::local_midnight(zone, date)?.timestamp_millis();
+            let mut last = last.max(midnight - 1);
+            loop {
+                let next = crate::scheduler::next_after(&cron, schedule_zone, last)?;
+                let at =
+                    DateTime::<Utc>::from_timestamp_millis(next).ok_or("invalid schedule time")?;
+                if at.with_timezone(&zone).date_naive() != date {
+                    break;
+                }
+                rows.push(Occurrence {
+                    id: snapshot.version.name.clone(),
+                    event: snapshot.version.name.clone(),
+                    at,
+                    triggered: false,
+                });
+                last = next;
+            }
+        }
+        Ok(rows)
+    }
+
     pub(crate) async fn dispatch_authored_schedules(&self) -> Result<()> {
         let Some(authored) = &self.authored_workflows else {
             return Ok(());
@@ -621,11 +673,17 @@ impl UserHost {
             through_ms,
             start,
         )?;
-        match self
-            .executor
-            .start(run.clone(), checked.flow, Start::Schedule)
-            .await
-        {
+        let input = if matches!(checked.flow.trigger, Trigger::Schedule { .. }) {
+            Start::ScheduleOccurrence {
+                id: version.name.clone(),
+                at: chrono::DateTime::from_timestamp_millis(through_ms)
+                    .ok_or("invalid schedule occurrence timestamp")?
+                    .to_rfc3339(),
+            }
+        } else {
+            Start::Schedule
+        };
+        match self.executor.start(run.clone(), checked.flow, input).await {
             Ok(_) => Ok(()),
             Err(cynosure_flow_executor::Error::Conflict)
                 if self.authored_run_version(&run).await?.as_ref() == Some(&version) =>
@@ -737,6 +795,10 @@ impl UserHost {
             cursor = sequence;
         }
         Ok(())
+    }
+
+    pub(crate) fn authored_schedule_zone(&self, run: &RunId) -> Result<Option<chrono_tz::Tz>> {
+        self.chat.workflow_schedule_time_zone(run)
     }
 
     pub async fn authored_run_version(&self, run: &RunId) -> Result<Option<WorkflowVersion>> {
@@ -912,6 +974,14 @@ mod repository {
     }
 
     impl UserHost {
+        pub(crate) fn checked_authored_flow(
+            &self,
+            version: &WorkflowVersion,
+        ) -> Result<cynosure_contract::flow::Flow> {
+            let authored = self.authored()?;
+            Ok(authored.check(&authored.exact(version)?)?.flow)
+        }
+
         /// Resolve the checked private commit and compare to the chat attribution.
         pub(crate) fn attributed_chat_flow(
             &self,
@@ -919,12 +989,6 @@ mod repository {
         ) -> Result<cynosure_contract::flow::Flow> {
             let authored = self.authored()?;
             let checked = authored.recheck(shown)?;
-            if !mail_report::supports(&checked.flow)
-                && !meeting::supports(&checked.flow)
-                && crate::mail_rule::Filter::from_flow(&checked.flow).is_none()
-            {
-                return Err(WorkflowError::ChangedSnapshot.into());
-            }
             Ok(checked.flow)
         }
 

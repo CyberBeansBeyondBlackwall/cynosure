@@ -95,6 +95,10 @@ CREATE TABLE IF NOT EXISTS authored_schedule_start (
 );
 CREATE INDEX IF NOT EXISTS authored_schedule_occurrence
     ON authored_schedule_start(activation, scheduled, through_ms);
+CREATE TABLE IF NOT EXISTS authored_schedule_floor (
+    activation INTEGER PRIMARY KEY REFERENCES authored_activation(sequence),
+    through_ms INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS authored_once_start (
     run TEXT PRIMARY KEY REFERENCES authored_schedule_start(run),
     fired_at_ms INTEGER NOT NULL
@@ -105,6 +109,11 @@ CREATE TABLE IF NOT EXISTS chat_authored_turn (
     source TEXT PRIMARY KEY,
     page TEXT NOT NULL UNIQUE REFERENCES authored_proposal(page),
     previous TEXT REFERENCES chat_authored_turn(source)
+);
+
+CREATE TABLE IF NOT EXISTS chat_workflow_edit (
+    message TEXT PRIMARY KEY,
+    activation INTEGER NOT NULL REFERENCES authored_activation(sequence)
 );
 
 CREATE TABLE IF NOT EXISTS chat_profile_notice (

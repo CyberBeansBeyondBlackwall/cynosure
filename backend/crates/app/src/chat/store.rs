@@ -191,7 +191,7 @@ impl ChatStore {
     }
 
     pub(crate) fn send(&self, at: i64, send: ChatSend) -> Result<Option<ChatMessage>> {
-        self.send_with_key(at, send, None)
+        self.send_with_key(at, send, None, "")
     }
 
     pub(crate) fn send_with_key(
@@ -199,6 +199,7 @@ impl ChatStore {
         at: i64,
         send: ChatSend,
         key: Option<Uuid>,
+        actor: &str,
     ) -> Result<Option<ChatMessage>> {
         self.write(|db| {
             if let Some(message) = sent(db, key)? {
@@ -209,9 +210,17 @@ impl ChatStore {
             {
                 return Ok(None);
             }
-            let command = send
-                .reply_to
-                .is_none()
+            let edit = send
+                .scenario_revision
+                .as_deref()
+                .map(str::parse::<i64>)
+                .transpose()?;
+            if let Some(revision) = edit
+                && !workflows::current_scenario_revision(db, actor, revision)?
+            {
+                return Err(crate::authored_workflows::WorkflowError::Stale.into());
+            }
+            let command = (send.reply_to.is_none() && edit.is_none())
                 .then(|| {
                     crate::todo::command(&send.text).or_else(|| match send.text.trim() {
                         "/сценарии" => Some("Сценарии"),
@@ -226,6 +235,12 @@ impl ChatStore {
                 reaction: None,
             };
             let user = self.insert(db, at, body, send.reply_to, None)?;
+            if let Some(revision) = edit {
+                db.execute(
+                    "INSERT INTO chat_workflow_edit VALUES (?1,?2)",
+                    params![user.id.0.to_string(), revision],
+                )?;
+            }
             if let Some(title) = command {
                 self.insert(
                     db,
@@ -1127,6 +1142,7 @@ mod tests {
                 .send(
                     2,
                     ChatSend {
+                        scenario_revision: None,
                         text: "Fixture reply".into(),
                         reply_to: Some(old_link),
                     },

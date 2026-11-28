@@ -1,6 +1,7 @@
 //! Opt-in morning digest. The scheduler owns cadence; a collector reads the
 //! candidates, the agent step selects, and the web widget publishes.
 mod collect;
+pub(crate) use collect::midnight as local_midnight;
 pub mod compose;
 pub mod investigate;
 mod widget;
@@ -30,7 +31,51 @@ pub(crate) use widget::{WIDGET, apply, latest, summary_of, widget_registration};
 pub const EVENT: &str = "morning-digest";
 const COLLECT: &str = "collect";
 
-fn collect_registration() -> NodeRegistration {
+#[cfg(unix)]
+pub(crate) fn trial_stubs() -> std::collections::HashMap<NodeKey, crate::workflow_try::Simulation> {
+    use crate::workflow_try::{Simulated, Simulation};
+    [
+        (
+            collect_registration().key,
+            (|_| {
+                Simulated::Reply(
+                    [
+                        ("candidates".into(), Candidates::default().encode()),
+                        (
+                            "day".into(),
+                            widget::encode(DigestDay {
+                                date: "2026-12-10".into(),
+                                time_zone: "Europe/Moscow".into(),
+                                scheduled_at: "2026-12-10T05:00:00Z".into(),
+                                meetings: vec![],
+                                overdue: vec![],
+                                meetings_since_yesterday: 0,
+                                mail_since_yesterday: 0,
+                                groups: vec![],
+                            }),
+                        ),
+                    ]
+                    .into(),
+                )
+            }) as Simulation,
+        ),
+        (
+            widget_registration().key,
+            (|_| Simulated::Reply(Default::default())) as Simulation,
+        ),
+    ]
+    .into()
+}
+
+#[cfg(unix)]
+pub(crate) fn simulate_compose(request: &cynosure_contract::think::ThinkRequest) -> Result<Value> {
+    if request.spec.response != compose::filling_type() {
+        return Err("no trial model for this step".into());
+    }
+    Ok(StubModel::fill(&Candidates::decode(&request.inputs)?).encode())
+}
+
+pub(crate) fn collect_registration() -> NodeRegistration {
     NodeRegistration {
         key: NodeKey {
             plugin: EVENT.into(),
@@ -154,7 +199,9 @@ impl Installed {
             };
             let at = collect::timestamp(event, "scheduled_at")?;
             let reader = host.memory.reader();
-            let zone = self.zone;
+            let zone = host
+                .authored_schedule_zone(&command.invocation().run)?
+                .unwrap_or(self.zone);
             let day =
                 tokio::task::spawn_blocking(move || collect::day(&reader, at, zone)).await??;
             let mut day = day;
@@ -204,28 +251,33 @@ impl Installed {
         // transitions.
         let mut status = host.status(run).await?;
         loop {
-            match status {
+            let composing = match status {
                 Status::AwaitingReply { ref request }
-                    if request.node == collect_registration().key => {}
-                Status::Ready { ref node } if node == WIDGET => (),
-                Status::Ready { ref node } if node == COMPOSE => {
-                    // A failed agent step stays at this node; the driver
-                    // retries it after the backoff the step recorded.
-                    match host.poll_run(run).await {
-                        Ok(step) if step.progressed => {
-                            status = step.status;
-                            continue;
-                        }
-                        Ok(_) => return Ok(()),
-                        Err(err) => {
-                            eprintln!("morning summary {}: {err}", run.0);
-                            return Ok(());
-                        }
-                    }
+                    if request.node == collect_registration().key =>
+                {
+                    false
                 }
-                _ => return Ok(()),
-            }
-            let step = host.poll_run(run).await?;
+                Status::Ready { ref node } => match host.executor.run_node(run, node).await? {
+                    Some(Node::Think { spec }) if compose::is_compose(&spec) => true,
+                    Some(Node::Plugin { node, .. }) if node == widget_registration().key => false,
+                    _ => {
+                        host.compose.composing(run, false);
+                        return Ok(());
+                    }
+                },
+                _ => {
+                    host.compose.composing(run, false);
+                    return Ok(());
+                }
+            };
+            let step = match host.poll_run(run).await {
+                Err(err) if composing => {
+                    // The driver retries the agent step after its recorded backoff.
+                    eprintln!("morning summary {}: {err}", run.0);
+                    return Ok(());
+                }
+                result => result?,
+            };
             if !step.progressed {
                 return Ok(());
             }
@@ -240,7 +292,14 @@ pub(crate) async fn completed_rows(
     scheduled_at: &str,
 ) -> Result<Vec<CompletedEffect>> {
     let at = chrono::DateTime::parse_from_rfc3339(scheduled_at)?.to_utc();
-    let previous = scheduler::previous_occurrence(host.journal.as_ref(), run, EVENT).await?;
+    let previous = if run.0.starts_with("scheduler/triggers:") {
+        scheduler::previous_occurrence(host.journal.as_ref(), run, EVENT).await?
+    } else if let Some(version) = host.authored_run_version(run).await? {
+        host.chat
+            .previous_scenario_occurrence(&version.name, at.timestamp_millis())?
+    } else {
+        None
+    };
     completed_between(host.journal.as_ref(), previous, at).await
 }
 
