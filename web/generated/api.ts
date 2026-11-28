@@ -49,7 +49,11 @@ receipt?: DecisionReceipt, editable?: boolean,
 /**
  * Display metadata only; never changes the frozen decision or its revision.
  */
-repeats?: DecisionRepeats, };
+repeats?: DecisionRepeats,
+/**
+ * Grammatical number of the original requester's display name, when known.
+ */
+requester_plural?: boolean, };
 export type DoneWithoutYou = { action: Array<TextPart>, reason: Array<TextPart>, rule: string, };
 export type DayEntry = { "kind": "meeting", title: string, start: string, end: string,
 /**

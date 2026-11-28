@@ -239,6 +239,7 @@ pub(crate) async fn publish_command(host: &UserHost, command: &ReceivedCommand) 
         return Ok(());
     }
     let mut rule_items = vec![];
+    let mut cards = std::collections::HashMap::new();
     let (body, notification, pages) = match command.node() {
         SHOW => {
             let (body, notification) = show(command.inputs())?;
@@ -282,6 +283,14 @@ pub(crate) async fn publish_command(host: &UserHost, command: &ReceivedCommand) 
             }
             // Reconcile before the store snapshots and moves published pending pages.
             let pages = super::bridge::update_existing(host).await?;
+            let stored = host.compose.draft(&command.invocation().run)?;
+            if let Some(stored) = &stored {
+                for finding in &stored.draft.decisions {
+                    if let Some(card) = &finding.card {
+                        cards.insert(PageId(uuid::Uuid::parse_str(&finding.id)?), card.clone());
+                    }
+                }
+            }
             let body = ChatBody::Morning {
                 date: digest.date,
                 time_zone: digest.time_zone,
@@ -289,13 +298,7 @@ pub(crate) async fn publish_command(host: &UserHost, command: &ReceivedCommand) 
                 done,
                 day,
                 day_groups,
-                summary: filling.map(|f| {
-                    summary(
-                        f,
-                        host.todo.cap(),
-                        host.compose.draft(&command.invocation().run).ok().flatten(),
-                    )
-                }),
+                summary: filling.map(|f| summary(f, host.todo.cap(), stored)),
             };
             host.compose.composing(&command.invocation().run, false);
             (body, Some("Утренняя сводка".into()), pages)
@@ -308,6 +311,7 @@ pub(crate) async fn publish_command(host: &UserHost, command: &ReceivedCommand) 
         body,
         notification,
         (&pages, &rule_items),
+        &cards,
     )?;
     Ok(())
 }
@@ -322,6 +326,7 @@ mod tests {
         let entity = "0b5281c2-b461-467f-9e0c-563cc4895fce";
         let finding = |id: &str, outcomes: Vec<Outcome>| Finding {
             id: id.into(),
+            card: None,
             outcomes,
             waits_for: vec![],
             reason: String::new(),

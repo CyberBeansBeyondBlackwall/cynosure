@@ -259,6 +259,10 @@ pub(super) async fn candidates(
             let original = &e.original;
             asked_by.insert(original.letter_source.clone(), id.clone());
             decision.requester = original.requester().map(Into::into);
+            if page.requester_plural.is_none() {
+                decision.mail_card_source =
+                    Some(format!("{}\n{}", original.subject, original.body_excerpt));
+            }
             decision.since = local(original.original_received_at);
             host.chat.record_wait(
                 authority,

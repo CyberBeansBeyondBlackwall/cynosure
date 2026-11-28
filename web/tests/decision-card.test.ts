@@ -55,12 +55,28 @@ test("a repeated request names who waits, without a counter", () => {
     requester: "Олег Синтетов",
     since: at("2026-12-07T15:24:00+03:00"),
   };
-  const line = waitLine(repeats, morning, zone);
+  const line = waitLine(repeats, morning, zone, false);
   expect(line).toBe("Олег Синтетов ждёт ответа с понедельника");
   expect(line).not.toMatch(/\d|снова|уже/);
   expect(waitLine({ ...repeats, requester: undefined }, morning, zone)).toBe(
     "Ждут ответа с понедельника",
   );
+  expect(
+    waitLine(
+      { ...repeats, requester: "Организаторы конференции" },
+      morning,
+      zone,
+      true,
+    ),
+  ).toBe("Организаторы конференции ждут ответа с понедельника");
+  expect(
+    waitLine(
+      { ...repeats, requester: "Команда проекта" },
+      morning,
+      zone,
+      false,
+    ),
+  ).toBe("Команда проекта ждёт ответа с понедельника");
   // A card recorded before the wait was known keeps quiet.
   expect(
     waitLine({ count: 1, latest_received_at: repeats.since }, morning, zone),

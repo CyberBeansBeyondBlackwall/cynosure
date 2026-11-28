@@ -2,6 +2,7 @@
 pub mod evaluation;
 mod flow;
 pub(crate) mod ingest;
+pub(crate) mod mail_card;
 pub mod replay;
 #[cfg(all(test, unix))]
 mod trial_acceptance;

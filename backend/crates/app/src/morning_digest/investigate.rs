@@ -24,7 +24,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::compose::{Candidates, DecisionCandidate, json, typed};
-use crate::Result;
+use crate::{
+    Result,
+    triage::mail_card::{self, MailCard},
+};
 
 /// Marks the research spec; the wrapper never matches a spec by its wording.
 pub(crate) const MARKER: &str = "cynosure:morning-investigation\n";
@@ -57,13 +60,14 @@ Return, in Russian:
   - outcomes: the other things that move forward once the manager answers, whatever the answer: work someone else can start or finish, a letter that can be answered, a task that unblocks, another decision that becomes answerable. One short line each, future tense, the actor as subject, calm and positive: «Олег заведёт доступ к CRM», «Анна начнёт онбординг», «Отвечу Олегу». `entity`: the memory id of the task, meeting or person the outcome is about — the manager opens it from the line, so it must be an entity with a Task, Person, ProfileMeeting or ProfileMailbox slot, found in memory, never invented. Count only other things: not the decision's own action restated (if the decision is «поручить Ирине КП», «Ирина подготовит КП» is the decision itself), not the manager's own follow-up, not its own letters or repeats, nothing vague or merely possible. A decision that another pending decision waits for moves that one forward too. Empty when nothing else depends on it — most decisions move nothing else, and that is fine.
   - waits_for: ids of other pending decisions that must be answered before this one makes sense (access for a new hire waits for the offer). When B waits for A, A's outcomes include B's next step.
   - reason: one line with the facts that place it: who waits since when, what it unblocks, what deadline.
+  - card: required only for a decision with mail_card_source, otherwise null. Use the original subject and excerpt, prepared request and memory to recover its wording. Use the displayed requester for grammatical number. Read relevant memory entities to link them. If the request already describes all important facts, return null for caption.
 - include: what must reach the summary today and why (subject and reason).
 - exclude: what you considered and leave out of the summary, and why: routine, already done, a duplicate of another item, nothing to do.
 Never invent people, ids or facts; say in the picture what you could not find.";
 
 pub(crate) fn spec() -> ThinkSpec {
     ThinkSpec {
-        task: format!("{MARKER}{TASK}"),
+        task: format!("{MARKER}{TASK}\n{}", mail_card::PROMPT),
         inputs: [("candidates".into(), Type::Text)].into(),
         response: draft_type(),
         effort: Some(EFFORT),
@@ -89,6 +93,8 @@ pub struct Finding {
     pub outcomes: Vec<Outcome>,
     pub waits_for: Vec<String>,
     pub reason: String,
+    #[serde(default)]
+    pub(crate) card: Option<MailCard>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,6 +132,7 @@ pub(crate) fn draft_type() -> Type {
                 ),
                 ("waits_for", list(Type::Text)),
                 ("reason", Type::Text),
+                ("card", mail_card::schema()),
             ])),
         ),
         ("include", list(reason.clone())),
@@ -153,6 +160,7 @@ pub(crate) enum Problem {
     UnknownEntity,
     Outcome,
     Waits,
+    MailCard,
 }
 
 impl Problem {
@@ -169,6 +177,10 @@ impl Problem {
             Self::Outcome => (
                 "morning_draft_outcome",
                 "\nAn outcome was empty, longer than one short line, pointed at the decision's own letter, or a decision had more than eight outcomes. Return the whole draft again.",
+            ),
+            Self::MailCard => (
+                "invalid_morning_mail_card",
+                "\nFor each decision with mail_card_source, repair its card using the mail card rules. Use a concrete action-question, valid memory entity IDs and null for a redundant caption. Return the whole draft again.",
             ),
             Self::Waits => (
                 "morning_draft_waits",
@@ -231,6 +243,14 @@ pub(crate) fn check(
         }
     }
     for finding in &draft.decisions {
+        let decision = pending[finding.id.as_str()];
+        match (&decision.mail_card_source, &finding.card) {
+            (Some(_), Some(card)) => card
+                .check(reader, decision.request.as_deref().unwrap_or_default())
+                .map_err(|_| Problem::MailCard)?,
+            (None, None) => {}
+            _ => return Err(Problem::MailCard),
+        }
         if finding.outcomes.len() > MAX_OUTCOMES {
             return Err(Problem::Outcome);
         }
@@ -622,6 +642,7 @@ pub(crate) fn stub_draft(candidates: &Candidates) -> Draft {
                 outcomes: d.known_outcomes.clone(),
                 waits_for: vec![],
                 reason: String::new(),
+                card: None,
             })
             .collect(),
         include: vec![],

@@ -97,6 +97,9 @@ pub struct DecisionCandidate {
     pub letter: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requester: Option<String>,
+    /// Original subject and excerpt for a stored mail card that needs wording.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mail_card_source: Option<String>,
     /// When the request first arrived (RFC 3339).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<String>,
@@ -257,7 +260,7 @@ fn is_compose(spec: &ThinkSpec) -> bool {
 }
 
 /// A typed value as plain JSON, for decoding into Rust types.
-pub(super) fn json(value: &Value) -> Json {
+pub(crate) fn json(value: &Value) -> Json {
     match value {
         Value::Text(s) | Value::Time(s) => Json::String(s.clone()),
         Value::Number(n) => Json::Number(n.clone()),

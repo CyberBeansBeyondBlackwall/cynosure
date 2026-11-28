@@ -240,6 +240,16 @@ impl ModelStep for Script {
                     ("summary".into(), text(letter.body)),
                     ("links".into(), Value::List(vec![])),
                     (
+                        "card".into(),
+                        super::mail_card::fixture_card((kind == "decision").then_some(
+                            if message.contains("$180") {
+                                "Согласовать бронь зала Cedar за $180?"
+                            } else {
+                                "Согласовать бронь зала Cedar за $120?"
+                            },
+                        )),
+                    ),
+                    (
                         "intent".into(),
                         Value::Record(
                             [
@@ -286,6 +296,12 @@ async fn repeats_join_one_frozen_card_and_changed_terms_open_another() -> Result
     let host = UserHost::open_ingestion(&storage, model.clone(), 2)?;
     let original_run = deliver(&host, &storage, ORIGINAL).await?;
     let first = host.chat.pending_pages()?.pop().expect("original card");
+    assert_eq!(
+        first.card.question,
+        cynosure_contract::chat::plain("Согласовать бронь зала Cedar за $120?")
+    );
+    assert_eq!(first.card.extra, None);
+    assert_eq!(first.requester_plural, Some(false));
 
     let paraphrase_run = deliver(&host, &storage, REPEAT).await?;
     let pages = host.chat.pending_pages()?;
@@ -665,6 +681,7 @@ impl ModelStep for Faulted {
                 Some(Fault::InvalidSummary) => Ok(Step::Final(Value::Record(
                     [
                         ("summary".into(), text("")),
+                        ("card".into(), Value::Optional(None)),
                         ("links".into(), Value::List(vec![])),
                         (
                             "intent".into(),

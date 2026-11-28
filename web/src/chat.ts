@@ -1344,6 +1344,7 @@ export function mountChat(
                 source.body.kind === "morning"
                   ? source.body.time_zone
                   : undefined,
+                page.requester_plural,
               )
             : undefined,
         moves: (page) =>

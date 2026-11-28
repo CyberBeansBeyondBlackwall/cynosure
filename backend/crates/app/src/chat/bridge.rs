@@ -369,6 +369,7 @@ async fn new_pages(
             Ok(Status::AwaitingApproval(request)) => {
                 let invocation = request.invocation.clone();
                 let editable = approval_text_port(&request).is_some();
+                let is_mail = request.node.plugin == crate::triage::STUB;
                 let approval = inbox::present_approval(request)?;
                 let caption = [approval.recipient, approval.subject]
                     .into_iter()
@@ -387,6 +388,9 @@ async fn new_pages(
                 };
                 let mut page = page(DecisionKind::ExactApproval, card);
                 page.editable = editable.then_some(true);
+                if is_mail && let Some(card) = host.mail_card(&invocation).await? {
+                    card.apply(&mut page);
+                }
                 pages.push((Authority::Approval(invocation), page));
             }
             Ok(_) | Err(FlowError::MissingRun | FlowError::CatalogChanged) => (),
@@ -518,6 +522,7 @@ fn page(kind: DecisionKind, card: DecisionCard) -> DecisionPage {
         receipt: None,
         editable: None,
         repeats: None,
+        requester_plural: None,
     }
 }
 

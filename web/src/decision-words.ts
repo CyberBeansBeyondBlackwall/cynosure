@@ -55,10 +55,11 @@ export function waitLine(
   repeats: NonNullable<DecisionPage["repeats"]>,
   reference: number,
   timeZone?: string,
+  requesterPlural?: boolean,
 ) {
   if (repeats.since === undefined) return undefined;
   const since = sinceLabel(repeats.since, reference, timeZone);
-  return repeats.requester
-    ? `${repeats.requester} ждёт ответа ${since}`
-    : `Ждут ответа ${since}`;
+  if (!repeats.requester) return `Ждут ответа ${since}`;
+  const verb = requesterPlural === true ? "ждут" : "ждёт";
+  return `${repeats.requester} ${verb} ответа ${since}`;
 }

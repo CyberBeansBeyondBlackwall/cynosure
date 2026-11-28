@@ -142,14 +142,7 @@ impl UserHost {
             return Ok(outcome);
         }
         let run = &exact_ref.invocation().run;
-        let sequence = match self.chat.mail_sequence(&self.mail_run_prefix, run)? {
-            Some(sequence) => Some(sequence),
-            None => self
-                .chat
-                .settled_retry()?
-                .and_then(|(_, retry, sequence)| (&retry == run).then_some(sequence)),
-        };
-        let Some(sequence) = sequence else {
+        let Some(sequence) = self.mail_decision_sequence(run)? else {
             return Ok(AttachMailRepeat::Stale);
         };
         let Some(evidence) = self
@@ -219,6 +212,32 @@ impl UserHost {
             request,
             repeats,
         }))
+    }
+
+    pub(crate) async fn mail_card(
+        &self,
+        invocation: &InvocationRef,
+    ) -> Result<Option<triage::mail_card::MailCard>> {
+        let Some(ingestion) = &self.ingestion else {
+            return Ok(None);
+        };
+        let Some(sequence) = self.mail_decision_sequence(&invocation.run)? else {
+            return Ok(None);
+        };
+        let Some(original) = self.mail_origin(sequence).await? else {
+            return Ok(None);
+        };
+        ingestion.card(&original.letter_source)
+    }
+
+    fn mail_decision_sequence(&self, run: &RunId) -> Result<Option<u64>> {
+        Ok(match self.chat.mail_sequence(&self.mail_run_prefix, run)? {
+            Some(sequence) => Some(sequence),
+            None => self
+                .chat
+                .settled_retry()?
+                .and_then(|(_, retry, sequence)| (&retry == run).then_some(sequence)),
+        })
     }
 
     async fn mail_origin(&self, sequence: u64) -> Result<Option<MailDecisionOrigin>> {

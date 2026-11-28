@@ -248,6 +248,75 @@ impl<'a, E: Entities + ?Sized> Checker<'a, E> {
     }
 }
 
+/// Validate agent-authored mail presentation before it can reach a card.
+pub fn mail_card(
+    entities: &dyn Entities,
+    question: &ChatText,
+    caption: Option<&ChatText>,
+    message: &str,
+) -> Result<Vec<WidgetDiagnostic>> {
+    let mut checker = Checker::new(entities);
+    checker.text("/card/question", question)?;
+    let title = flat(question);
+    let action = words(&title).next().unwrap_or_default();
+    let generic = matches!(
+        action.as_str(),
+        "проверить"
+            | "отметить"
+            | "разобрать"
+            | "рассмотреть"
+            | "обработать"
+            | "просмотреть"
+            | "прочитать"
+            | "одобрить"
+            | "подтвердить"
+            | "согласовать"
+            | "ответить"
+            | "переслать"
+    ) && words(&title).skip(1).all(|word| {
+        matches!(
+            word.as_str(),
+            "это"
+                | "на"
+                | "для"
+                | "вручную"
+                | "ручной"
+                | "проверки"
+                | "письмо"
+                | "письме"
+                | "почту"
+                | "сообщение"
+                | "запрос"
+                | "действие"
+                | "черновик"
+                | "запроса"
+                | "отправку"
+                | "входящее"
+        )
+    });
+    if !title.trim().ends_with('?')
+        || title.contains(['\n', '\r', '\u{2028}', '\u{2029}'])
+        || !["ть", "ти", "чь", "ться", "тись", "чься"]
+            .iter()
+            .any(|end| action.ends_with(end))
+        || !has_object(&title)
+        || generic
+    {
+        checker.push(
+            WidgetCode::DecisionQuestion,
+            "/card/question".into(),
+            "The title must ask a concrete action with its object.",
+            Some(
+                "Write «Согласовать скидку 12% «Ромашка-Ритейл»?» instead of «Проверить письмо?».",
+            ),
+        );
+    }
+    if let Some(caption) = caption {
+        checker.caption("/card/extra", caption, &[&title, message])?;
+    }
+    Ok(checker.out)
+}
+
 /// A decision page as shown in a carousel; `pointer` is its root.
 pub fn decision(entities: &dyn Entities, page: &DecisionPage) -> Result<Vec<WidgetDiagnostic>> {
     let mut checker = Checker::new(entities);

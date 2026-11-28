@@ -78,6 +78,7 @@ fn page(question: ChatText, extra: Option<ChatText>, caption: &str, draft: &str)
         receipt: None,
         editable: None,
         repeats: None,
+        requester_plural: None,
     }
 }
 
@@ -534,4 +535,42 @@ fn prompt_selects_fields_for_the_opening_context() {
     ] {
         assert!(prompt::RULES.contains(rule), "{rule}");
     }
+}
+
+#[test]
+fn mail_title_asks_about_a_concrete_action() {
+    for invalid in [
+        "Согласовать скидку 12%",
+        "Согласовать?",
+        "Скидка 12%?",
+        "Проверить письмо?",
+        "Отметить письмо для ручной проверки?",
+        "Подтвердить действие?",
+    ] {
+        expect(
+            &mail_card(&known(), &plain(invalid), None, LETTER).unwrap(),
+            &[(WidgetCode::DecisionQuestion, "/card/question")],
+        );
+    }
+
+    expect(
+        &mail_card(&known(), &ask_question(), None, LETTER).unwrap(),
+        &[],
+    );
+    let discount = plain("Согласовать скидку 12% «Ромашка-Ритейл»?");
+    expect(&mail_card(&known(), &discount, None, LETTER).unwrap(), &[]);
+    expect(
+        &mail_card(&known(), &discount, Some(&plain("скидка 12%")), LETTER).unwrap(),
+        &[(WidgetCode::RepeatedCaption, "/card/extra")],
+    );
+    expect(
+        &mail_card(
+            &known(),
+            &discount,
+            Some(&plain("успеваем закрыть до пятницы")),
+            LETTER,
+        )
+        .unwrap(),
+        &[(WidgetCode::RepeatedCaption, "/card/extra")],
+    );
 }

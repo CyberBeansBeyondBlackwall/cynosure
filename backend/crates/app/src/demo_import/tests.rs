@@ -565,6 +565,7 @@ async fn chronological_ingestion_bootstraps_drains_and_resumes() -> Result<()> {
                     [
                         ("summary".into(), text("Synthetic request")),
                         ("links".into(), Value::List(vec![])),
+                        ("card".into(), Value::Optional(None)),
                         (
                             "intent".into(),
                             Value::Record(
@@ -684,6 +685,12 @@ async fn frontier_recovery_is_opt_in_and_resumes_one_reserved_run() -> Result<()
                     [
                         ("summary".into(), text("Synthetic request")),
                         ("links".into(), Value::List(vec![])),
+                        (
+                            "card".into(),
+                            crate::triage::mail_card::fixture_card(
+                                (kind == "decision").then_some("Согласовать аренду зала?"),
+                            ),
+                        ),
                         (
                             "intent".into(),
                             Value::Record(
@@ -1026,6 +1033,12 @@ async fn replay_reports_chat_failure_and_resumes_the_pending_hold_once() -> Resu
                         ("summary".into(), text("Synthetic request")),
                         ("links".into(), Value::List(vec![])),
                         (
+                            "card".into(),
+                            crate::triage::mail_card::fixture_card(
+                                hold.then_some("Согласовать аренду зала?"),
+                            ),
+                        ),
+                        (
                             "intent".into(),
                             Value::Record(
                                 [
@@ -1148,6 +1161,7 @@ async fn chronological_ingestion_settles_past_long_shared_reply_history() -> Res
                             Value::Text("Synthetic archive notice".into()),
                         ),
                         ("links".into(), Value::List(vec![])),
+                        ("card".into(), Value::Optional(None)),
                         (
                             "intent".into(),
                             Value::Record(
@@ -1227,6 +1241,7 @@ async fn regular_day_runs_accepted_mail_scenarios_without_proposals() -> Result<
                     [
                         ("summary".into(), text("Synthetic update")),
                         ("links".into(), Value::List(vec![])),
+                        ("card".into(), Value::Optional(None)),
                         (
                             "intent".into(),
                             Value::Record(

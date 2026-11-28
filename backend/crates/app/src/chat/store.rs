@@ -390,7 +390,14 @@ impl ChatStore {
         notification: Option<String>,
         pages: &[(Authority, DecisionPage)],
     ) -> Result<ChatMessage> {
-        self.publish_linked(key, at, body, notification, (pages, &[]))
+        self.publish_linked(
+            key,
+            at,
+            body,
+            notification,
+            (pages, &[]),
+            &Default::default(),
+        )
     }
 
     pub(crate) fn publish_linked(
@@ -400,6 +407,7 @@ impl ChatStore {
         mut body: ChatBody,
         notification: Option<String>,
         (pages, rule_items): (&[(Authority, DecisionPage)], &[i32]),
+        cards: &std::collections::HashMap<PageId, crate::triage::mail_card::MailCard>,
     ) -> Result<ChatMessage> {
         self.write(|db| {
             if let Some(id) = db
@@ -442,6 +450,11 @@ impl ChatStore {
                 // Carried pages keep the repeat line they were published with;
                 // refresh it so the wait reads as of this morning.
                 for page in morning.iter_mut() {
+                    if page.requester_plural.is_none()
+                        && let Some(card) = cards.get(&page.id)
+                    {
+                        card.apply(page);
+                    }
                     let source = db
                         .query_row(
                             "SELECT source FROM chat_binding WHERE page=?1",
@@ -927,6 +940,7 @@ mod tests {
             receipt: None,
             editable: None,
             repeats: None,
+            requester_plural: None,
         };
         let decided = DecisionPage {
             id: PageId(Uuid::new_v4()),

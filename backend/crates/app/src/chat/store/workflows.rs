@@ -100,6 +100,7 @@ impl ChatStore {
             receipt: None,
         editable: None,
             repeats: None,
+        requester_plural: None,
                     }],
                 },
                 reply_to,

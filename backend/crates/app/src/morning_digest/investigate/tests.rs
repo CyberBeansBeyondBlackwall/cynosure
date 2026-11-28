@@ -154,6 +154,7 @@ fn outcome(text: &str, entity: &str) -> Outcome {
 fn draft(f: &Fixture) -> Draft {
     let finding = |id: &str, outcomes: Vec<Outcome>, waits: &[&str]| Finding {
         id: id.into(),
+        card: None,
         outcomes,
         waits_for: waits.iter().map(|w| (*w).into()).collect(),
         reason: format!("Факты о {id}"),
