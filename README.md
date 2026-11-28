@@ -4,6 +4,8 @@ Cynosure is a manager's assistant designed to run explicit workflows with typed
 plugin inputs and outputs. The local web app opens on a typed chat thread for messages and decisions,
 with a separate searchable, source-backed Memory view.
 
+[Технический обзор проекта](docs/overview.md)
+
 The Rust workspace lives in `backend/` and the Bun frontend lives in `web/`.
 Run the `just` recipes from the repository root; relative paths for local
 databases, archives and assets are resolved there.
@@ -178,7 +180,9 @@ Raw inbound mail is not the web approval inbox and has no browser endpoint.
 
 For an archive-backed composite morning, see [Private chat reference preview](docs/chat-reference-preview.md).
 
-Run `just serve-web-synthetic` and open its printed loopback URL. This fixture
+Install Bun (and make sure Git is on `PATH` on Unix). From the repository
+root, run `just serve-web-synthetic` and open its printed loopback URL.
+The recipe builds the browser assets before starting the server. This fixture
 uses the real router, executor and memory store with a fresh synthetic SQLite
 database; it needs no login, model provider or imported archive.
 
@@ -381,8 +385,6 @@ window. For immediate operator approval, append `0 --approve` to the recipe.
 Have the organizer end the room for everyone. The worker
 sends the captured WAV to OpenRouter and saves it under `PRIVATE_DIR/results`.
 The meeting plugin publishes a complete package to the existing draft card.
-Press **демо: утро**, wait for the summary, then press **демо: протокол**.
-The demo clock shows the morning at 08:00 MSK and the draft at 08:05 MSK.
 
 To test a meeting scheduled from chat on a published regular-day checkpoint,
 copy the database into a linked worktree's ignored `tmp/` and provision a
@@ -424,7 +426,9 @@ just demo-shoot ARCHIVE tmp/demo/run.jsonl tmp/demo/meeting.json
 
 The loopback launcher creates a fresh disposable database and processes
 December 7–9 before it opens the chat. It uses the same debug actions for the
-December 10 morning and meeting. It matches complete ChatGPT request bodies
+December 10 morning and meeting. Press **демо: утро**, wait for the summary,
+then press **демо: протокол**. The demo clock shows the morning at 08:00 MSK
+and the draft at 08:05 MSK. The launcher matches complete ChatGPT request bodies
 and consumes repeated matches in recorded order. A missing request fails
 explicitly. The replay adapter has no credentials or HTTP client. Capture a
 new recording when a prompt, response schema, or model input changes.
