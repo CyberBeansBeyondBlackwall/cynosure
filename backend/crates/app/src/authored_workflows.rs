@@ -20,6 +20,7 @@ use ts_rs::TS;
 use crate::{Result, UserHost, workflow_try};
 
 pub(crate) mod mail_report;
+pub(crate) mod meeting;
 pub(crate) mod scenarios;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -185,6 +186,12 @@ impl Installed {
                 Ok(checked)
             }
             Trigger::Schedule { .. } => Err(WorkflowError::UnsupportedTrigger("schedule").into()),
+            Trigger::Once { .. }
+                if self.meeting_authoring() && meeting::supports(&checked.flow) =>
+            {
+                Ok(checked)
+            }
+            Trigger::Once { .. } => Err(WorkflowError::UnsupportedTrigger("once").into()),
             Trigger::PluginEvent {
                 ref plugin,
                 ref event,
@@ -197,6 +204,17 @@ impl Installed {
                 Err(WorkflowError::UnsupportedTrigger("plugin_event").into())
             }
         }
+    }
+
+    fn meeting_authoring(&self) -> bool {
+        self.config.chat_mail
+            && self.scheduler_zone.is_some()
+            && self.plugins.get("meeting").is_some_and(|plugin| {
+                plugin
+                    .nodes
+                    .iter()
+                    .any(|node| node.key == crate::meeting_protocol::join_node())
+            })
     }
 
     fn registry(&self, snapshot: Option<&WorkflowSnapshot>) -> Registry {
@@ -216,6 +234,29 @@ impl Installed {
                     wait: None,
                 },
             );
+        }
+        if self.meeting_authoring()
+            && snapshot.is_none_or(|snapshot| {
+                serde_json::from_str::<cynosure_contract::flow::Flow>(&snapshot.document)
+                    .is_ok_and(|flow| matches!(flow.trigger, Trigger::Once { .. }))
+            })
+        {
+            use cynosure_flow_executor::checker::{Capability, Effect};
+            for (node, approval_supported) in [
+                (crate::meeting_protocol::join_node(), true),
+                (meeting::store_node(), false),
+                (meeting::notify_node(), false),
+            ] {
+                registry.capabilities.insert(
+                    node,
+                    Capability {
+                        effect: Effect::Ordinary,
+                        approval_supported,
+                        slot_command_supported: false,
+                        wait: None,
+                    },
+                );
+            }
         }
         registry
     }
@@ -443,6 +484,37 @@ impl UserHost {
             .flatten()
     }
 
+    pub(crate) fn chat_meeting_zone(&self) -> Option<chrono_tz::Tz> {
+        let authored = self.authored_workflows.as_ref()?;
+        authored
+            .meeting_authoring()
+            .then_some(authored.scheduler_zone)
+            .flatten()
+    }
+
+    pub(crate) fn scheduled_meeting_inputs(
+        &self,
+        run: &RunId,
+    ) -> Result<Option<cynosure_contract::types::Bindings>> {
+        let Some(authored) = &self.authored_workflows else {
+            return Ok(None);
+        };
+        if !authored.meeting_authoring() {
+            return Ok(None);
+        }
+        let Some(shown) = self
+            .chat
+            .approved_once_snapshot(&authored.config.actor, run)?
+        else {
+            return Ok(None);
+        };
+        let checked = authored.recheck(&shown)?;
+        match checked.flow.trigger {
+            Trigger::Once { inputs, .. } => Ok(Some(inputs)),
+            _ => Err(WorkflowError::ChangedSnapshot.into()),
+        }
+    }
+
     #[cfg(unix)]
     pub(crate) async fn run_chat_schedule(
         &self,
@@ -502,15 +574,17 @@ impl UserHost {
         let now = self.clock.now_ms();
         for (activation, snapshot, last) in self.chat.enabled_schedules(actor)? {
             let flow: cynosure_contract::flow::Flow = serde_json::from_str(&snapshot.document)?;
-            let Trigger::Schedule {
-                expression,
-                time_zone,
-            } = &flow.trigger
-            else {
-                return Err(WorkflowError::ChangedSnapshot.into());
+            let at = match &flow.trigger {
+                Trigger::Schedule {
+                    expression,
+                    time_zone,
+                } => {
+                    let cron = cynosure_base_types::parse_schedule_cron(expression)?;
+                    crate::scheduler::next_after(&cron, time_zone.parse()?, last)?
+                }
+                Trigger::Once { at, .. } => crate::scheduler::once_at_ms(at)?,
+                _ => return Err(WorkflowError::ChangedSnapshot.into()),
             };
-            let cron = cynosure_base_types::parse_schedule_cron(expression)?;
-            let at = crate::scheduler::next_after(&cron, time_zone.parse()?, last)?;
             if at <= now {
                 let checked = authored.recheck(&snapshot)?;
                 let run = RunId(format!("authored/schedule/{activation}/{at}"));
@@ -530,13 +604,22 @@ impl UserHost {
         through_ms: i64,
         scheduled: bool,
     ) -> Result<()> {
+        use crate::scheduler::AuthoredStart;
+        let start = match (&checked.flow.trigger, scheduled) {
+            (Trigger::Once { .. }, true) => AuthoredStart::Once {
+                fired_at_ms: self.clock.now_ms(),
+            },
+            (Trigger::Schedule { .. }, true) => AuthoredStart::Recurring,
+            (Trigger::Schedule { .. }, false) => AuthoredStart::Manual,
+            _ => return Err(WorkflowError::ChangedSnapshot.into()),
+        };
         self.chat.reserve_schedule_start(
             &self.authored()?.config.actor,
             activation,
             &run,
             &version,
             through_ms,
-            scheduled,
+            start,
         )?;
         match self
             .executor
@@ -684,6 +767,13 @@ impl WorkflowTrial {
             return Err(WorkflowError::MismatchedTrial.into());
         }
         let counts = self.0.summary();
+        if self.0.simulation == meeting::SIMULATION
+            && counts.started == 1
+            && counts.waiting == 1
+            && counts.approval_prompts == 1
+        {
+            return Ok("проверен запуск до шага подключения".into());
+        }
         #[cfg(unix)]
         if self.0.simulation == crate::chat::MAIL_REPORT_SIMULATION && counts.completed == 1 {
             return Ok("проверена доставка на тестовом сообщении".into());
@@ -830,6 +920,7 @@ mod repository {
             let authored = self.authored()?;
             let checked = authored.recheck(shown)?;
             if !mail_report::supports(&checked.flow)
+                && !meeting::supports(&checked.flow)
                 && crate::mail_rule::Filter::from_flow(&checked.flow).is_none()
             {
                 return Err(WorkflowError::ChangedSnapshot.into());

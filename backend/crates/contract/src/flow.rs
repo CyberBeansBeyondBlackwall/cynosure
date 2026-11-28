@@ -11,7 +11,7 @@ use crate::{
     plugin::{EventName, NodeKey, PluginId},
     slot::{SlotName, SlotReadSpec, SlotTypeId, SlotWriteSpec},
     think::ThinkSpec,
-    types::{DurationValue, PortName},
+    types::{Bindings, DurationValue, PortName},
 };
 
 pub type NodeId = String;
@@ -105,6 +105,9 @@ pub enum Trigger {
         expression: String,
         time_zone: String,
     },
+    /// A single scheduled occurrence at an RFC 3339 instant. The approved
+    /// document supplies the entry bindings.
+    Once { at: String, inputs: Bindings },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

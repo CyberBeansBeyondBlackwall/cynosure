@@ -165,6 +165,22 @@
 .entity-details[open] > summary .chat-icon {
   transform: rotate(90deg);
 }
+.entity-transcript ol {
+  margin-block: 8px;
+  padding-inline-start: 0;
+  list-style: none;
+}
+.entity-transcript li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px;
+  padding-block: 6px;
+}
+.entity-transcript li p {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
 :where(:root:not([data-pointer-pressed])) .entity-more summary:hover,
 :where(:root:not([data-pointer-pressed])) .entity-details > summary:hover {
   color: var(--ink);

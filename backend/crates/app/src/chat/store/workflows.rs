@@ -262,7 +262,9 @@ impl ChatStore {
         names.query_map([actor], |r| r.get::<_,String>(0))?.map(|name| {
             let name = name?;
             let current = latest(&tx,actor,&name)?.ok_or("missing activation")?;
-            let mut history = tx.prepare("SELECT commit_id FROM authored_activation WHERE actor=?1 AND name=?2 AND action='enable' GROUP BY commit_id ORDER BY MAX(sequence) DESC")?;
+            let mut history = tx.prepare("SELECT commit_id FROM authored_activation WHERE actor=?1 AND name=?2 AND action='enable'
+                AND json_extract(document,'$.trigger.kind')<>'once'
+                GROUP BY commit_id ORDER BY MAX(sequence) DESC")?;
             let restore = history.query_map(params![actor,name], |r| r.get::<_,String>(0))?
                 .filter_map(|row| match row {
                     Ok(commit) if current.enabled && commit == current.snapshot.version.commit => None,
@@ -386,7 +388,7 @@ impl ChatStore {
                           WHERE r.activation=a.sequence AND r.scheduled=1), a.at_ms)
              FROM authored_activation a
              WHERE a.actor=?1 AND a.action<>'disable'
-               AND json_extract(a.document,'$.trigger.kind')='schedule'
+               AND json_extract(a.document,'$.trigger.kind') IN ('schedule','once')
                AND NOT EXISTS (SELECT 1 FROM authored_activation newer
                    WHERE newer.actor=a.actor AND newer.name=a.name AND newer.sequence>a.sequence)
              ORDER BY a.sequence",
@@ -423,8 +425,10 @@ impl ChatStore {
         run: &RunId,
         version: &WorkflowVersion,
         through_ms: i64,
-        scheduled: bool,
+        start: crate::scheduler::AuthoredStart,
     ) -> Result<()> {
+        use crate::scheduler::AuthoredStart;
+        let scheduled = !matches!(start, AuthoredStart::Manual);
         self.write(|db| {
             if !latest(db, actor, &version.name)?
                 .is_some_and(|a| a.enabled && a.sequence == activation)
@@ -450,8 +454,39 @@ impl ChatStore {
             if !exact {
                 return Err(WorkflowError::Stale.into());
             }
+            if let AuthoredStart::Once { fired_at_ms } = start {
+                db.execute(
+                    "INSERT INTO authored_once_start VALUES (?1,?2)
+                     ON CONFLICT(run) DO UPDATE SET fired_at_ms=excluded.fired_at_ms",
+                    params![run.0, fired_at_ms],
+                )?;
+            }
             Ok(())
         })
+    }
+
+    pub(crate) fn approved_once_snapshot(
+        &self,
+        actor: &str,
+        run: &RunId,
+    ) -> Result<Option<WorkflowSnapshot>> {
+        let db = self.0.lock().expect("chat database lock");
+        Ok(db
+            .query_row(
+                "SELECT a.name,a.commit_id,a.document
+                 FROM authored_once_start o JOIN authored_schedule_start r USING(run)
+                 JOIN authored_run_pin pin USING(run)
+                 JOIN checkpoints c USING(run)
+                 JOIN authored_activation a ON a.sequence=r.activation
+                 JOIN authored_proposal p ON p.page=a.page AND p.actor=a.actor
+                     AND p.name=a.name AND p.commit_id=a.commit_id AND p.document=a.document
+                 WHERE o.run=?1 AND a.actor=?2 AND a.action='enable' AND r.scheduled=1
+                   AND pin.name=a.name AND pin.commit_id=a.commit_id
+                   AND json_extract(a.document,'$.trigger.kind')='once'",
+                params![run.0, actor],
+                |row| snapshot(row, 0),
+            )
+            .optional()?)
     }
 
     pub(crate) fn schedule_window_end(&self, run: &RunId) -> Result<Option<i64>> {
@@ -576,6 +611,24 @@ fn record(
     page: Option<&str>,
     trigger: Option<&Trigger>,
 ) -> Result<()> {
+    if let Some(Trigger::Once { at: scheduled, .. }) = trigger {
+        let fired: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM authored_once_start o
+             JOIN authored_schedule_start r USING(run)
+             JOIN authored_activation a ON a.sequence=r.activation
+             JOIN checkpoints c USING(run)
+             WHERE a.actor=?1 AND a.name=?2 AND a.commit_id=?3)",
+            params![actor, snapshot.version.name, snapshot.version.commit],
+            |row| row.get(0),
+        )?;
+        if action != "enable"
+            || page.is_none()
+            || crate::scheduler::once_at_ms(scheduled)? < at
+            || fired
+        {
+            return Err(WorkflowError::Stale.into());
+        }
+    }
     db.execute("INSERT INTO authored_activation(actor,at_ms,name,commit_id,document,action,page) VALUES (?1,?2,?3,?4,?5,?6,?7)",
         params![actor,at,snapshot.version.name,snapshot.version.commit,snapshot.document,action,page])?;
     if let Some(Trigger::PluginEvent { plugin, event }) = trigger {
@@ -606,6 +659,10 @@ fn proposal_card(
         .starts_with(crate::authored_workflows::mail_report::NAME_PREFIX)
     {
         overview.push("Статистика по почте".into());
+    } else if let Trigger::Once { inputs, .. } = &checked.flow.trigger
+        && let Some(cynosure_contract::types::Value::Text(title)) = inputs.get("title")
+    {
+        overview.push(format!("Встреча «{title}»"));
     } else if let Some(filter) = crate::mail_rule::Filter::from_flow(&checked.flow) {
         overview.push(filter.description());
     } else {
@@ -756,5 +813,124 @@ impl ChatStore {
             (current.enabled, current.snapshot),
             prior.map(|p| (p.enabled, p.snapshot)),
         ))
+    }
+}
+
+#[cfg(test)]
+mod once_tests {
+    use cynosure_contract::journal::{CommitOutcome, Journal, Transition};
+    use cynosure_flow_executor::checker::{Registry, check_json};
+    use cynosure_plugin_channels::SqliteJournal;
+
+    use super::*;
+    use crate::scheduler::{AuthoredStart, once_at_ms};
+
+    #[tokio::test]
+    async fn one_shot_checkpoint_consumes_approval_across_restarts() -> Result<()> {
+        const ACTOR: &str = "fixture-owner";
+        const AT: &str = "2026-12-10T10:00:00+03:00";
+        let at = once_at_ms(AT)?;
+        let scratch = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tmp");
+        std::fs::create_dir_all(&scratch)?;
+        let dir = tempfile::tempdir_in(scratch)?;
+        let path = dir.path().join("user.sqlite");
+        let journal = SqliteJournal::open(&path)?;
+        let chat = ChatStore::open(&path)?;
+        chat.install_authored_event_guard()?;
+        let document = serde_json::json!({
+            "trigger": {"kind":"once","at":AT,"inputs":{}},
+            "entry":"pause",
+            "nodes":{"pause":{"kind":"timer","delay":{"amount":1,"unit":"seconds"}}},
+            "control_edges":{},
+            "data_edges":[]
+        })
+        .to_string();
+        let snapshot = WorkflowSnapshot {
+            version: WorkflowVersion {
+                name: "fixture".into(),
+                commit: "a".repeat(40),
+            },
+            document,
+        };
+        let checked = || -> Result<CheckedFlow> {
+            Ok(check_json(&snapshot.document, &Registry::default()).unwrap())
+        };
+        let propose = |chat: &ChatStore| {
+            chat.publish_workflow(
+                ACTOR,
+                at - 2_000,
+                snapshot.clone(),
+                checked()?,
+                None,
+                ProposalLink {
+                    reply_to: None,
+                    authoring: None,
+                },
+            )
+        };
+        let yes = |chat: &ChatStore, link: ChatLink, when| {
+            chat.decide_workflow(
+                ACTOR,
+                when,
+                ChatDecision {
+                    target: ChatPageRevision {
+                        message: link.message,
+                        page: link.page.unwrap(),
+                        revision: 1,
+                    },
+                    answer: ChatAnswer::Yes,
+                },
+                |_| checked(),
+            )
+        };
+        assert!(yes(&chat, propose(&chat)?, at + 1).is_err());
+        yes(&chat, propose(&chat)?, at - 1_000)?;
+        let (activation, _, _) = chat.enabled_schedules(ACTOR)?.pop().unwrap();
+        let run = RunId(format!("authored/schedule/{activation}/{at}"));
+        let reserve = |chat: &ChatStore, fired_at_ms| {
+            chat.reserve_schedule_start(
+                ACTOR,
+                activation,
+                &run,
+                &snapshot.version,
+                at,
+                AuthoredStart::Once { fired_at_ms },
+            )
+        };
+        reserve(&chat, at)?;
+        assert_eq!(chat.enabled_schedules(ACTOR)?.len(), 1);
+        assert!(chat.approved_once_snapshot(ACTOR, &run)?.is_none());
+        drop(chat);
+
+        let chat = ChatStore::open(&path)?;
+        reserve(&chat, at + 1)?;
+        let start = Transition {
+            run: run.clone(),
+            expected_revision: None,
+            state: serde_json::Value::Null,
+            outbox: vec![],
+            cursors: vec![],
+        };
+        assert_eq!(
+            journal.commit(start.clone()).await?,
+            CommitOutcome::Committed { revision: 1 }
+        );
+        assert!(chat.enabled_schedules(ACTOR)?.is_empty());
+        assert_eq!(
+            chat.approved_once_snapshot(ACTOR, &run)?.as_ref(),
+            Some(&snapshot)
+        );
+        assert!(
+            chat.approved_once_snapshot("fixture-other", &run)?
+                .is_none()
+        );
+        assert_eq!(journal.commit(start).await?, CommitOutcome::Conflict);
+        let changes = chat.scenario_changes(ACTOR)?;
+        assert_eq!(changes.len(), 2);
+        assert!(!changes[1].enabled);
+        assert_eq!(changes[1].at_ms, (at + 1).to_string());
+        assert!(yes(&chat, propose(&chat)?, at - 1).is_err());
+        assert!(chat.workflow_rules(ACTOR)?[0].restore.is_empty());
+        Ok(())
     }
 }

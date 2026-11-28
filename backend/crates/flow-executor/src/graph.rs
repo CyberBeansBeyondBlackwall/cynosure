@@ -1,7 +1,7 @@
 //! Structural semantics shared by authoring admission and the live planner.
 use std::collections::{BTreeMap, BTreeSet};
 
-use cynosure_base_types::edge_is_compatible;
+use cynosure_base_types::{edge_is_compatible, value_matches_type};
 use cynosure_contract::{
     flow::{ControlRoute, Flow, Node, Trigger},
     types::{Ports, Type},
@@ -48,6 +48,16 @@ pub(crate) fn validate<'a>(
     let matches_trigger = match &flow.trigger {
         Trigger::Manual => true,
         Trigger::Schedule { .. } => inputs.is_empty(),
+        Trigger::Once {
+            inputs: scheduled, ..
+        } => {
+            inputs.len() == scheduled.len()
+                && inputs.iter().all(|(port, ty)| {
+                    scheduled
+                        .get(port)
+                        .is_some_and(|value| value_matches_type(value, ty))
+                })
+        }
         Trigger::PluginEvent { .. } => {
             inputs.len() == 1
                 && event

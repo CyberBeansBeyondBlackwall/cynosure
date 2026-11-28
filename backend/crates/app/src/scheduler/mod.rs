@@ -18,6 +18,16 @@ use crate::Result;
 use plugin::Scheduler;
 pub(crate) use plugin::next_after;
 
+pub(crate) fn once_at_ms(at: &str) -> Result<i64> {
+    Ok(chrono::DateTime::parse_from_rfc3339(at)?.timestamp_millis())
+}
+
+pub(crate) enum AuthoredStart {
+    Manual,
+    Recurring,
+    Once { fired_at_ms: i64 },
+}
+
 pub const PLUGIN: &str = "scheduler";
 const TRIGGERS: &str = "scheduler/triggers";
 

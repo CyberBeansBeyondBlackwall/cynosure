@@ -14,6 +14,13 @@ pub struct ProfileLine {
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ProfileTranscriptSegment {
+    pub offset: String,
+    pub text: String,
+    pub source: String,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum ProfileRelatedKind {
     Task,
@@ -50,6 +57,9 @@ pub struct EntityProfile {
     pub facts: Vec<ProfileLine>,
     pub related: Vec<ProfileRelated>,
     pub related_truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub transcript: Option<Vec<ProfileTranscriptSegment>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]

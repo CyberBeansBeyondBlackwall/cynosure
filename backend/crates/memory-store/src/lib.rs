@@ -88,7 +88,7 @@ impl MemoryStore {
         catalog: ComponentCatalog,
         flow_components: BTreeSet<ComponentName>,
     ) -> Result<Self> {
-        Self::open_inner(path.as_ref(), catalog, flow_components, None)
+        Self::open_inner(path.as_ref(), catalog, flow_components, None, None)
     }
 
     /// Open with the same host clock used by the executor.
@@ -98,7 +98,36 @@ impl MemoryStore {
         flow_components: BTreeSet<ComponentName>,
         clock: Arc<dyn Clock>,
     ) -> Result<Self> {
-        Self::open_inner(path.as_ref(), catalog, flow_components, Some(clock))
+        Self::open_inner(path.as_ref(), catalog, flow_components, Some(clock), None)
+    }
+
+    /// Permit the exact previous catalog, which omitted one trusted-only component.
+    /// All prior definitions and the flow allowlist must still match.
+    pub fn open_with_added_component(
+        path: impl AsRef<Path>,
+        catalog: ComponentCatalog,
+        flow_components: BTreeSet<ComponentName>,
+        clock: Arc<dyn Clock>,
+        name: &str,
+    ) -> Result<Self> {
+        catalog.description(name)?;
+        if flow_components.contains(name) {
+            return Err(Error::Invalid("added component must be trusted-only"));
+        }
+        let previous = serde_json::to_string(&(
+            catalog
+                .descriptions()
+                .filter(|desc| desc.name != name)
+                .collect::<Vec<_>>(),
+            &flow_components,
+        ))?;
+        Self::open_inner(
+            path.as_ref(),
+            catalog,
+            flow_components,
+            Some(clock),
+            Some(previous),
+        )
     }
 
     /// Provide stable identities for trusted reservations in a disposable replay database.
@@ -112,6 +141,7 @@ impl MemoryStore {
         catalog: ComponentCatalog,
         flow_components: BTreeSet<ComponentName>,
         clock: Option<Arc<dyn Clock>>,
+        previous: Option<String>,
     ) -> Result<Self> {
         for name in &flow_components {
             catalog.description(name)?;
@@ -133,9 +163,15 @@ impl MemoryStore {
             |r| r.get(0),
         )?;
         if stored != config {
-            return Err(Error::Invalid(
-                "catalog or flow allowlist differs from database setup",
-            ));
+            if previous.as_deref() != Some(stored.as_str()) {
+                return Err(Error::Invalid(
+                    "catalog or flow allowlist differs from database setup",
+                ));
+            }
+            tx.execute(
+                "UPDATE memory_setup SET config=?1 WHERE singleton=1",
+                [&config],
+            )?;
         }
         tx.commit()?;
         Ok(Self {

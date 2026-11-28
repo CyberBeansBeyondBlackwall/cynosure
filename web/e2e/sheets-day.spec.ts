@@ -82,6 +82,18 @@ const profiles: Record<string, EntityProfile> = {
     name: line("Планёрка отдела"),
     start: line(at("10:00")),
     end: line(at("10:30")),
+    transcript: [
+      {
+        offset: "00:00:04",
+        text: "Начали сверять сроки.",
+        source: "segment-1",
+      },
+      {
+        offset: "00:01:08",
+        text: "Отчёт будет к пятнице.",
+        source: "segment-2",
+      },
+    ],
     details: [{ field: "about", value: line("Еженедельные статусы и сроки.") }],
     focus: [
       { field: "agenda", value: line("Сдвиг срока по договору поставки") },
@@ -165,10 +177,10 @@ const history: ChatHistory = {
   cursor: "3",
 };
 
-async function mock(page: Page) {
+async function mock(page: Page, chatHistory = history) {
   await page.route(/\/api\/chat\?/, (r) =>
     r.fulfill({
-      json: history,
+      json: chatHistory,
       headers: { "x-cynosure-outbox-scope": "synthetic" },
     }),
   );
@@ -195,6 +207,32 @@ test.use({
   viewport: { width: 390, height: 844 },
   isMobile: true,
   hasTouch: true,
+});
+
+test("the meeting gist opens a sheet with the full transcript", async ({
+  page,
+}) => {
+  const gist = message(1, {
+    kind: "assistant",
+    text: [
+      { kind: "text", text: "Встреча «" },
+      { kind: "entity", id: ids.meeting, label: "Планёрка отдела" },
+      { kind: "text", text: "» закончилась. Суть: согласовали сроки." },
+    ],
+  });
+  await mock(page, { ...history, messages: [gist], cursor: "1" });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Планёрка отдела" }).click();
+  const sheet = page.locator("dialog.chat-sheet");
+  await expect(
+    sheet.getByRole("heading", { name: "Планёрка отдела" }),
+  ).toBeVisible();
+  await expect(sheet.getByText("Начали сверять сроки.")).toBeHidden();
+  await sheet.getByText("Расшифровка").click();
+  await expect(sheet.locator(".entity-transcript li")).toHaveText([
+    /00:00:04.*Начали сверять сроки\./,
+    /00:01:08.*Отчёт будет к пятнице\./,
+  ]);
 });
 
 for (const theme of ["dark", "light"] as const) {

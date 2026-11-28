@@ -41,3 +41,10 @@ does not replay events already passed by the host trigger cursor.
 
 Schedules do not encode urgency, deduplicate a flow's own side effects, or
 choose what the user sees. Those decisions are the flow's responsibility.
+
+Authored scenarios can also declare `Trigger::Once` with an RFC 3339
+timestamp and typed entry bindings. The host checks the timestamp using the
+injected clock and requires approval of the exact scenario version before
+the scheduled time. Creation of the due run and disabling the scenario commit
+in the same database transaction. The run keeps its approved version after
+the scenario is disabled, so it can finish after a restart.

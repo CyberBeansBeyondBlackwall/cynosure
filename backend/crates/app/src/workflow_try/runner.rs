@@ -135,7 +135,7 @@ impl Driver<'_> {
                     return Err(InputError::InvalidStartBindings);
                 }
             }
-            (Trigger::Schedule { .. }, TrialStart::ScheduleTick) => {}
+            (Trigger::Schedule { .. } | Trigger::Once { .. }, TrialStart::ScheduleTick) => {}
             _ => return Err(InputError::WrongTrigger),
         }
         for (index, event) in case.followups.iter().enumerate() {

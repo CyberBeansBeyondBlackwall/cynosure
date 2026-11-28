@@ -182,6 +182,11 @@ impl Plan {
     }
 
     fn validate_graph(&self, semantics: &dyn Semantics) -> Result<()> {
+        if let Trigger::Once { at, .. } = &self.flow.trigger
+            && !cynosure_base_types::timestamp_is_valid(at)
+        {
+            return Err(invalid("one-shot trigger needs an RFC 3339 time"));
+        }
         let mut ports = BTreeMap::new();
         for (id, node) in &self.flow.nodes {
             ports.insert(id.as_str(), self.ports(node)?);

@@ -296,6 +296,7 @@ impl Executor {
         let (inputs, cursors) = match (&plan.flow.trigger, start) {
             (Trigger::Manual, Start::Manual(inputs)) => (inputs, vec![]),
             (Trigger::Schedule { .. }, Start::Schedule) => (Bindings::new(), vec![]),
+            (Trigger::Once { inputs, .. }, Start::Schedule) => (inputs.clone(), vec![]),
             (Trigger::PluginEvent { plugin, event }, Start::PluginEvent { reader }) => {
                 if reader.starts_with("flow-executor/") {
                     return Err(invalid("trigger reader uses reserved flow-executor prefix"));

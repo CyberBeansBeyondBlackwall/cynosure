@@ -17,13 +17,14 @@ use serde::Deserialize;
 use super::{SelectedUser, WebError, WebResult, blocking};
 use crate::api::{
     EntityProfile, ProfileContext, ProfileField, ProfileIdentity, ProfileKind, ProfileLine,
-    ProfileRelated, ProfileRelatedKind, ProfileRow,
+    ProfileRelated, ProfileRelatedKind, ProfileRow, ProfileTranscriptSegment,
 };
 
 const LINK_BUDGET: u32 = 200;
 const FACT_LIMIT: usize = 12;
 const LINE_LIMIT: usize = 240;
-const MEETING: &str = "ProfileMeeting";
+pub(crate) const MEETING: &str = "ProfileMeeting";
+pub(crate) const MEETING_TRANSCRIPT: &str = "MeetingTranscript";
 const MAILBOX: &str = "ProfileMailbox";
 const ATTENDEE: &str = "ProfileAttendee";
 const SENDER: &str = "ProfileSender";
@@ -83,6 +84,18 @@ pub(crate) fn register_components(catalog: &mut ComponentCatalog) -> crate::Resu
                 .collect(),
         })?;
     }
+    catalog.register(ComponentDescription {
+        name: MEETING_TRANSCRIPT.into(),
+        fields: [(
+            "segments".into(),
+            Type::List(Box::new(Type::Record(
+                ["offset", "text", "source"]
+                    .map(|key| (key.into(), Type::Text))
+                    .into(),
+            ))),
+        )]
+        .into(),
+    })?;
     Ok(())
 }
 
@@ -295,6 +308,32 @@ fn unique_slot<'a>(entity: &'a SlotEntity, type_id: &str) -> Option<&'a SlotEntr
         .filter(|entry| entry.slot.type_id.0 == type_id);
     let entry = slots.next()?;
     slots.next().is_none().then_some(entry)
+}
+
+fn transcript(entry: &SlotEntry) -> Option<Vec<ProfileTranscriptSegment>> {
+    let Value::Record(fields) = &entry.slot.value else {
+        return None;
+    };
+    let Value::List(segments) = fields.get("segments")? else {
+        return None;
+    };
+    segments
+        .iter()
+        .map(|segment| {
+            let Value::Record(fields) = segment else {
+                return None;
+            };
+            let text = |field| match fields.get(field)? {
+                Value::Text(value) => Some(value.clone()),
+                _ => None,
+            };
+            Some(ProfileTranscriptSegment {
+                offset: text("offset")?,
+                text: text("text")?,
+                source: text("source")?,
+            })
+        })
+        .collect()
 }
 
 fn link_points_to(entry: &SlotEntry, type_id: &str, field: &str, target: &EntityId) -> bool {
@@ -511,5 +550,8 @@ pub(super) fn read(
         facts,
         related,
         related_truncated,
+        transcript: meeting
+            .and(unique_slot(&entity, MEETING_TRANSCRIPT))
+            .and_then(transcript),
     }))
 }

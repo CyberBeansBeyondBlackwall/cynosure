@@ -19,6 +19,7 @@ struct FakeLauncher {
     joined: AtomicUsize,
     exited: AtomicBool,
     cleaned: AtomicUsize,
+    end: Option<&'static str>,
 }
 
 impl Launcher for FakeLauncher {
@@ -27,7 +28,10 @@ impl Launcher for FakeLauncher {
         let job: Json = serde_json::from_slice(&fs::read(job)?)?;
         assert_eq!(job["meeting_id"], id);
         assert_eq!(job["scheduled_start"], "2026-12-10T12:30:00+03:00");
-        assert_eq!(job["expected_end"], "2026-12-10T13:00:00+03:00");
+        assert_eq!(
+            job["expected_end"],
+            self.end.unwrap_or("2026-12-10T13:00:00+03:00")
+        );
         assert_eq!(job["platform"], "telemost");
         let dir = results.join(id);
         fs::create_dir(&dir)?;
@@ -218,5 +222,307 @@ async fn approved_join_recovers_worker_package_and_projects_web_draft() -> Resul
             .contains("Проверить телескоп перед наблюдениями.")
     );
     assert!(draft.text.contains("meeting.json#2 (00:00:10)"));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chat_meeting_proposal_starts_once_and_links_its_transcript() -> Result<()> {
+    use cynosure_contract::{
+        chat::{ChatAnswer, ChatBody, ChatDecision, ChatPageRevision, ChatSend, TextPart},
+        clock::Clock,
+    };
+    use std::sync::atomic::AtomicI64;
+
+    const OWNER: &str = "fixture-owner";
+    const WRITE: &str = r#"{"op":"workflow_write","meeting":{"local_start":"2026-12-10T12:30","link":"https://telemost.yandex.ru/j/1000000000","title":"План наблюдений"},"titles":{"join":"Подключаюсь обсудить наблюдения","wait":"Жду конца встречи","store":"Сохраняю расшифровку","gist":"Выделяю суть","notify":"Рассказываю суть в чате"}}"#;
+
+    struct TestClock(AtomicI64);
+    impl Clock for TestClock {
+        fn now_ms(&self) -> i64 {
+            self.0.load(SeqCst)
+        }
+    }
+
+    struct ReplyScript(
+        Mutex<std::collections::VecDeque<(&'static str, &'static str, &'static str)>>,
+    );
+    impl Think for ReplyScript {
+        fn think(&self, req: ThinkRequest) -> ContractFuture<'_, Value> {
+            Box::pin(async move {
+                let (kind, value, evidence) = self
+                    .0
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .expect("unexpected chat turn");
+                if req.invocation.run.0.starts_with("chat-authoring/") {
+                    assert!(req.spec.task.contains("now_local"));
+                    assert!(as_text(&req.inputs["now_local"])?.contains("T12:29:00+03:00"));
+                    assert!(as_text(&req.inputs["tool_receipts"])?.contains(evidence));
+                } else {
+                    assert!(
+                        req.spec
+                            .task
+                            .contains("specific future online meeting once")
+                    );
+                }
+                Ok(meeting_protocol::model::record([
+                    ("kind", Value::Text(kind.into())),
+                    ("value", Value::Text(value.into())),
+                ]))
+            })
+        }
+    }
+    struct GistModel;
+    impl cynosure_llm_client::ModelStep for GistModel {
+        fn step<'a>(
+            &'a self,
+            _: &'a ThinkRequest,
+            _: &'a [cynosure_llm_client::ToolTurn],
+            _: cynosure_llm_client::ToolMode,
+        ) -> cynosure_llm_client::StepFuture<'a> {
+            panic!("the meeting flow does not research mail")
+        }
+    }
+    impl Think for GistModel {
+        fn think(&self, req: ThinkRequest) -> ContractFuture<'_, Value> {
+            Box::pin(async move {
+                let transcript = as_text(&req.inputs["transcript"])?;
+                assert!(transcript.contains("Решили проверить телескоп"));
+                Ok(Value::Text("Договорились проверить телескоп.".into()))
+            })
+        }
+    }
+
+    let scratch = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../tmp");
+    fs::create_dir_all(&scratch)?;
+    let dir = tempfile::tempdir_in(scratch.canonicalize()?)?;
+    let git = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|p| p.join("git"))
+        .find(|p| p.is_absolute() && p.is_file())
+        .ok_or("trusted Git executable required")?;
+    let due = chrono::DateTime::parse_from_rfc3339("2026-12-10T12:30:00+03:00")?.timestamp_millis();
+    let clock = Arc::new(TestClock(AtomicI64::new(due - 60_000)));
+    let storage = UserStorage::new(dir.path().join("test.sqlite"), clock.clone())?
+        .with_chat_mail_workflows(OWNER.into(), &git)?
+        .with_scheduler(crate::scheduler::Config::new(
+            "Europe/Moscow",
+            Default::default(),
+        )?);
+    let launcher = Arc::new(FakeLauncher {
+        end: Some("2026-12-10T13:30:00+03:00"),
+        ..Default::default()
+    });
+    let open = || {
+        UserHost::open_ingestion_with_meetings(
+            &storage,
+            Arc::new(GistModel),
+            |_| Ok(Arc::new(GistModel)),
+            WorkerConfig {
+                root: dir.path().join("private"),
+                zone: chrono_tz::Europe::Moscow,
+                launcher: launcher.clone(),
+            },
+        )
+    };
+    let host = open()?;
+    let send = |text: &str| -> Result<_> {
+        Ok(host
+            .chat
+            .send(
+                clock.now_ms(),
+                ChatSend {
+                    text: text.into(),
+                    reply_to: None,
+                },
+            )?
+            .unwrap())
+    };
+    let missing = send("Сегодня в 12:30 будет встреча. Подключись и расскажи суть.")?;
+    let model = ReplyScript(Mutex::new(
+        [
+            ("workflow", "", ""),
+            ("tool", WRITE, ""),
+            (
+                "text",
+                "Пришлите ссылку на встречу?",
+                "the meeting URL must come from the user",
+            ),
+        ]
+        .into(),
+    ));
+    assert!(crate::chat::step_replies(&host, &model).await?);
+    assert!(!host.chat.authored_turn_published(missing.id)?);
+
+    let ambiguous = send(
+        "В десять будет встреча https://telemost.yandex.ru/j/1000000000, подключись и расскажи суть.",
+    )?;
+    let model = ReplyScript(Mutex::new(
+        [
+            ("workflow", "", ""),
+            ("text", "На какую дату и время назначена встреча?", ""),
+        ]
+        .into(),
+    ));
+    assert!(crate::chat::step_replies(&host, &model).await?);
+    assert!(!host.chat.authored_turn_published(ambiguous.id)?);
+
+    let request = send(
+        "Сегодня в 12:30 будет встреча «План наблюдений» https://telemost.yandex.ru/j/1000000000, подключись и расскажи суть.",
+    )?;
+    let model = ReplyScript(Mutex::new(
+        [
+            ("workflow", "", ""),
+            ("tool", WRITE, ""),
+            ("tool", r#"{"op":"workflow_try"}"#, "checked"),
+            ("tool", r#"{"op":"workflow_propose"}"#, "tried"),
+        ]
+        .into(),
+    ));
+    assert!(crate::chat::step_replies(&host, &model).await?);
+    assert!(model.0.lock().unwrap().is_empty());
+    let proposal = host
+        .chat
+        .history(None, 20)?
+        .messages
+        .into_iter()
+        .find(|message| {
+            message
+                .reply_to
+                .is_some_and(|link| link.message == request.id)
+        })
+        .ok_or("missing proposal")?;
+    let [page] = proposal.body.pages() else {
+        panic!("expected one proposal page");
+    };
+    let graph = page.card.draft.as_ref().unwrap().scenario.as_ref().unwrap();
+    assert!(graph.trigger.contains("10.12.2026"));
+    assert!(graph.trigger.contains("12:30"));
+    let steps = graph
+        .steps
+        .iter()
+        .filter_map(|step| step.text.as_deref())
+        .collect::<Vec<_>>();
+    assert_eq!(steps.len(), 5);
+    assert!(steps.contains(&"Подключаюсь обсудить наблюдения"));
+    assert!(host.workflow_rules(OWNER)?.is_empty());
+    host.drive_once().await;
+    assert_eq!(launcher.joined.load(SeqCst), 0);
+
+    assert!(
+        host.decide_workflow(
+            OWNER,
+            ChatDecision {
+                target: ChatPageRevision {
+                    message: proposal.id,
+                    page: page.id,
+                    revision: page.revision
+                },
+                answer: ChatAnswer::Yes,
+            }
+        )
+        .await?
+    );
+    assert!(host.workflow_rules(OWNER)?[0].enabled);
+    host.drive_once().await;
+    assert_eq!(launcher.joined.load(SeqCst), 0);
+
+    clock.0.store(due, SeqCst);
+    let mut meeting_run = None;
+    for _ in 0..20 {
+        host.drive_once().await;
+        for run in host.executor.runs().await? {
+            if matches!(host.status(&run).await?, RunStatus::AwaitingEvent { .. }) {
+                meeting_run = Some(run);
+                break;
+            }
+        }
+        if meeting_run.is_some() {
+            break;
+        }
+    }
+    let run = meeting_run.ok_or("meeting never waited for its end")?;
+    assert!(!host.workflow_rules(OWNER)?[0].enabled);
+    assert_eq!(launcher.joined.load(SeqCst), 1);
+
+    // A well-typed completion for another run never releases this wait.
+    let another = MeetingPackage::parse(PACKAGE)?
+        .transcript()?
+        .stage(&host.memory)?;
+    host.meeting_protocol
+        .as_ref()
+        .unwrap()
+        .events
+        .publish_event("ended".into(), Some(RunId("other-meeting".into())), another)
+        .await?;
+    host.drive_once().await;
+    assert!(matches!(
+        host.status(&run).await?,
+        RunStatus::AwaitingEvent { .. }
+    ));
+
+    drop(host);
+    launcher.exited.store(true, SeqCst);
+    clock.0.store(due + 120_000, SeqCst);
+    let host = open()?;
+    for _ in 0..30 {
+        host.drive_once().await;
+        if matches!(host.status(&run).await?, RunStatus::Completed { .. }) {
+            break;
+        }
+    }
+    assert!(matches!(
+        host.status(&run).await?,
+        RunStatus::Completed { .. }
+    ));
+    clock
+        .0
+        .store(due + chrono::Duration::days(1).num_milliseconds(), SeqCst);
+    for _ in 0..4 {
+        host.drive_once().await;
+    }
+    assert_eq!(launcher.joined.load(SeqCst), 1);
+    assert_eq!(launcher.cleaned.load(SeqCst), 1);
+    assert!(!host.workflow_rules(OWNER)?[0].enabled);
+    let gists = host
+        .chat
+        .history(None, 20)?
+        .messages
+        .into_iter()
+        .filter_map(|message| {
+            let ChatBody::Assistant { text } = message.body else {
+                return None;
+            };
+            match text.as_slice() {
+                [
+                    TextPart::Text { text: start },
+                    TextPart::Entity { id, label },
+                    TextPart::Text { text: end },
+                ] if start == "Встреча «"
+                    && label == "План наблюдений"
+                    && end == "» закончилась. Суть: Договорились проверить телескоп." =>
+                {
+                    Some(*id)
+                }
+                _ => None,
+            }
+        })
+        .collect::<Vec<_>>();
+    let [entity] = gists.as_slice() else {
+        panic!("expected exactly one linked gist");
+    };
+    let saved = host
+        .memory
+        .reader()
+        .slot_entity(&cynosure_contract::types::EntityId(entity.0.to_string()))?
+        .ok_or("meeting entity missing")?;
+    let transcript = saved
+        .slots
+        .get(&cynosure_contract::slot::SlotName::try_from("transcript")?)
+        .ok_or("missing transcript slot")?;
+    let stored = serde_json::to_string(&transcript.slot.value)?;
+    assert!(stored.contains("Решили проверить телескоп"));
+    assert!(stored.contains("meeting.json#2"));
     Ok(())
 }

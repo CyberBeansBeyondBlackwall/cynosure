@@ -3,6 +3,7 @@ use std::{
     time::Duration,
 };
 
+use cynosure_contract::channel::RunId;
 use cynosure_memory_store::MemoryStore;
 use cynosure_plugin_channels::PluginEndpoint;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior::Immediate, params};
@@ -41,6 +42,7 @@ impl Packages {
         endpoint: PluginEndpoint,
         memory: std::sync::Arc<MemoryStore>,
         package: MeetingPackage,
+        scope: Option<RunId>,
     ) -> Result<u64> {
         if package.status != Status::Complete {
             return Err("partial meeting package cannot start a protocol".into());
@@ -75,7 +77,7 @@ impl Packages {
             if let Some(sequence) = existing(&tx)? {
                 return Ok(sequence);
             }
-            let sequence = endpoint.publish_event_in(&tx, ENDED.into(), None, value)?;
+            let sequence = endpoint.publish_event_in(&tx, ENDED.into(), scope, value)?;
             tx.execute(
                 "INSERT INTO meeting_package VALUES (?1, ?2, ?3, ?4)",
                 params![

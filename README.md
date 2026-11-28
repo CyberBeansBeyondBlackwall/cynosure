@@ -381,6 +381,17 @@ The meeting plugin publishes a complete package to the existing draft card.
 Press **демо: утро**, wait for the summary, then press **демо: протокол**.
 The demo clock shows the morning at 08:00 MSK and the draft at 08:05 MSK.
 
+To test a meeting scheduled from chat on a published regular-day checkpoint,
+copy the database into a linked worktree's ignored `tmp/` and provision a
+private worker directory there. Use `just serve-published-morning-meetings`
+with the copy, trusted Git executable, worker directory and Chrome seccomp
+profile. This mode uses the account time zone and real wall time. Ask in
+chat to join a specific meeting and send a gist. The proposal shows the
+one-time date and the steps, and «Да» authorizes that version's join. The
+scenario disables itself when the scheduler starts it. After capture, the
+gist links to the meeting sheet and its complete transcript. The worker
+uses a one-hour expected duration as a fallback if the room stays open.
+
 For each take, run:
 
 ```sh

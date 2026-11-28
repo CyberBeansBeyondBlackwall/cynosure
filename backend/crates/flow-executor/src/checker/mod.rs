@@ -71,6 +71,7 @@ pub enum WaitKind {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EntitySource {
     Manual { port: String },
+    Once { port: String },
     Event { plugin: String, event: String },
     Output { node: String, port: String },
 }
@@ -262,6 +263,17 @@ pub fn check_flow(flow: Flow, registry: &Registry) -> Result<CheckedFlow, Diagno
                     "expected an IANA time zone (e.g. Europe/Paris)",
                 )
             })?;
+            None
+        }
+        Trigger::Once { at: time, .. } => {
+            if !cynosure_base_types::timestamp_is_valid(time) {
+                return Err(at(
+                    Code::InvalidSchedule,
+                    None,
+                    &["trigger", "at"],
+                    "expected an RFC 3339 time with an offset",
+                ));
+            }
             None
         }
         Trigger::PluginEvent { plugin, event } => {
@@ -640,6 +652,9 @@ fn check_slot_facts(
             if node == flow.entry {
                 let source = match &flow.trigger {
                     Trigger::Manual => EntitySource::Manual {
+                        port: input.clone(),
+                    },
+                    Trigger::Once { .. } => EntitySource::Once {
                         port: input.clone(),
                     },
                     Trigger::PluginEvent { plugin, event } => EntitySource::Event {

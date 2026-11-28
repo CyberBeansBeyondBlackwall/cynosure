@@ -36,6 +36,7 @@ pub struct ScenarioState {
 // node IDs, or checker diagnostics to the browser from an approved document.
 pub(crate) fn graph(checked: &CheckedFlow, prior: Option<&Flow>) -> ScenarioGraph {
     let flow = &checked.flow;
+    let join_approved_by_proposal = super::meeting::supports(flow);
     let ids: BTreeMap<_, _> = flow
         .nodes
         .keys()
@@ -69,6 +70,11 @@ pub(crate) fn graph(checked: &CheckedFlow, prior: Option<&Flow>) -> ScenarioGrap
                 expression,
                 time_zone,
             } => schedule_label(expression, time_zone),
+            Trigger::Once { at, .. } => {
+                let time = chrono::DateTime::parse_from_rfc3339(at)
+                    .expect("checked one-shot trigger time");
+                format!("Один раз · {}", time.format("%d.%m.%Y в %H:%M (UTC%:z)"))
+            }
         },
         entry: ids[&flow.entry],
         steps: flow
@@ -76,7 +82,9 @@ pub(crate) fn graph(checked: &CheckedFlow, prior: Option<&Flow>) -> ScenarioGrap
             .iter()
             .map(|(id, node)| {
                 let overview = &checked.nodes[id];
-                let (kind, text) = describe(node, overview.approval_required);
+                let separate_approval =
+                    overview.approval_required && !(join_approved_by_proposal && id == &flow.entry);
+                let (kind, text) = describe(node, separate_approval);
                 ScenarioStep {
                     kind: kind.into(),
                     text: flow.titles.get(id).cloned().or(text),

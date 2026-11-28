@@ -308,6 +308,7 @@ pub fn typescript() -> String {
         ProfileLine,
         ProfileRelatedKind,
         ProfileRelated,
+        ProfileTranscriptSegment,
         EntityProfile,
         ProfileKind,
         ProfileContext,

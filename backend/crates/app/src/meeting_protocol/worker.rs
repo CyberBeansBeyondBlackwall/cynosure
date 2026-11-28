@@ -11,7 +11,7 @@ use std::{
 use chrono_tz::Tz;
 use cynosure_contract::{
     approval::CapabilityApproval,
-    channel::NodeOutcome,
+    channel::{NodeOutcome, RunId},
     plugin::{NodeKey, NodeRegistration},
     types::{Bindings, Type, Value},
 };
@@ -181,6 +181,10 @@ impl Worker {
                 id TEXT PRIMARY KEY,
                 schedule TEXT NOT NULL,
                 state TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS meeting_worker_scope (
+                id TEXT PRIMARY KEY REFERENCES meeting_worker_job(id),
+                run TEXT NOT NULL
             );",
         )?;
         Ok(Self {
@@ -197,12 +201,14 @@ impl Worker {
     ) -> Result<()> {
         let mut cursor = endpoint.cursor().await?;
         for command in endpoint.read_after(cursor, 16).await? {
+            let run = &command.invocation().run;
+            let scope = host.scheduled_meeting_inputs(run)?.map(|_| run.clone());
             let config = self.config.clone();
             let packages = packages.clone();
             let endpoint = endpoint.clone();
             cursor = tokio::task::spawn_blocking(move || -> Result<u64> {
                 let mut db = packages.connect()?;
-                let result = submit(&config, &db, command.inputs());
+                let result = submit(&config, &db, command.inputs(), scope.as_ref());
                 let tx = db.transaction_with_behavior(Immediate)?;
                 let outcome = match result {
                     Ok((id, schedule)) => {
@@ -210,6 +216,12 @@ impl Worker {
                             "INSERT OR IGNORE INTO meeting_worker_job VALUES (?1, ?2, 'pending')",
                             params![id, schedule],
                         )?;
+                        if let Some(scope) = scope {
+                            tx.execute(
+                                "INSERT OR IGNORE INTO meeting_worker_scope VALUES (?1, ?2)",
+                                params![id, scope.0],
+                            )?;
+                        }
                         NodeOutcome::Succeeded {
                             outputs: [("meeting_id".into(), Value::Text(id))].into(),
                         }
@@ -248,27 +260,33 @@ impl Worker {
         let finished = tokio::task::spawn_blocking(move || -> Result<_> {
             let db = store.connect()?;
             let mut stmt = db.prepare(
-                "SELECT id, schedule FROM meeting_worker_job WHERE state='pending' ORDER BY id",
+                "SELECT j.id, j.schedule, s.run FROM meeting_worker_job j
+                 LEFT JOIN meeting_worker_scope s ON s.id=j.id
+                 WHERE j.state='pending' ORDER BY j.id",
             )?;
             let mut jobs = Vec::new();
             for row in stmt.query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
             })? {
-                let (id, schedule) = row?;
+                let (id, schedule, run) = row?;
                 if config.launcher.finished(&id)? {
                     let path = config.root.join("results").join(&id).join("meeting.json");
                     let result = normalize(&id, &schedule, &path);
-                    jobs.push((id, result));
+                    jobs.push((id, run.map(RunId), result));
                 }
             }
             Ok(jobs)
         })
         .await??;
-        for (id, result) in finished {
+        for (id, scope, result) in finished {
             let state = match result {
                 Ok(package) if package.status == Status::Complete => {
                     packages
-                        .publish(endpoint.clone(), host.memory.clone(), package)
+                        .publish(endpoint.clone(), host.memory.clone(), package, scope)
                         .await?;
                     "complete"
                 }
@@ -302,6 +320,7 @@ fn submit(
     config: &WorkerConfig,
     db: &rusqlite::Connection,
     inputs: &Bindings,
+    scope: Option<&RunId>,
 ) -> Result<(String, String)> {
     let mut scheduled = meeting(inputs)?;
     scheduled.in_zone(config.zone);
@@ -310,6 +329,10 @@ fn submit(
     digest.update(config.root.as_os_str().as_encoded_bytes());
     digest.update([0]);
     digest.update(schedule.as_bytes());
+    if let Some(scope) = scope {
+        digest.update([0]);
+        digest.update(scope.0.as_bytes());
+    }
     let id = format!("meeting-{:x}", digest.finalize());
     let seen = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM meeting_worker_job WHERE id=?1)",

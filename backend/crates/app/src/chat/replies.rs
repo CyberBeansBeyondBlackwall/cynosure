@@ -99,6 +99,12 @@ pub(super) async fn step_with_authoring_phase(
         task
     };
     #[cfg(unix)]
+    let task = if host.chat_meeting_zone().is_some() {
+        task + super::authoring::MEETING_ROUTE
+    } else {
+        task
+    };
+    #[cfg(unix)]
     let task = if host.preference_repo().is_some() && user.reply_to.is_none() {
         task + crate::preferences::LEARN
     } else {

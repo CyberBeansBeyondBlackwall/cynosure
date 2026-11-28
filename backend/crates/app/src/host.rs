@@ -216,8 +216,13 @@ impl UserStorage {
         let allowed = catalog.descriptions().map(|d| d.name.clone()).collect();
         crate::web::entity_profile::register_components(&mut catalog)?;
         register_structure_components(&mut catalog)?;
-        let store =
-            MemoryStore::open_with_clock(&self.path, catalog.clone(), allowed, self.clock.clone())?;
+        let store = MemoryStore::open_with_added_component(
+            &self.path,
+            catalog.clone(),
+            allowed,
+            self.clock.clone(),
+            crate::web::entity_profile::MEETING_TRANSCRIPT,
+        )?;
         let store = if self.demo_replay {
             store.with_reservation_ids(|namespace, key| {
                 let id = crate::demo_starters::stable_id(&format!("entity/{namespace}"), key);
@@ -460,6 +465,33 @@ impl UserHost {
             Some(IngestionConfig {
                 model,
                 max_steps,
+                intake: None,
+                diagnose_repeat_visibility: false,
+            }),
+        )
+    }
+
+    pub(crate) fn open_ingestion_with_meetings(
+        storage: &UserStorage,
+        model: IngestionModel,
+        build_think: impl FnOnce(MemoryReader) -> Result<Arc<dyn Think>>,
+        worker: crate::meeting_protocol::WorkerConfig,
+    ) -> Result<Arc<Self>> {
+        Self::assemble(
+            storage,
+            |reader| {
+                Ok(crate::meeting_protocol::ground_meeting_steps(build_think(
+                    reader,
+                )?))
+            },
+            |_| Ok(()),
+            true,
+            Some(crate::meeting_protocol::Options {
+                worker: Some(worker),
+            }),
+            Some(IngestionConfig {
+                model,
+                max_steps: 1,
                 intake: None,
                 diagnose_repeat_visibility: false,
             }),
@@ -932,6 +964,17 @@ impl UserHost {
         }
     }
 
+    async fn drive_run(&self, run: &RunId) -> Result<()> {
+        let step = self.poll_run(run).await?;
+        if let Status::AwaitingApproval(request) = step.status
+            && request.node == crate::meeting_protocol::join_node()
+            && self.scheduled_meeting_inputs(run)?.as_ref() == Some(&request.inputs)
+        {
+            crate::meeting_protocol::approve_join(self, &request).await?;
+        }
+        Ok(())
+    }
+
     // The local preview can stage producers before standalone chat reconciliation.
     pub(crate) async fn drive_once(&self) {
         if let Err(err) = crate::assignment_followup::flush_automation(self).await {
@@ -973,7 +1016,7 @@ impl UserHost {
                     }
                     // Semantics hooks can do blocking memory reads. Keep them
                     // off the HTTP runtime worker lanes.
-                    if let Err(err) = self.poll_run(&run).await {
+                    if let Err(err) = self.drive_run(&run).await {
                         if run.0.starts_with(triage::READER)
                             || run.0.starts_with("meeting-protocol/")
                         {

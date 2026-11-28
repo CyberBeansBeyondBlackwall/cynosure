@@ -230,6 +230,23 @@ export function entityBody(
         ]),
       ),
     ...fixed,
+    ...(profile.transcript?.length
+      ? [
+          h("details.entity-details.entity-transcript", [
+            h("summary", [h("span", "Расшифровка"), chatIcon("right")]),
+            h(
+              "ol",
+              { attrs: { role: "list" } },
+              profile.transcript.map(({ offset, text, source }) =>
+                h("li", { key: source }, [
+                  h("span.entity-meta", offset),
+                  h("p", text),
+                ]),
+              ),
+            ),
+          ]),
+        ]
+      : []),
     ...(profile.agent_note
       ? [h("p.entity-note", profile.agent_note.text)]
       : request.heading?.note

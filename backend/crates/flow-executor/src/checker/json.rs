@@ -95,6 +95,9 @@ fn refine(value: &Value) -> Option<Diagnostic> {
         let trigger = &value["trigger"];
         return match trigger.get("kind").and_then(Value::as_str) {
             Some("schedule") => fields(trigger, &["trigger"], &["expression", "time_zone"]),
+            Some("once") => fields(trigger, &["trigger"], &["at"]).or_else(|| {
+                field::<cynosure_contract::types::Bindings>(trigger, &["trigger"], "inputs")
+            }),
             Some("plugin_event") => fields(trigger, &["trigger"], &["plugin", "event"]),
             _ => Some(diagnostic(
                 &["trigger", "kind"],

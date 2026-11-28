@@ -1,5 +1,6 @@
 //! Opt-in, post-meeting protocol flow. The mail capability has no transport.
 mod archive;
+mod chat_gist;
 mod flow;
 mod grounding;
 mod model;
@@ -149,6 +150,7 @@ impl Installed {
                 NotRequired
             },
         })
+        .chain(chat_gist::registrations())
         .collect();
         let commands = channels.register(
             PluginRegistration {
@@ -349,7 +351,7 @@ pub async fn ingest_package(host: &UserHost, package: MeetingPackage) -> Result<
         .ok_or("meeting protocol not installed")?;
     let sequence = installed
         .packages
-        .publish(installed.events.clone(), host.memory.clone(), package)
+        .publish(installed.events.clone(), host.memory.clone(), package, None)
         .await?;
     Ok(run_id(sequence))
 }
@@ -357,6 +359,7 @@ pub async fn ingest_package(host: &UserHost, package: MeetingPackage) -> Result<
 async fn dispatch_command(host: &UserHost, command: &ReceivedCommand) -> Result<Bindings> {
     let input = command.inputs();
     Ok(match command.node() {
+        "store_transcript" | "notify_gist" => return chat_gist::dispatch(host, command),
         "prepare" => {
             let mut transcript = String::new();
             for row in as_list(&as_record(&input["event"])?["segments"])? {

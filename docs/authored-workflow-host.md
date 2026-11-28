@@ -41,3 +41,12 @@ records the end of the 24-hour reporting window, so a delayed executor poll
 does not shift the window. The counting step reads completed mail receipts,
 letters still awaiting a decision (including attached repeats), and open mail
 reply tasks. The trial uses a synthetic message to check the delivery path.
+
+With a provisioned meeting worker and scheduler, chat authoring also supports
+one capture at an absolute time in the account's time zone. The host checks the
+fixed graph and the literal join inputs. The trial checks that the scheduled
+run reaches the join approval gate. The proposal's approval authorizes that
+exact invocation when the schedule fires. The scheduler disables the scenario
+in the same transaction that starts the run. The worker publishes the completed
+package to that run, and the gist links to a meeting sheet with source-backed
+transcript segments.

@@ -104,6 +104,27 @@ fn rejects_malformed_duplicate_and_ignored_fields() {
 }
 
 #[test]
+fn one_shot_requires_an_offset_and_typed_entry_bindings() {
+    let registry = Registry::default();
+    let mut v = graph(
+        json!({"start": think(json!({"kind":"text"}), json!({"title":{"kind":"text"}}))}),
+        json!({}),
+        json!([]),
+    );
+    v["trigger"] = json!({
+        "kind": "once",
+        "at": "2026-12-10T10:00:00+03:00",
+        "inputs": {"title":Value::Text("Fixture meeting".into())},
+    });
+    pass(&v, &registry);
+    v["trigger"]["at"] = json!("2026-12-10T10:00:00");
+    fail(&v, &registry, Code::InvalidSchedule, None, "/trigger/at");
+    v["trigger"]["at"] = json!("2026-12-10T10:00:00+03:00");
+    v["trigger"]["inputs"]["title"] = json!(Value::Bool(false));
+    fail(&v, &registry, Code::TriggerInputs, Some("start"), "/entry");
+}
+
+#[test]
 fn resolves_event_schemas_and_scheduler_grammar() {
     let mut registry = Registry::default();
     let mut v = graph(json!({"start":timer(1)}), json!({}), json!([]));

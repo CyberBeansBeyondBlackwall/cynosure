@@ -95,6 +95,10 @@ CREATE TABLE IF NOT EXISTS authored_schedule_start (
 );
 CREATE INDEX IF NOT EXISTS authored_schedule_occurrence
     ON authored_schedule_start(activation, scheduled, through_ms);
+CREATE TABLE IF NOT EXISTS authored_once_start (
+    run TEXT PRIMARY KEY REFERENCES authored_schedule_start(run),
+    fired_at_ms INTEGER NOT NULL
+);
 
 -- A successful authoring turn can publish only one card, even across restart.
 CREATE TABLE IF NOT EXISTS chat_authored_turn (

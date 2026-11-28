@@ -14,7 +14,7 @@ use cynosure_llm_client::{ChatGptThink, MemoryThink, ModelStep};
 use cynosure_memory_store::MemoryReader;
 
 use crate::{
-    MockUser, NoModel, Result, UserHost, UserStorage, assignment_followup, demo_import,
+    DemoClock, MockUser, NoModel, Result, UserHost, UserStorage, assignment_followup, demo_import,
     meeting_protocol, morning_digest, scheduler, triage,
 };
 
@@ -464,23 +464,53 @@ pub async fn run_checkpoint(db: &Path, port: u16, meeting: Option<MeetingTake>) 
 /// Review a published regular-day snapshot using its original effect adapters
 /// and a disposable database copy. There is no model or morning trigger.
 pub async fn serve_published(db: &Path, port: u16) -> Result<()> {
-    serve_published_chat(db, port, None).await
+    serve_published_chat(db, port, None, None).await
 }
 
 /// Exercise live chat on an approved, disposable copy of the published day.
 pub async fn serve_published_live(db: &Path, git: &Path, port: u16) -> Result<()> {
+    serve_published_chat(
+        &db.canonicalize()?,
+        port,
+        Some((git, published_live_model()?)),
+        None,
+    )
+    .await
+}
+
+/// Exercise chat-authored capture against real wall time on a disposable regular day.
+pub async fn serve_published_meetings(
+    db: &Path,
+    git: &Path,
+    port: u16,
+    directory: &Path,
+    seccomp: &Path,
+) -> Result<()> {
+    let model = published_live_model()?;
+    let worker = meeting_protocol::WorkerConfig::docker_with_options(
+        directory,
+        ZONE.parse()?,
+        seccomp,
+        meeting_protocol::DockerWorkerOptions {
+            openrouter_transcription: true,
+            keep_audio: true,
+        },
+    )?;
+    serve_published_chat(&db.canonicalize()?, port, Some((git, model)), Some(worker)).await
+}
+
+fn published_live_model() -> Result<Arc<ChatGptThink>> {
     if std::env::var_os("CYNOSURE_MODEL_REPLAY").is_some() {
         return Err("unset CYNOSURE_MODEL_REPLAY for live chat".into());
     }
-    let model = Arc::new(ChatGptThink::from_env()?);
-    let db = db.canonicalize()?;
-    serve_published_chat(&db, port, Some((git, model))).await
+    Ok(Arc::new(ChatGptThink::from_env()?))
 }
 
 async fn serve_published_chat(
     db: &Path,
     port: u16,
     live: Option<(&Path, Arc<ChatGptThink>)>,
+    meetings: Option<meeting_protocol::WorkerConfig>,
 ) -> Result<()> {
     check_checkpoint(db, true)?;
     if !crate::demo_starters::is_regular_day(db)? {
@@ -490,13 +520,32 @@ async fn serve_published_chat(
     let clock = morning_clock(false)?;
     clock.pause_at(ChronoDuration::minutes(30).num_milliseconds());
     clock.resume();
-    let storage = morning_storage(db, &clock, Arc::new(NoModel), None)?;
+    let storage = if meetings.is_some() {
+        UserStorage::new(db, Arc::new(DemoClock::System))?
+            .with_morning_model(Arc::new(NoModel))
+            .with_scheduler(scheduler::Config::new(
+                ZONE,
+                [(morning_digest::EVENT.into(), Some(morning_digest::flow()))].into(),
+            )?)
+    } else {
+        morning_storage(db, &clock, Arc::new(NoModel), None)?
+    };
     let chat_replies = live.is_some();
     let host = if let Some((git, model)) = live {
         let storage = crate::demo_starters::configure_jury(storage, git)?;
-        UserHost::open_ingestion_with_think(&storage, Arc::new(SettledMail), 1, |reader| {
+        let build_think = |reader| -> Result<Arc<dyn Think>> {
             Ok(Arc::new(MemoryThink::open(model, reader, 8)?))
-        })?
+        };
+        if let Some(worker) = meetings {
+            UserHost::open_ingestion_with_meetings(
+                &storage,
+                Arc::new(SettledMail),
+                build_think,
+                worker,
+            )?
+        } else {
+            UserHost::open_ingestion_with_think(&storage, Arc::new(SettledMail), 1, build_think)?
+        }
     } else {
         let storage = crate::demo_starters::configure(storage)?;
         UserHost::open_ingestion(&storage, Arc::new(SettledMail), 1)?
