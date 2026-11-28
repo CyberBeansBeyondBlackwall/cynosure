@@ -410,15 +410,21 @@ for (const touch of [true, false]) {
       await expect(input).toBeFocused();
       await expect(input).toHaveCSS("outline-style", "none");
       await expect(frame).toHaveCSS("outline-style", "none");
+      const border = await frame.evaluate(
+        (el) => getComputedStyle(el).borderColor,
+      );
       await expect(discuss).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
       await page.keyboard.press("Shift+Tab");
       await page.keyboard.press("Tab");
       await expect(input).toBeFocused();
       await expect(input).toHaveCSS("outline-style", "none");
-      await expect(frame).toHaveCSS("outline-style", "solid");
+      await expect(frame).not.toHaveCSS("border-color", border);
+      await expect(frame).not.toHaveCSS("box-shadow", "none");
       if (touch) await input.tap();
       else await input.click();
       await expect(frame).toHaveCSS("outline-style", "none");
+      await expect(frame).toHaveCSS("border-color", border);
+      await expect(frame).toHaveCSS("box-shadow", "none");
     } finally {
       await context.close();
     }

@@ -925,8 +925,8 @@ button.todo-drop {
   outline: none;
 }
 :where(:root[data-keyboard-focus]) .chat-input:has(input:focus-visible) {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
+  border-color: var(--focus);
+  box-shadow: 0 0 0 1px var(--focus);
 }
 .chat-input input::placeholder {
   color: var(--muted);
