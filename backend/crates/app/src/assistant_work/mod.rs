@@ -6,15 +6,36 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, NaiveDate, Utc};
 use chrono_tz::Tz;
 use cynosure_contract::chat::ChatText;
+use cynosure_memory_store::MemoryReader;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
+use uuid::Uuid;
 
 use crate::{Result, UserHost, assignment_followup, automation::AutomationCase, morning_digest};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct WorkPerson {
-    pub id: String,
+    pub id: Option<String>,
     pub name: String,
+}
+
+impl WorkPerson {
+    pub(crate) fn from_mailbox(reader: &MemoryReader, email: &str, name: &str) -> Result<Self> {
+        let id = crate::web::entity_profile::person_by_mailbox(reader, email)?;
+        Ok(Self {
+            id: id.map(|id| id.0),
+            name: name.into(),
+        })
+    }
+
+    fn resolve_legacy_id(&mut self, reader: &MemoryReader) -> Result<()> {
+        if let Some(id) = &self.id
+            && Uuid::parse_str(id).is_err()
+        {
+            self.id = crate::web::entity_profile::person_by_mailbox(reader, id)?.map(|id| id.0);
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,6 +109,23 @@ pub struct AssistantWork {
 }
 
 impl AssistantWork {
+    pub(crate) fn resolve_legacy_people(&mut self, reader: &MemoryReader) -> Result<()> {
+        for row in self
+            .mail
+            .iter_mut()
+            .chain(&mut self.other)
+            .chain(&mut self.folded)
+        {
+            if let Some(mail) = &mut row.mail {
+                mail.person.resolve_legacy_id(reader)?;
+            }
+        }
+        for row in &mut self.statuses {
+            row.person.resolve_legacy_id(reader)?;
+        }
+        Ok(())
+    }
+
     /// Move the mail rows the morning summary folded into «Остальное».
     pub(crate) fn fold(&mut self, ids: &[String]) {
         let (folded, mail) = std::mem::take(&mut self.mail)
@@ -161,18 +199,23 @@ pub(crate) async fn report(
         folded: vec![],
     };
     let receipts = receipts::between(host.journal.as_ref(), after, through).await?;
+    let reader = host.memory.reader();
     let mut statuses = BTreeMap::new();
     for effect in receipts.into_iter().rev() {
         let mail = match effect.evidence {
-            Some(WorkEvidence::Mail { person, source }) => {
+            Some(WorkEvidence::Mail { mut person, source }) => {
+                person.resolve_legacy_id(&reader)?;
                 source_mail(host, &source)?.map(|mail| WorkMail {
                     person,
                     subject: topic(&mail.subject),
                     source,
                 })
             }
-            Some(WorkEvidence::Status { person }) => {
-                statuses.entry(person.id.clone()).or_insert(WorkStatus {
+            Some(WorkEvidence::Status { mut person }) => {
+                let stored_id = person.id.clone();
+                person.resolve_legacy_id(&reader)?;
+                let key = person.id.clone().or(stored_id).unwrap_or(effect.id);
+                statuses.entry(key).or_insert(WorkStatus {
                     person,
                     action: effect.action,
                 });
@@ -332,7 +375,7 @@ mod tests {
             evidence,
         };
         let person = WorkPerson {
-            id: "1".into(),
+            id: Some("1".into()),
             name: "Test Person".into(),
         };
         for entry in [

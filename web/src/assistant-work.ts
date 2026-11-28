@@ -40,8 +40,8 @@ const link = (label: string, click: () => void, person = false) =>
     },
     label,
   );
-const personLink = (person: WorkPerson, profile: Profile) =>
-  link(person.name, () => profile(person.id, person.name), true);
+const personLink = ({ id, name }: WorkPerson, profile: Profile) =>
+  id ? link(name, () => profile(id, name), true) : name;
 const subtitle = (text: string) => h("h3.work-label", text);
 const archiveCount = (report: AssistantWork) =>
   Object.values(report.archived).reduce<number>(
@@ -238,7 +238,7 @@ export function workSheet(
         h(
           "ul.work-statuses",
           statuses.map(({ person, action }) =>
-            h("li", { key: person.id }, [
+            h("li", { key: person.id ?? undefined }, [
               personLink(person, profile),
               " · ",
               ...rich(action, profile),

@@ -252,6 +252,20 @@ pub(crate) fn sender(reader: &MemoryReader, source: &str) -> crate::Result<Optio
         .map(|entity| entity.id))
 }
 
+pub(crate) fn person_by_mailbox(
+    reader: &MemoryReader,
+    address: &str,
+) -> crate::Result<Option<EntityId>> {
+    let Some(email) = crate::demo_import::normalize_mailbox(address) else {
+        return Ok(None);
+    };
+    let ids = filtered(reader, MAILBOX, "email", email, None, 2)?;
+    let [id] = ids.as_slice() else {
+        return Ok(None);
+    };
+    Ok(Some(id.clone()))
+}
+
 fn filtered(
     reader: &MemoryReader,
     kind: &str,

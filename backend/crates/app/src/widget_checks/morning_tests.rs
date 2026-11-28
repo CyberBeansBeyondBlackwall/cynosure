@@ -181,7 +181,7 @@ async fn synthetic_morning_summary_has_no_widget_check_errors() {
         .unwrap();
 
     let morozov = WorkPerson {
-        id: person.0.clone(),
+        id: Some(person.0.clone()),
         name: "Игорь Морозов".into(),
     };
     for (key, action, evidence) in [

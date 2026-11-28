@@ -1035,26 +1035,26 @@ export function mountChat(
         });
         break;
       }
-      case "entity":
-        title = open.data?.ok ? open.data.value.name.text : open.request.label;
-        content = open.data?.ok
+      case "entity": {
+        const data = open.data;
+        // A mailbox-only profile uses its email as the name.
+        title =
+          data?.ok && data.value.name.text !== data.value.email?.text
+            ? data.value.name.text
+            : open.request.label;
+        content = data?.ok
           ? entityBody(
-              open.data.value,
+              data.value,
               open.request,
               (request) => void openEntity(request),
             )
-          : open.fallback && open.data?.status === 404
+          : open.fallback && data?.status === 404
             ? meetingFallback(open.fallback)
-            : open.data
-              ? [
-                  alert(
-                    open.data.status === 404
-                      ? "Профиль недоступен."
-                      : open.data.message,
-                  ),
-                ]
+            : data
+              ? [alert("Не удалось открыть карточку.")]
               : [h("p.muted", { attrs: { role: "status" } }, "Загрузка…")];
         break;
+      }
       case "moves":
         title = "Сдвинется после ответа";
         content = [

@@ -396,8 +396,16 @@ impl Installed {
         if receipts::already_recorded(host, &id).await? {
             return Ok(());
         }
+        let person = || {
+            WorkPerson::from_mailbox(
+                &host.memory.reader(),
+                text("from_email")?,
+                text("from_name")?,
+            )
+        };
         let (action, reason, label, evidence) = match effect {
             MailEffect::Move { meeting, requested } => {
+                let person = person()?;
                 let calendar = host
                     .calendar
                     .as_ref()
@@ -417,10 +425,7 @@ impl Installed {
                     "Перенос попросил участник внутренней встречи",
                     "Перенос внутренних встреч",
                     WorkEvidence::Mail {
-                        person: WorkPerson {
-                            id: text("from_email")?.into(),
-                            name: text("from_name")?.into(),
-                        },
+                        person,
                         source: source.into(),
                     },
                 )
@@ -437,12 +442,7 @@ impl Installed {
                 status,
                 "Собрал статус из входящего письма",
                 LABEL,
-                WorkEvidence::Status {
-                    person: WorkPerson {
-                        id: text("from_email")?.into(),
-                        name: text("from_name")?.into(),
-                    },
-                },
+                WorkEvidence::Status { person: person()? },
             ),
         };
         let disposition = match &evidence {

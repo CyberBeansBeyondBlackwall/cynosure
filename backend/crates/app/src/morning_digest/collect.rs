@@ -348,9 +348,11 @@ pub(super) async fn candidates(
         .iter()
         .filter_map(|row| {
             let mail = row.mail.as_ref()?;
-            if !entities.iter().any(|e| e.id == mail.person.id) {
+            if let Some(id) = &mail.person.id
+                && !entities.iter().any(|e| e.id == *id)
+            {
                 entities.push(EntityCandidate {
-                    id: mail.person.id.clone(),
+                    id: id.clone(),
                     name: mail.person.name.clone(),
                 });
             }

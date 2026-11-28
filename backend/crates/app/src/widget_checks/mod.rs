@@ -538,7 +538,9 @@ pub fn assistant_work(
             if let Some(mail) = &row.mail {
                 let mail_at = join(&at, "mail");
                 checker.heading(join(&mail_at, "subject"), &mail.subject);
-                checker.entity_str(join(&join(&mail_at, "person"), "id"), &mail.person.id)?;
+                if let Some(id) = &mail.person.id {
+                    checker.entity_str(join(&join(&mail_at, "person"), "id"), id)?;
+                }
             }
         }
     }
@@ -547,7 +549,9 @@ pub fn assistant_work(
         let action = join(&at, "action");
         checker.text(&action, &row.action)?;
         checker.object(action, &flat(&row.action));
-        checker.entity_str(join(&join(&at, "person"), "id"), &row.person.id)?;
+        if let Some(id) = &row.person.id {
+            checker.entity_str(join(&join(&at, "person"), "id"), id)?;
+        }
     }
     for (i, run) in report.plan.iter().enumerate() {
         let at = join("/plan", i);

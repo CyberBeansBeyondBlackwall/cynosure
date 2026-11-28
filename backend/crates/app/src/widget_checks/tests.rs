@@ -190,7 +190,7 @@ fn receipt(action: ChatText, subject: Option<&str>) -> WorkReceipt {
         note: vec![],
         mail: subject.map(|subject| WorkMail {
             person: WorkPerson {
-                id: PERSON.to_string(),
+                id: Some(PERSON.to_string()),
                 name: "Морозов".into(),
             },
             subject: subject.into(),
@@ -385,7 +385,7 @@ fn references_to_missing_entities_are_reported_everywhere() {
         ],
     );
     let mut report = work();
-    report.mail[0].mail.as_mut().unwrap().person.id = MISSING.to_string();
+    report.mail[0].mail.as_mut().unwrap().person.id = Some(MISSING.to_string());
     expect(
         &assistant_work(&known(), &report).unwrap(),
         &[(WidgetCode::UnknownEntity, "/mail/0/mail/person/id")],

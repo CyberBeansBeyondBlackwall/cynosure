@@ -100,7 +100,7 @@ mod tests {
                 },
                 evidence: Some(WorkEvidence::Mail {
                     person: WorkPerson {
-                        id: "person".into(),
+                        id: None,
                         name: "Owner".into(),
                     },
                     source: "demo:inbox.csv:answered".into(),

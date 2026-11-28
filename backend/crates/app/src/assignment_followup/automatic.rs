@@ -36,7 +36,7 @@ impl Followup {
             action: format!("Локальное напоминание записано: «{}»", candidate.title),
             evidence: candidate.evidence.as_ref().map(|e| WorkEvidence::Mail {
                 person: WorkPerson {
-                    id: candidate.owner.0.clone(),
+                    id: Some(candidate.owner.0.clone()),
                     name: candidate.owner_name.clone(),
                 },
                 source: e.source.clone(),

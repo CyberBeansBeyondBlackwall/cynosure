@@ -1263,7 +1263,13 @@ async fn regular_day_runs_accepted_mail_scenarios_without_proposals() -> Result<
     let temp = tempfile::tempdir()?;
     let archive = temp.path().join("synthetic.zip");
     let db = temp.path().join("replay.sqlite");
-    replay_archive(&archive, Some(&REPLAY_MAIL.replace("2031-", "2026-")));
+    write_archive(
+        &archive,
+        "id,name,position,role_for_leader,reports_to,email\r\np1,Test Person,Reviewer,Owner,Lead,y@example.invalid\r\n",
+        &format!("id,task,owner,due,status,source\r\n{TASK_ROW}"),
+        &format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{EVENT}END:VCALENDAR\r\n"),
+        Some(&REPLAY_MAIL.replace("2031-", "2026-")),
+    );
     let first =
         crate::triage::replay::run_regular_day(&archive, &db, Arc::new(Classify), 3).await?;
     assert_eq!(
@@ -1274,7 +1280,19 @@ async fn regular_day_runs_accepted_mail_scenarios_without_proposals() -> Result<
         crate::triage::replay::run_regular_day(&archive, &db, Arc::new(Classify), 3).await?;
     assert_eq!(resumed.letters_released, 0);
 
-    let conn = rusqlite::Connection::open(db)?;
+    let storage = UserStorage::new(&db, Arc::new(DemoClock::System))?;
+    let memory = storage.open_memory()?;
+    let sender = memory.reserve_entity(NAMESPACE, &identity("person", "p1"))?;
+    assert!(memory.reader().slot_entity(&sender)?.is_some());
+    assert!(uuid::Uuid::parse_str(&sender.0).is_ok());
+    let conn = rusqlite::Connection::open(&db)?;
+    let recorded_person: String = conn.query_row(
+        "SELECT json_extract(receipt, '$.evidence.person.id')
+         FROM demo_simulated_mail_effect WHERE disposition='status_collected'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(recorded_person, sender.0);
     let count = |sql: &str| -> Result<i64> { Ok(conn.query_row(sql, [], |r| r.get(0))?) };
     assert_eq!(
         count("SELECT count(*) FROM authored_activation WHERE action='enable'")?,
