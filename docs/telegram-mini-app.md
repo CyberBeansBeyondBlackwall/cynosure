@@ -53,3 +53,41 @@ Then set `CYNOSURE_TELEGRAM_BOT_USERNAME` (without `@`) and
 button alone does not register the short name. This changes only the link format
 to `https://t.me/<bot>/<short_name>?startapp=m_<32hex>[_p_<32hex>]`; the opted-in
 notification selection, approved recipient and delivery behavior are unchanged.
+
+## Jury demo
+
+Prepare the private snapshot with `just jury-snapshot REPLAY_DB SNAPSHOT_DB`.
+Use the database after the regular-day replay and after the 10 December
+morning message has been published. The command captures the committed SQLite
+state once and refuses to overwrite an existing snapshot. Mount the snapshot
+read-only and keep it outside Git and the web asset directory.
+
+Keep the usual Mini App origin, token and static team mapping. Enable jury
+mode on one app process per bot with the following private runtime settings.
+
+| Setting | Value |
+| --- | --- |
+| `CYNOSURE_JURY_STATE` | Persistent absolute directory, mode 0700, writable by the app. |
+| `CYNOSURE_JURY_SNAPSHOT` | Absolute path to the prepared read-only snapshot. |
+| `CYNOSURE_JURY_CODE` | Secret URL-safe invitation (8–64 ASCII letters, digits, underscores or hyphens). |
+| `CYNOSURE_JURY_EXPIRES` | RFC3339 timestamp, at the latest `2026-12-16T00:00:00+03:00` (end of 15 December Moscow time). |
+| `CYNOSURE_JURY_CALLS_PER_HOUR` | Positive maximum number of OpenRouter requests per reviewer in any rolling hour. |
+| `CYNOSURE_JURY_GIT` | Absolute executable path for private per-reviewer workflow history. |
+| `CYNOSURE_JURY_MEETING_ARCHIVE`, `CYNOSURE_JURY_MEETING_INDEX` | Absolute path to the private archive with the five transcripts, and a zero-based index in archive order for «Протокол встречи». |
+| `CYNOSURE_LLM_MODEL`, `CYNOSURE_LLM_API_KEY` | An OpenRouter model that supports structured output and tools, and a capped OpenRouter API key. The stand uses that OpenRouter key for team and jury model calls. |
+
+Share the code privately as a message or the payload in
+`https://t.me/<bot>?start=<code>`. Change or unset the code and restart to
+revoke that invitation for new reviewers. Existing admissions persist. After
+five failed attempts per Telegram account in ten minutes, further attempts
+are ignored while that window remains full. Invite verification uses wall
+time, independent of the reviewer's demo clock.
+
+The bot reads private chat messages using long polling. Run only one
+`getUpdates` consumer and use a bot without a webhook. The reply keyboard opens
+the Mini App, resets the reviewer's copy, or shows help. Reset switches to a
+fresh snapshot copy and ends streams for the previous copy. Reopen the Mini
+App after reset. The service removes retired copies at its next start. The
+bot menu and command registration require no writes for this flow. The
+Telegram path continues to use signed Mini App sessions and the regular
+browser entry point continues through the existing stand proxy.

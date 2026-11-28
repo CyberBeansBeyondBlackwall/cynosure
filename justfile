@@ -101,3 +101,7 @@ live-morning-checkpoint db port="0": build-web
 # Serve a complete meeting package in local web chat using the configured model.
 ingest-meeting meeting port="0": build-web
     cargo run --manifest-path backend/Cargo.toml --locked -p cynosure-app --example ingest_meeting -- {{quote(meeting)}} {{quote(port)}}
+
+# Freeze a private regular-day database after publishing the 10 December digest.
+jury-snapshot replay output:
+    cargo run --manifest-path backend/Cargo.toml --locked -p cynosure-app -- jury-snapshot {{quote(replay)}} {{quote(output)}}

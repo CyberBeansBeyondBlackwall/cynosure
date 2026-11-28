@@ -15,6 +15,23 @@ const REPAIR: &str = "The candidate failed evidence validation. Return the full 
 /// inside the meeting composition; only aliases and transcript text go out.
 pub(super) struct GroundedThink(pub Arc<dyn Think>);
 
+pub(super) struct MeetingSteps(pub Arc<dyn Think>);
+
+impl Think for MeetingSteps {
+    fn think(&self, request: ThinkRequest) -> ContractFuture<'_, Value> {
+        if request
+            .invocation
+            .run
+            .0
+            .starts_with("meeting-protocol/trigger:")
+        {
+            Box::pin(async move { GroundedThink(self.0.clone()).think(request).await })
+        } else {
+            self.0.think(request)
+        }
+    }
+}
+
 impl Think for GroundedThink {
     fn think(&self, mut request: ThinkRequest) -> ContractFuture<'_, Value> {
         // A Think error leaves the executor ready to poll again. Return a

@@ -1,0 +1,436 @@
+//! Private Telegram reviewer provisioning and the lifetime of each demo copy.
+mod bot;
+mod model;
+mod snapshot;
+
+use std::{
+    collections::HashMap,
+    fs::{File, OpenOptions},
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+
+use cynosure_llm_client::{MemoryThink, OpenAiThink};
+use ring::hmac;
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use tokio::{sync::watch, task::JoinHandle};
+use uuid::Uuid;
+
+use crate::{
+    DemoClock, MockUser, Result, UserHost, UserStorage, demo_starters, meeting_protocol, telegram,
+};
+use model::{connect, now};
+
+pub use snapshot::prepare_snapshot;
+
+const ZONE: &str = "Europe/Moscow";
+const MAX_STEPS: u32 = 4;
+const INVITE_ATTEMPTS: u32 = 5;
+const INVITE_WINDOW: i64 = 600;
+const DEMO_START: &str = "2026-12-10T08:05:00+03:00";
+
+pub struct Jury {
+    state: Arc<State>,
+    bot: bot::Bot,
+}
+
+pub(crate) struct State {
+    database: PathBuf,
+    generations: PathBuf,
+    snapshot: PathBuf,
+    git: PathBuf,
+    model: OpenAiThink,
+    hourly: u32,
+    invitation: Option<Invitation>,
+    transcript: meeting_protocol::Transcript,
+    active: Mutex<HashMap<i64, Reviewer>>,
+    _lock: File,
+}
+
+struct Invitation {
+    expires: i64,
+    key: hmac::Key,
+    expected: hmac::Tag,
+}
+
+impl Invitation {
+    fn new(code: &str, expires: i64) -> Result<Self> {
+        if !(8..=64).contains(&code.len())
+            || !code
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
+        {
+            return Err(
+                "invalid jury invitation code: expected 8–64 Telegram start characters".into(),
+            );
+        }
+        let key = hmac::Key::new(hmac::HMAC_SHA256, code.as_bytes());
+        let expected = hmac::sign(&key, code.as_bytes());
+        Ok(Self {
+            expires,
+            key,
+            expected,
+        })
+    }
+
+    fn accepts(&self, candidate: &str, now: i64) -> bool {
+        now < self.expires
+            && candidate.len() <= 64
+            && hmac::verify(&self.key, candidate.as_bytes(), self.expected.as_ref()).is_ok()
+    }
+}
+
+struct Reviewer {
+    user: MockUser,
+    host: Arc<UserHost>,
+    workers: [JoinHandle<()>; 2],
+    live: watch::Sender<()>,
+}
+
+impl Drop for Reviewer {
+    fn drop(&mut self) {
+        for worker in &self.workers {
+            worker.abort();
+        }
+    }
+}
+
+enum Admission {
+    Accepted,
+    Rejected,
+    Limited,
+}
+
+impl Jury {
+    pub fn from_env() -> Result<Option<Self>> {
+        let Some(root) = std::env::var_os("CYNOSURE_JURY_STATE") else {
+            return Ok(None);
+        };
+        let root = PathBuf::from(root);
+        let required = |name| telegram::env_text(name)?.ok_or(name);
+        let path = |name| -> Result<PathBuf> {
+            let path = PathBuf::from(required(name)?);
+            if !path.is_absolute() {
+                return Err(name.into());
+            }
+            Ok(path)
+        };
+        let snapshot = path("CYNOSURE_JURY_SNAPSHOT")?;
+        snapshot::validate(&snapshot)?;
+        let git = path("CYNOSURE_JURY_GIT")?;
+        let archive = path("CYNOSURE_JURY_MEETING_ARCHIVE")?;
+        let mut transcripts = meeting_protocol::load_archive(&archive)?;
+        let member: usize = required("CYNOSURE_JURY_MEETING_INDEX")?.parse()?;
+        if member >= transcripts.len() {
+            return Err("CYNOSURE_JURY_MEETING_INDEX is outside the meeting package".into());
+        }
+        let transcript = transcripts.remove(member);
+        let invitation = telegram::env_text("CYNOSURE_JURY_CODE")?
+            .filter(|code| !code.is_empty())
+            .map(|code| -> Result<_> {
+                let expires = OffsetDateTime::parse(&required("CYNOSURE_JURY_EXPIRES")?, &Rfc3339)?;
+                let cutoff = OffsetDateTime::parse("2026-12-16T00:00:00+03:00", &Rfc3339)?;
+                if expires > cutoff {
+                    return Err(
+                        "jury invitation must expire by the end of 15 December (Moscow)".into(),
+                    );
+                }
+                Invitation::new(&code, expires.unix_timestamp())
+            })
+            .transpose()?;
+        let hourly = required("CYNOSURE_JURY_CALLS_PER_HOUR")?.parse()?;
+        let model = OpenAiThink::new(
+            "https://openrouter.ai/api/v1",
+            &required("CYNOSURE_LLM_MODEL")?,
+            Some(&required("CYNOSURE_LLM_API_KEY")?),
+        )?;
+        let token =
+            telegram::configured_token()?.ok_or("jury demo requires a Telegram token source")?;
+        let bot = bot::Bot::production(&token, &required("CYNOSURE_PUBLIC_ORIGIN")?)?;
+        let state = State::open(root, snapshot, git, model, hourly, invitation, transcript)?;
+        Ok(Some(Self {
+            state: Arc::new(state),
+            bot,
+        }))
+    }
+
+    pub(crate) fn state(&self) -> Arc<State> {
+        self.state.clone()
+    }
+
+    pub fn team_model(&self) -> OpenAiThink {
+        self.state.model.clone()
+    }
+
+    pub async fn run(self) {
+        self.bot.run(&self.state).await;
+    }
+}
+
+impl State {
+    fn open(
+        root: PathBuf,
+        snapshot: PathBuf,
+        git: PathBuf,
+        model: OpenAiThink,
+        hourly: u32,
+        invitation: Option<Invitation>,
+        transcript: meeting_protocol::Transcript,
+    ) -> Result<Self> {
+        if !root.is_absolute() || hourly == 0 || !git.is_file() {
+            return Err("jury requires an absolute state directory, a Git executable and a positive hourly limit".into());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&root)?;
+            let meta = std::fs::symlink_metadata(&root)?;
+            if !meta.is_dir() || meta.permissions().mode() & 0o077 != 0 {
+                return Err("jury state directory must be private (0700)".into());
+            }
+        }
+        let root = root.canonicalize()?;
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(root.join("lock"))?;
+        lock.try_lock()?;
+        let database = root.join("registry.sqlite");
+        let generations = root.join("copies");
+        std::fs::create_dir_all(&generations)?;
+        let conn = connect(&database)?;
+        conn.execute_batch("
+            CREATE TABLE IF NOT EXISTS reviewer (
+                telegram INTEGER PRIMARY KEY,
+                generation TEXT NOT NULL
+            ) STRICT;
+            CREATE TABLE IF NOT EXISTS invite_attempt (
+                telegram INTEGER NOT NULL,
+                at INTEGER NOT NULL
+            ) STRICT;
+            CREATE INDEX IF NOT EXISTS invite_by_user ON invite_attempt(telegram, at);
+            CREATE TABLE IF NOT EXISTS call_budget (actor TEXT NOT NULL, at INTEGER NOT NULL) STRICT;
+            CREATE INDEX IF NOT EXISTS budget_by_actor ON call_budget(actor, at);
+            CREATE TABLE IF NOT EXISTS telegram_cursor (
+                singleton INTEGER PRIMARY KEY CHECK (singleton=1),
+                offset INTEGER NOT NULL
+            ) STRICT;
+            INSERT OR IGNORE INTO telegram_cursor VALUES (1,0);
+        ")?;
+        // Interrupted provisioning and previous reset generations are unreachable.
+        for entry in std::fs::read_dir(&generations)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir()
+                && let Some(name) = entry
+                    .file_name()
+                    .to_str()
+                    .filter(|name| Uuid::parse_str(name).is_ok())
+                && !conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM reviewer WHERE generation=?1)",
+                    [name],
+                    |row| row.get::<_, bool>(0),
+                )?
+            {
+                std::fs::remove_dir_all(entry.path())?;
+            }
+        }
+        Ok(Self {
+            database,
+            generations,
+            snapshot,
+            git,
+            model,
+            hourly,
+            invitation,
+            transcript,
+            active: Mutex::default(),
+            _lock: lock,
+        })
+    }
+
+    fn admit(&self, id: i64, code: &str, now: i64) -> Result<Admission> {
+        let mut active = self.active.lock().expect("jury reviewer lock");
+        let mut conn = connect(&self.database)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "DELETE FROM invite_attempt WHERE at <= ?1",
+            [now - INVITE_WINDOW],
+        )?;
+        let count: u32 = tx.query_row(
+            "SELECT count(*) FROM invite_attempt WHERE telegram=?1",
+            [id],
+            |row| row.get(0),
+        )?;
+        if count >= INVITE_ATTEMPTS {
+            return Ok(Admission::Limited);
+        }
+        if !self
+            .invitation
+            .as_ref()
+            .is_some_and(|code_config| code_config.accepts(code, now))
+        {
+            tx.execute(
+                "INSERT INTO invite_attempt VALUES (?1,?2)",
+                params![id, now],
+            )?;
+            tx.commit()?;
+            return Ok(Admission::Rejected);
+        }
+        if generation(&tx, id)?.is_none() {
+            let (generation, reviewer, start) = self.copy(id)?;
+            tx.execute(
+                "INSERT INTO reviewer VALUES (?1,?2)",
+                params![id, generation],
+            )?;
+            tx.commit()?;
+            active.insert(id, reviewer);
+            let _ = start.send(true);
+        }
+        Ok(Admission::Accepted)
+    }
+
+    fn reset(&self, id: i64) -> Result<bool> {
+        let mut active = self.active.lock().expect("jury reviewer lock");
+        let conn = connect(&self.database)?;
+        if generation(&conn, id)?.is_none() {
+            return Ok(false);
+        }
+        let (generation, reviewer, start) = self.copy(id)?;
+        conn.execute(
+            "UPDATE reviewer SET generation=?2 WHERE telegram=?1",
+            params![id, generation],
+        )?;
+        active.insert(id, reviewer);
+        let _ = start.send(true);
+        Ok(true)
+    }
+
+    fn copy(&self, id: i64) -> Result<(String, Reviewer, watch::Sender<bool>)> {
+        let generation = Uuid::new_v4().to_string();
+        let directory = tempfile::Builder::new()
+            .prefix(&generation)
+            .rand_bytes(0)
+            .tempdir_in(&self.generations)?;
+        let temp_db = directory.path().join("demo.sqlite");
+        std::fs::copy(&self.snapshot, &temp_db)?;
+        connect(&temp_db)?.execute(
+            "UPDATE mail_decision_scope SET scope=lower(hex(randomblob(16))) WHERE singleton=1",
+            [],
+        )?;
+        let (reviewer, start) = self.open_reviewer(id, &generation)?;
+        let _ = directory.keep();
+        Ok((generation, reviewer, start))
+    }
+
+    fn open_reviewer(&self, id: i64, generation: &str) -> Result<(Reviewer, watch::Sender<bool>)> {
+        let database = self.generations.join(generation).join("demo.sqlite");
+        let storage = UserStorage::new(database, Arc::new(DemoClock::fixed_rfc3339(DEMO_START)?))?;
+        let storage = demo_starters::configure_jury(storage, &self.git)?;
+        let model = Arc::new(self.model.clone().with_observer(model::observer(
+            self.database.clone(),
+            id.to_string(),
+            self.hourly,
+        )));
+        let host = UserHost::open_jury_demo(
+            &storage,
+            model.clone(),
+            |reader| {
+                let think = Arc::new(MemoryThink::open(model, reader, MAX_STEPS)?);
+                Ok(meeting_protocol::ground_meeting_steps(think))
+            },
+            MAX_STEPS,
+        )?;
+        let user = MockUser::new(format!("jury:{id}:{generation}"), host.clone())
+            .with_time_zone(ZONE.into())?;
+        let (start, mut ready) = watch::channel(false);
+        let mut chat_ready = ready.clone();
+        let (live, _) = watch::channel(());
+        let workers = [
+            tokio::spawn({
+                let host = host.clone();
+                async move {
+                    if ready.wait_for(|open| *open).await.is_ok() {
+                        host.drive().await;
+                    }
+                }
+            }),
+            tokio::spawn({
+                let host = host.clone();
+                async move {
+                    if chat_ready.wait_for(|open| *open).await.is_ok() {
+                        host.drive_chat_replies().await;
+                    }
+                }
+            }),
+        ];
+        Ok((
+            Reviewer {
+                user,
+                host,
+                workers,
+                live,
+            },
+            start,
+        ))
+    }
+
+    fn resolve<T>(&self, id: i64, read: impl FnOnce(&Reviewer) -> T) -> Result<Option<T>> {
+        if id <= 0 {
+            return Ok(None);
+        }
+        let mut active = self.active.lock().expect("jury reviewer lock");
+        if let Some(reviewer) = active.get(&id) {
+            return Ok(Some(read(reviewer)));
+        }
+        let conn = connect(&self.database)?;
+        let Some(generation) = generation(&conn, id)? else {
+            return Ok(None);
+        };
+        let (reviewer, start) = self.open_reviewer(id, &generation)?;
+        let value = read(&reviewer);
+        active.insert(id, reviewer);
+        let _ = start.send(true);
+        Ok(Some(value))
+    }
+
+    pub(crate) fn user(&self, id: u64) -> Result<Option<(MockUser, watch::Receiver<()>)>> {
+        let Ok(id) = i64::try_from(id) else {
+            return Ok(None);
+        };
+        self.resolve(id, |reviewer| {
+            (reviewer.user.clone(), reviewer.live.subscribe())
+        })
+    }
+
+    fn offset(&self) -> Result<i64> {
+        Ok(connect(&self.database)?
+            .query_row("SELECT offset FROM telegram_cursor", [], |row| row.get(0))?)
+    }
+
+    fn advance(&self, offset: i64) -> Result<()> {
+        connect(&self.database)?.execute("UPDATE telegram_cursor SET offset=?1", [offset])?;
+        Ok(())
+    }
+}
+
+fn generation(conn: &rusqlite::Connection, id: i64) -> Result<Option<String>> {
+    let value = conn
+        .query_row(
+            "SELECT generation FROM reviewer WHERE telegram=?1",
+            [id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    if value
+        .as_ref()
+        .is_some_and(|name| Uuid::parse_str(name).is_err())
+    {
+        return Err("invalid stored reviewer generation".into());
+    }
+    Ok(value)
+}

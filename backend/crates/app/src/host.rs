@@ -84,7 +84,7 @@ pub struct UserStorage {
     pub(crate) todo_waiting: Option<crate::assignment_followup::Scope>,
     calendar_reschedule: bool,
     timed_notice_fixture: bool,
-    authored_workflows: Option<crate::authored_workflows::AuthoredWorkflows>,
+    pub(crate) authored_workflows: Option<crate::authored_workflows::AuthoredWorkflows>,
     pub(crate) demo_starters: bool,
     morning_model: Option<Arc<dyn Think>>,
     #[cfg(unix)]
@@ -404,6 +404,27 @@ impl UserHost {
                 intake: None,
                 diagnose_repeat_visibility: false,
             },
+        )
+    }
+
+    pub(crate) fn open_jury_demo(
+        storage: &UserStorage,
+        model: IngestionModel,
+        build_think: impl FnOnce(MemoryReader) -> Result<Arc<dyn Think>>,
+        max_steps: u32,
+    ) -> Result<Arc<Self>> {
+        Self::assemble(
+            storage,
+            build_think,
+            |_| Ok(()),
+            true,
+            Some(crate::meeting_protocol::Options { worker: None }),
+            Some(IngestionConfig {
+                model,
+                max_steps,
+                intake: None,
+                diagnose_repeat_visibility: false,
+            }),
         )
     }
 

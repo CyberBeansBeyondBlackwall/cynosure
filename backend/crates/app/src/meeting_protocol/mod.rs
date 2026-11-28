@@ -299,6 +299,10 @@ fn open_configured(
     UserHost::open_meeting_protocol(storage, Arc::new(grounding::GroundedThink(think)), options)
 }
 
+pub(crate) fn ground_meeting_steps(think: Arc<dyn Think>) -> Arc<dyn Think> {
+    Arc::new(grounding::MeetingSteps(think))
+}
+
 fn run_id(sequence: u64) -> RunId {
     RunId(format!("{READER}:{sequence}"))
 }

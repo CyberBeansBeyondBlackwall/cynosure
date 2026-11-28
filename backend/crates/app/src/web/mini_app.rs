@@ -35,10 +35,17 @@ pub(super) struct MiniApp {
     key: Arc<hmac::Key>,
     mapping: Arc<HashMap<u64, String>>,
     store: Arc<Mutex<Store>>,
+    jury: Option<Arc<crate::jury::State>>,
     wall_time: Arc<dyn Fn() -> u64 + Send + Sync>,
 }
 
 type Users = Arc<HashMap<String, MockUser>>;
+
+struct Account {
+    name: String,
+    user: MockUser,
+    live: Option<tokio::sync::watch::Receiver<()>>,
+}
 
 #[derive(Default)]
 struct Store {
@@ -60,12 +67,38 @@ impl MiniApp {
             key: Arc::new(init_data::key(token)),
             mapping: Arc::new(mapping),
             store: Arc::default(),
+            jury: None,
             wall_time: Arc::new(|| {
                 SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .map_or(0, |d| d.as_secs())
             }),
         }
+    }
+
+    pub(super) fn enable_jury(&mut self, jury: Arc<crate::jury::State>) {
+        self.jury = Some(jury);
+    }
+
+    fn account(&self, id: u64, users: &Users) -> WebResult<Option<Account>> {
+        if let Some(mapped) = self.mapping.get(&id) {
+            return Ok(users.get(mapped).cloned().map(|user| Account {
+                name: mapped.clone(),
+                user,
+                live: None,
+            }));
+        }
+        let Some(jury) = &self.jury else {
+            return Ok(None);
+        };
+        Ok(jury
+            .user(id)
+            .map_err(|_| unavailable())?
+            .map(|(user, live)| Account {
+                name: format!("jury:{id}"),
+                user,
+                live: Some(live),
+            }))
     }
 
     pub(super) fn all_mapped_users(&self, provisioned: impl Fn(&str) -> bool) -> bool {
@@ -149,11 +182,7 @@ async fn exchange(
     let Json(Exchange { init_data }) = json?;
     let now = (app.wall_time)();
     let proof = init_data::verify(&app.key, &init_data, now).ok_or_else(denied)?;
-    let user = app
-        .mapping
-        .get(&proof.telegram_id)
-        .filter(|id| users.contains_key(*id))
-        .ok_or_else(denied)?;
+    let account = app.account(proof.telegram_id, &users)?.ok_or_else(denied)?;
     let mut store = app.store.lock().map_err(|_| unavailable())?;
     store.redeemed.retain(|_, expires| *expires >= now);
     store.sessions.retain(|_, session| session.expires > now);
@@ -167,7 +196,7 @@ async fn exchange(
             .and_then(|id| store.sessions.get(id))
             .ok_or_else(denied)?;
         if session.proof != proof.hash
-            || session.user != *user
+            || session.user != account.name
             || session.telegram_id != proof.telegram_id
         {
             return Err(denied());
@@ -204,7 +233,7 @@ async fn exchange(
         id,
         Session {
             telegram_id: proof.telegram_id,
-            user: user.clone(),
+            user: account.name,
             expires: now.saturating_add(SESSION_TTL),
             proof: proof.hash,
         },
@@ -222,23 +251,24 @@ async fn authenticate(
     next: Next,
 ) -> Response {
     let now = (app.wall_time)();
-    let Some((user, remaining)) = cookie(request.headers()).and_then(|id| {
+    let Some((id, name, remaining)) = cookie(request.headers()).and_then(|id| {
         let store = app.store.lock().ok()?;
         let session = store.sessions.get(id)?;
         let remaining = session
             .expires
             .checked_sub(now)
             .filter(|remaining| *remaining > 0)?;
-        let mapped = app
-            .mapping
-            .get(&session.telegram_id)
-            .filter(|id| **id == session.user)?;
-        Some((users.get(mapped)?.clone(), remaining))
+        Some((session.telegram_id, session.user.clone(), remaining))
     }) else {
         return denied().into_response();
     };
+    let account = match app.account(id, &users) {
+        Ok(Some(account)) if account.name == name => account,
+        Ok(_) => return denied().into_response(),
+        Err(err) => return err.into_response(),
+    };
     let deadline = tokio::time::Instant::now() + Duration::from_secs(remaining);
-    request.extensions_mut().insert(user);
+    request.extensions_mut().insert(account.user);
     let response = next.run(request).await;
     // A client cannot keep either event stream open beyond session expiry.
     if response
@@ -247,9 +277,19 @@ async fn authenticate(
         .is_some_and(|h| h == "text/event-stream")
     {
         let (parts, body) = response.into_parts();
-        let stream = body
-            .into_data_stream()
-            .take_until(tokio::time::sleep_until(deadline));
+        let stream = body.into_data_stream().take_until(async move {
+            let reset = async {
+                if let Some(mut live) = account.live {
+                    let _ = live.changed().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            };
+            tokio::select! {
+                _ = tokio::time::sleep_until(deadline) => (),
+                _ = reset => (),
+            }
+        });
         return Response::from_parts(parts, Body::from_stream(stream));
     }
     response

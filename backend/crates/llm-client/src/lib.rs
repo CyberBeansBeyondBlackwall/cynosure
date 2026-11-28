@@ -29,6 +29,7 @@ mod wire;
 
 use cynosure_contract::{
     ContractFuture,
+    channel::InvocationRef,
     think::{Think, ThinkRequest},
     types::Value,
 };
@@ -86,6 +87,8 @@ pub enum ThinkError {
     FinalRejected,
     #[error("invalid memory tool call")]
     InvalidToolCall,
+    #[error("hourly model call limit reached")]
+    HourlyLimit,
     #[error("invalid model step budget")]
     InvalidStepBudget,
     #[error("model requested tools on the final step")]
@@ -128,6 +131,7 @@ impl ThinkError {
             Self::FinalRejected => "final_rejected",
             Self::InvalidToolCall => "invalid_tool_call",
             Self::InvalidStepBudget => "invalid_step_budget",
+            Self::HourlyLimit => "hourly_limit",
             Self::StepLimit => "step_limit",
             Self::MemoryRead => "memory_read",
             Self::MemoryResultTooLarge => "memory_result_too_large",
@@ -135,6 +139,11 @@ impl ThinkError {
             Self::ToolWorker => "tool_worker",
         }
     }
+}
+
+/// Host policy for each actual provider request, including tool turns.
+pub trait CallObserver: Send + Sync {
+    fn start(&self, invocation: &InvocationRef, model: &str) -> Result<(), ThinkError>;
 }
 
 /// Reusable provider adapter. Construct only from trusted host configuration,
@@ -145,6 +154,7 @@ pub struct OpenAiThink {
     endpoint: Url,
     authorization: Option<HeaderValue>,
     model: String,
+    observer: Option<std::sync::Arc<dyn CallObserver>>,
 }
 
 impl OpenAiThink {
@@ -178,20 +188,33 @@ impl OpenAiThink {
             endpoint,
             authorization,
             model: model.to_owned(),
+            observer: None,
         })
+    }
+
+    pub fn with_observer(mut self, observer: std::sync::Arc<dyn CallObserver>) -> Self {
+        self.observer = Some(observer);
+        self
     }
 
     async fn complete(&self, request: ThinkRequest) -> Result<Value, ThinkError> {
         let body = wire::request(&self.model, &request)?;
-        let (sse, body) = self.send(body).await?;
+        let (sse, body) = self.send(&request.invocation, body).await?;
         let content = wire::content(sse, &body)?;
         schema::decode(&request.spec.response, &content)
     }
 
-    async fn send(&self, body: serde_json::Value) -> Result<(bool, Vec<u8>), ThinkError> {
+    async fn send(
+        &self,
+        invocation: &InvocationRef,
+        body: serde_json::Value,
+    ) -> Result<(bool, Vec<u8>), ThinkError> {
         let mut post = self.http.post(self.endpoint.clone()).json(&body);
         if let Some(auth) = &self.authorization {
             post = post.header(reqwest::header::AUTHORIZATION, auth.clone());
+        }
+        if let Some(observer) = &self.observer {
+            observer.start(invocation, &self.model)?;
         }
         transport::read(post).await
     }
@@ -231,7 +254,7 @@ impl ModelStep for OpenAiThink {
                 mode,
                 context.mail && mode == ToolMode::Allow,
             )?;
-            let (sse, body) = self.send(body).await?;
+            let (sse, body) = self.send(&request.invocation, body).await?;
             if sse {
                 return Err(ThinkError::InvalidResponse);
             }

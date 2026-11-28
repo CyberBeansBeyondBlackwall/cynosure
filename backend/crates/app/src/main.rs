@@ -5,7 +5,7 @@ use cynosure_app::{manager::ManagerProfile, triage::OfflineThink};
 use cynosure_llm_client::{ConfiguredThink, MemoryThink, chatgpt_login};
 use tokio::net::TcpListener;
 
-const USAGE: &str = "Usage: cynosure-app [--port PORT] [--profile FILE | [--db PATH] [--user ID]] [--today RFC3339] [--assets DIR] [--triage | --offline-triage] [--chat-replies] [--profile-git ABSOLUTE_PATH]\n       cynosure-app api-types [--check PATH | --write PATH]\n       cynosure-app chatgpt-login [--help]\n       cynosure-app import-demo ARCHIVE (--db PATH | --profile FILE)\n       cynosure-app eval-email-triage --live-chatgpt ARCHIVE";
+const USAGE: &str = "Usage: cynosure-app [--port PORT] [--profile FILE | [--db PATH] [--user ID]] [--today RFC3339] [--assets DIR] [--triage | --offline-triage] [--chat-replies] [--profile-git ABSOLUTE_PATH]\n       cynosure-app api-types [--check PATH | --write PATH]\n       cynosure-app jury-snapshot REPLAY_DB SNAPSHOT_DB\n       cynosure-app chatgpt-login [--help]\n       cynosure-app import-demo ARCHIVE (--db PATH | --profile FILE)\n       cynosure-app eval-email-triage --live-chatgpt ARCHIVE";
 const LOGIN_USAGE: &str = "Usage: cynosure-app chatgpt-login [--help]";
 const MEMORY_THINK_MAX_STEPS: u32 = 4;
 
@@ -51,6 +51,16 @@ async fn main() -> Result<()> {
                     "email triage evaluation found safety violations or incomplete coverage".into(),
                 );
             }
+            return Ok(());
+        }
+        Some("jury-snapshot") => {
+            args.next();
+            let input = args.next().ok_or(USAGE)?;
+            let output = args.next().ok_or(USAGE)?;
+            if args.next().is_some() {
+                return Err(USAGE.into());
+            }
+            cynosure_app::jury::prepare_snapshot(input.as_ref(), output.as_ref())?;
             return Ok(());
         }
         Some("import-demo") => {
@@ -186,7 +196,13 @@ async fn main() -> Result<()> {
             "--offline-triage requires --profile and cannot be combined with --triage".into(),
         );
     }
-    let model = if offline {
+    let jury = cynosure_app::jury::Jury::from_env()?;
+    if offline && jury.is_some() {
+        return Err("jury mode cannot use offline triage".into());
+    }
+    let model = if let Some(jury) = &jury {
+        Some(ConfiguredThink::OpenAi(jury.team_model()))
+    } else if offline {
         None
     } else {
         std::env::var_os("CYNOSURE_LLM_PROVIDER")
@@ -199,7 +215,10 @@ async fn main() -> Result<()> {
     if chat_replies && model.is_none() {
         return Err("--chat-replies requires an explicitly configured Think provider and cannot use offline triage".into());
     }
-    let web = WebConfig::from_env(port)?;
+    let mut web = WebConfig::from_env(port)?;
+    if let Some(jury) = &jury {
+        web = web.with_jury(jury)?;
+    }
     let (storage, user) = if let Some(path) = profile {
         let profile = ManagerProfile::load(path.as_ref())?;
         let user = profile.id().to_owned();
@@ -263,7 +282,12 @@ async fn main() -> Result<()> {
     if let Ok(zone) = std::env::var("CYNOSURE_USER_TIME_ZONE") {
         user = user.with_time_zone(zone)?;
     }
-    let result = axum::serve(listener, web.router(user, assets)?).await;
+    let router = web.router(user, assets)?;
+    let jury_worker = jury.map(|jury| tokio::spawn(jury.run()));
+    let result = axum::serve(listener, router).await;
+    if let Some(jury_worker) = jury_worker {
+        jury_worker.abort();
+    }
     worker.abort();
     if let Some(worker) = chat_worker {
         worker.abort();

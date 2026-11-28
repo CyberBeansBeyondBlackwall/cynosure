@@ -1,0 +1,242 @@
+use std::time::Duration;
+
+use reqwest::{Client, Url};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::{Admission, State, now};
+use crate::{Result, meeting_protocol};
+
+const RESET: &str = "Сбросить демо";
+const HELP: &str = "Как пользоваться";
+const PROTOCOL: &str = "Протокол встречи";
+const GUIDE: &str = "Cynosure — помощник руководителя. В демо работают настоящие модели на данных организаторов. Вы начинаете утром 10 декабря.
+
+• Ответьте на решение и попробуйте «изменить». Откройте человека, встречу, задачу и «Сдвинет ещё 4 дела».
+• Ответьте на вопрос об автоматизации или напишите в Cynosure «Сообщай мне сразу о письмах от Павлова».
+• В Cynosure доступны /задачи, /день и /сценарии. Для черновика из готового пакета отправьте боту «Протокол встречи».
+• «Сбросить демо» вернёт вашу копию к началу.";
+
+pub(super) struct Bot {
+    client: Client,
+    endpoint: Url,
+    app: String,
+}
+
+#[derive(Deserialize)]
+struct Reply<T> {
+    ok: bool,
+    result: Option<T>,
+}
+
+#[derive(Deserialize)]
+struct Update {
+    update_id: i64,
+    message: Option<Message>,
+}
+
+#[derive(Deserialize)]
+struct Message {
+    chat: Chat,
+    from: Option<Sender>,
+    text: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Chat {
+    id: i64,
+    #[serde(rename = "type")]
+    kind: String,
+}
+
+#[derive(Deserialize)]
+struct Sender {
+    id: i64,
+    is_bot: bool,
+}
+
+enum Answer {
+    Guide,
+    Reset,
+    Refusal,
+    Protocol,
+    Unavailable,
+}
+
+impl Bot {
+    pub(super) fn production(token: &str, origin: &str) -> Result<Self> {
+        Self::new(
+            Url::parse(&format!("https://api.telegram.org/bot{token}/"))?,
+            origin,
+        )
+    }
+
+    fn new(endpoint: Url, origin: &str) -> Result<Self> {
+        let client = Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .timeout(Duration::from_secs(30))
+            .build()?;
+        Ok(Self {
+            client,
+            endpoint,
+            app: format!("{origin}/telegram/"),
+        })
+    }
+
+    async fn request<T: serde::de::DeserializeOwned>(
+        &self,
+        method: &str,
+        body: Value,
+    ) -> Result<T> {
+        let response = self
+            .client
+            .post(self.endpoint.join(method)?)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|_| "Telegram request failed")?;
+        if !response.status().is_success() {
+            return Err("Telegram returned a non-success HTTP status".into());
+        }
+        let reply: Reply<T> = response
+            .json()
+            .await
+            .map_err(|_| "invalid Telegram reply")?;
+        reply
+            .result
+            .filter(|_| reply.ok)
+            .ok_or_else(|| "Telegram rejected the request".into())
+    }
+
+    fn keyboard(&self) -> Value {
+        json!({
+            "resize_keyboard": true,
+            "keyboard": [
+                [{"text": "Открыть Cynosure", "web_app": {"url": self.app}}],
+                [{"text": RESET}, {"text": HELP}]
+            ]
+        })
+    }
+
+    async fn send(&self, id: i64, text: &str, keyboard: bool) -> Result<()> {
+        let mut message = json!({"chat_id":id, "text":text});
+        if keyboard {
+            message["reply_markup"] = self.keyboard();
+        }
+        self.request::<Value>("sendMessage", message).await?;
+        Ok(())
+    }
+
+    async fn accept_update(&self, state: &State, update: Update) -> Result<()> {
+        let Some(message) = update.message else {
+            return Ok(());
+        };
+        let Some(sender) = message.from else {
+            return Ok(());
+        };
+        if message.chat.kind != "private"
+            || sender.is_bot
+            || sender.id != message.chat.id
+            || sender.id <= 0
+        {
+            return Ok(());
+        }
+        let Some(text) = message.text.as_deref().map(str::trim) else {
+            return Ok(());
+        };
+        let id = sender.id;
+        let answer = match self.handle(state, id, text).await {
+            Ok(answer) => answer,
+            Err(_) => {
+                eprintln!("jury Telegram action failed");
+                Some(Answer::Unavailable)
+            }
+        };
+        let Some(answer) = answer else { return Ok(()) };
+        let (text, keyboard) = match answer {
+            Answer::Guide => (GUIDE, true),
+            Answer::Reset => (
+                "Ваше демо сброшено до утра 10 декабря. Откройте Cynosure заново.",
+                true,
+            ),
+            Answer::Refusal => ("Доступ не предоставлен.", false),
+            Answer::Protocol => ("Готовлю черновик протокола. Он появится в Cynosure.", true),
+            Answer::Unavailable => ("Демо временно недоступно. Попробуйте ещё раз позже.", false),
+        };
+        if self.send(id, text, keyboard).await.is_err() {
+            eprintln!("jury Telegram reply could not be delivered");
+        }
+        Ok(())
+    }
+
+    async fn handle(&self, state: &State, id: i64, text: &str) -> Result<Option<Answer>> {
+        match text {
+            RESET => {
+                return Ok(Some(if state.reset(id)? {
+                    Answer::Reset
+                } else {
+                    Answer::Refusal
+                }));
+            }
+            HELP | "/start" => {
+                return Ok(Some(if state.resolve(id, |_| ())?.is_some() {
+                    Answer::Guide
+                } else {
+                    Answer::Refusal
+                }));
+            }
+            PROTOCOL | "/протокол" => {
+                let Some(host) = state.resolve(id, |reviewer| reviewer.host.clone())? else {
+                    return Ok(Some(Answer::Refusal));
+                };
+                meeting_protocol::meeting_ended(&host, &state.transcript).await?;
+                return Ok(Some(Answer::Protocol));
+            }
+            _ => (),
+        }
+        let code = text.strip_prefix("/start ").map_or(text, str::trim);
+        Ok(match state.admit(id, code, now())? {
+            Admission::Accepted => Some(Answer::Guide),
+            Admission::Rejected => Some(Answer::Refusal),
+            Admission::Limited => None,
+        })
+    }
+
+    pub(super) async fn run(&self, state: &State) {
+        loop {
+            if self.poll(state).await.is_err() {
+                eprintln!("jury Telegram polling failed");
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        }
+    }
+
+    async fn poll(&self, state: &State) -> Result<()> {
+        let offset = state.offset()?;
+        let updates: Vec<Update> = self
+            .request(
+                "getUpdates",
+                json!({
+                    "offset":offset, "timeout":20, "limit":32, "allowed_updates":["message"],
+                }),
+            )
+            .await?;
+        for update in updates {
+            if update.update_id < state.offset()? {
+                continue;
+            }
+            let next = update
+                .update_id
+                .checked_add(1)
+                .ok_or("invalid Telegram update ID")?;
+            self.accept_update(state, update).await?;
+            state.advance(next)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

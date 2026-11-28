@@ -161,27 +161,36 @@ pub(crate) fn configure(mut storage: UserStorage) -> Result<UserStorage> {
             ]
             .into(),
         )?);
-    Ok(storage.with_authored_workflows(AuthoredWorkflows::new(
-        ACTOR.into(),
-        Arc::new(versions()?),
-        |_| Registry {
-            capabilities: [key(TRIAGE), key(MOVE), schedule_key()]
-                .into_iter()
-                .map(|key| {
-                    (
-                        key,
-                        Capability {
-                            effect: Effect::Ordinary,
-                            approval_supported: false,
-                            slot_command_supported: false,
-                            wait: None,
-                        },
-                    )
-                })
-                .collect(),
-            ..Registry::default()
-        },
-    )))
+    let workflows = AuthoredWorkflows::new(ACTOR.into(), Arc::new(versions()?), |_| Registry {
+        capabilities: [key(TRIAGE), key(MOVE), schedule_key()]
+            .into_iter()
+            .map(|key| {
+                (
+                    key,
+                    Capability {
+                        effect: Effect::Ordinary,
+                        approval_supported: false,
+                        slot_command_supported: false,
+                        wait: None,
+                    },
+                )
+            })
+            .collect(),
+        ..Registry::default()
+    });
+    Ok(storage.with_authored_workflows(workflows))
+}
+
+#[cfg(unix)]
+pub(crate) fn configure_jury(storage: UserStorage, git: &Path) -> Result<UserStorage> {
+    let repo = Arc::new(storage.open_workflow_repo(git)?);
+    let mut storage = configure(storage)?;
+    let workflows = storage
+        .authored_workflows
+        .take()
+        .expect("starter configuration installed");
+    storage.preference_repo = Some(repo.clone());
+    Ok(storage.with_authored_workflows(workflows.with_chat_repo(repo)))
 }
 
 pub(crate) async fn accept(host: &UserHost) -> Result<()> {

@@ -104,6 +104,15 @@ impl WebConfig {
         })
     }
 
+    pub fn with_jury(mut self, jury: &crate::jury::Jury) -> crate::Result<Self> {
+        let app = self
+            .telegram
+            .as_mut()
+            .ok_or("jury requires Telegram Mini App configuration")?;
+        app.enable_jury(jury.state());
+        Ok(self)
+    }
+
     pub fn listen_addr(&self) -> SocketAddr {
         self.listen
     }

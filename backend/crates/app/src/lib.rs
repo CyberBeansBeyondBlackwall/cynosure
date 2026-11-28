@@ -10,6 +10,7 @@ pub mod chat;
 pub mod demo_import;
 mod demo_starters;
 mod host;
+pub mod jury;
 pub mod mail;
 mod mail_rule;
 #[cfg(unix)]

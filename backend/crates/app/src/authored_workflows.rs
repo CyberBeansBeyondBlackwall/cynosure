@@ -72,6 +72,50 @@ impl AuthoredWorkflows {
     }
 }
 
+#[cfg(unix)]
+struct LocalAndStarterVersions {
+    local: Arc<crate::workflow_repo::WorkflowRepo>,
+    starters: Arc<dyn WorkflowVersions>,
+}
+
+#[cfg(unix)]
+impl WorkflowVersions for LocalAndStarterVersions {
+    fn exact(&self, version: &WorkflowVersion) -> Result<Option<WorkflowSnapshot>> {
+        if let Some(starter) = self.starters.exact(version)? {
+            return Ok(Some(starter));
+        }
+        self.local.exact(version)
+    }
+}
+
+#[cfg(unix)]
+impl AuthoredWorkflows {
+    pub(crate) fn with_chat_repo(mut self, repo: Arc<crate::workflow_repo::WorkflowRepo>) -> Self {
+        use cynosure_flow_executor::checker::{Capability, Effect};
+        self.chat_mail = true;
+        self.repo = Some(repo.clone());
+        self.versions = Arc::new(LocalAndStarterVersions {
+            local: repo,
+            starters: self.versions,
+        });
+        let review = self.review;
+        self.review = Arc::new(move |snapshot| {
+            let mut registry = review(snapshot);
+            registry.capabilities.insert(
+                crate::host::notification_node(),
+                Capability {
+                    effect: Effect::Ordinary,
+                    approval_supported: false,
+                    slot_command_supported: false,
+                    wait: None,
+                },
+            );
+            registry
+        });
+        self
+    }
+}
+
 pub(crate) struct Installed {
     pub(crate) config: AuthoredWorkflows,
     pub(crate) plugins: BTreeMap<String, PluginRegistration>,
