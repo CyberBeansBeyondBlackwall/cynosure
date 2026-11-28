@@ -262,6 +262,7 @@ async fn main() -> Result<()> {
     };
     let storage = storage.with_meeting_worker_from_env()?;
     let zone = std::env::var("CYNOSURE_USER_TIME_ZONE").unwrap_or_else(|_| "UTC".into());
+    let storage = storage.with_chat_time_zone(zone.parse()?);
     let host = if let Some(jury) = &jury {
         jury.open_team(storage, user.clone(), zone.clone(), chat_replies)?
     } else if triage || offline {

@@ -8,6 +8,7 @@ import type {
   ChatDay,
   ChatLink,
   ChatMessage,
+  ChatWidget,
   DecisionPage,
   EntityProfile,
   MailNoticeLetter,
@@ -394,6 +395,16 @@ export function mountChat(
       ? h("div", [widget, hiddenNote(selected.hidden)])
       : widget;
   }
+  const currentTasks = (id: string) =>
+    h("div", [
+      taskWidget(id),
+      ...(todos?.overflow ? [overflowNote(todos.overflow)] : []),
+    ]);
+  const currentLists = (id: string) =>
+    h("section.chat-section", [
+      sectionTitle("Списки", "task"),
+      ...todoLists(shownTodos(), todoActions(id)),
+    ]);
   function jumpTodo() {
     const widgets = thread?.querySelectorAll<HTMLElement>("[data-todo=tasks]");
     const latest = widgets?.[widgets.length - 1];
@@ -1668,7 +1679,79 @@ export function mountChat(
     if (body.kind === "service") return plain(scenarioServiceText(body.text));
     if (body.kind === "assistant") return plain(body.text);
     if (body.kind === "contact") return body.name;
+    if (body.kind === "widget") {
+      switch (body.widget.kind) {
+        case "day":
+          return dayTitle(body.widget.day);
+        case "tasks":
+          return "Задачи";
+        case "lists":
+          return "Списки";
+        case "entity":
+          return body.widget.label;
+        case "scenarios":
+          return "Сценарии";
+      }
+    }
     return body.kind === "morning" ? "Утренняя сводка" : "Решения";
+  }
+  function dayTitle(day: ChatDay) {
+    const label = new Intl.DateTimeFormat("ru", {
+      dateStyle: "long",
+      timeZone: "UTC",
+    }).format(new Date(`${day.date}T00:00:00Z`));
+    return `День · ${label}`;
+  }
+  function currentScenarios(name?: string | null) {
+    return h("section.chat-section", [
+      sectionTitle(name ? "Сценарий" : "Сценарии", "assistant"),
+      ...scenarioList(
+        name ? scenarios?.filter((change) => change.name === name) : scenarios,
+        scenarioError,
+        openScenario,
+        now(),
+        calendar,
+      ),
+    ]);
+  }
+  function widgetReply(widget: ChatWidget, id: string): VNode {
+    switch (widget.kind) {
+      case "day":
+        return dayCommandView(
+          { ok: true, value: widget.day },
+          (details) => void openMeeting(details),
+          dayTitle(widget.day),
+        );
+      case "tasks":
+        return currentTasks(id);
+      case "lists":
+        return currentLists(id);
+      case "scenarios":
+        return currentScenarios(widget.name);
+      case "entity": {
+        const { label, profile } = widget;
+        return h("section.chat-section", [
+          sectionTitle("Профиль"),
+          h("p", [
+            entityLink(
+              label,
+              false,
+              () =>
+                void openEntity({
+                  id: profile.entity,
+                  label,
+                  context: profile.context,
+                  focus: profile.focus,
+                  heading: {
+                    timeZone: zone,
+                    note: profile.note ?? undefined,
+                  },
+                }),
+            ),
+          ]),
+        ]);
+      }
+    }
   }
   function messageView(message: ChatMessage) {
     const { id } = message;
@@ -1828,22 +1911,12 @@ export function mountChat(
       case "contact":
         content = contactView(body);
         break;
+      case "widget":
+        content = widgetReply(body.widget, id);
+        break;
     }
-    if (todoCommand)
-      content = h("div", [
-        taskWidget(id),
-        ...(todos?.overflow ? [overflowNote(todos.overflow)] : []),
-      ]);
-    if (listCommand)
-      content = h("section.chat-section", [
-        sectionTitle("Списки", "task"),
-        ...todoLists(shownTodos(), todoActions(id)),
-      ]);
-    if (dayCommand)
-      content = dayCommandView(
-        days.get(id),
-        (details) => void openMeeting(details),
-      );
+    if (todoCommand) content = currentTasks(id);
+    if (listCommand) content = currentLists(id);
     if (workCommand)
       content = workView(
         workReports.get(id),
@@ -1851,17 +1924,7 @@ export function mountChat(
         openWork,
         () => void loadWork(id, true),
       );
-    if (scenarioCommand)
-      content = h("section.chat-section", [
-        sectionTitle("Сценарии", "assistant"),
-        ...scenarioList(
-          scenarios,
-          scenarioError,
-          openScenario,
-          now(),
-          calendar,
-        ),
-      ]);
+    if (scenarioCommand) content = currentScenarios();
     if (decisionsCommand) {
       const pending = openDecisionGroups(log.ordered(), (m) =>
         pages(m.body).map(shownDecision),
@@ -1890,7 +1953,10 @@ export function mountChat(
       decisionsCommand;
     const linked = commandWidget ? null : message.reply_to;
     const widget =
-      body.kind === "morning" || body.kind === "decisions" || commandWidget;
+      body.kind === "morning" ||
+      body.kind === "decisions" ||
+      body.kind === "widget" ||
+      commandWidget;
     return h(
       "article.chat-message",
       {

@@ -131,8 +131,20 @@ pub(super) fn show(inputs: &Bindings) -> Result<(ChatBody, Option<String>)> {
 pub(crate) fn day_entries(
     digest: &morning_digest::DigestDay,
 ) -> Result<(Vec<DayEntry>, Vec<DayGroup>)> {
-    let mut meetings = digest
-        .meetings
+    let day = meeting_entries(&digest.meetings)?;
+    let groups = digest
+        .groups
+        .iter()
+        .map(|g| DayGroup {
+            label: g.label.clone(),
+        })
+        .collect::<Vec<_>>();
+    crate::widget_checks::into_result(crate::widget_checks::day_grouping(&day, &groups))?;
+    Ok((day, groups))
+}
+
+pub(super) fn meeting_entries(meetings: &[morning_digest::DigestMeeting]) -> Result<Vec<DayEntry>> {
+    let mut meetings = meetings
         .iter()
         .map(|m| {
             Ok((
@@ -162,15 +174,7 @@ pub(crate) fn day_entries(
             group: meeting.group,
         });
     }
-    let groups = digest
-        .groups
-        .iter()
-        .map(|g| DayGroup {
-            label: g.label.clone(),
-        })
-        .collect::<Vec<_>>();
-    crate::widget_checks::into_result(crate::widget_checks::day_grouping(&day, &groups))?;
-    Ok((day, groups))
+    Ok(day)
 }
 
 fn summary(

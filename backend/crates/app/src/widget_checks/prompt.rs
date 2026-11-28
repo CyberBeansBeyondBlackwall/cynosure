@@ -62,5 +62,13 @@ impl Widget {
 
 /// Append the widget rules and this widget's guidance to a trusted task.
 pub fn for_widget(task: &str, widget: Widget) -> String {
-    format!("{task}\n\n{RULES}\n{}", widget.guidance())
+    for_widgets(task, &[widget])
+}
+
+pub(crate) fn for_widgets(task: &str, widgets: &[Widget]) -> String {
+    let guidance = widgets
+        .iter()
+        .map(|widget| widget.guidance())
+        .collect::<Vec<_>>();
+    format!("{task}\n\n{RULES}\n{}", guidance.join("\n"))
 }

@@ -4,6 +4,7 @@ mod bridge;
 pub(crate) mod mail_notice;
 mod memory_edit;
 mod replies;
+mod reply_widget;
 mod store;
 #[cfg(unix)]
 pub(crate) use store::workflows::AuthoredTurn;

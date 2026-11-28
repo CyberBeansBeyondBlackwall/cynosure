@@ -28,7 +28,7 @@ use serde_json::Value as Json;
 
 use crate::{
     Result,
-    widget_checks::{self, WidgetCheckError},
+    widget_checks::{self, FILLING_ATTEMPTS as CALLS, WidgetCheckError},
 };
 
 pub(crate) const COMPOSE: &str = "compose";
@@ -37,8 +37,6 @@ const MARKER: &str = "cynosure:morning-summary\n";
 /// A parameter of this step only. Low is provisional: the stub model passes
 /// trivially; a live run on the archive must confirm it or raise it.
 pub const EFFORT: Effort = Effort::Low;
-/// Model calls per executor attempt: the first filling and two corrections.
-const CALLS: usize = 3;
 const BACKOFF_MIN: Duration = Duration::from_secs(30);
 const BACKOFF_MAX: Duration = Duration::from_secs(15 * 60);
 
@@ -997,26 +995,12 @@ impl Compose {
             self.state
                 .record(&attempt, usage, "diagnostics", diagnostics.len())?;
             if call + 1 < CALLS {
-                attempt.spec.task = feedback(&task, &filling, &diagnostics);
+                attempt.spec.task = widget_checks::filling_feedback(&task, &filling, &diagnostics);
             }
             last = diagnostics;
         }
         Err(Box::new(WidgetCheckError(last)))
     }
-}
-
-/// The task again with the rejected filling and where it failed.
-fn feedback(task: &str, filling: &Filling, diagnostics: &[WidgetDiagnostic]) -> String {
-    use std::fmt::Write;
-    let mut out = format!(
-        "{task}\n\nYour previous filling failed the widget checks:\n{}\nDiagnostics (pointer into that filling: problem; hint):\n",
-        serde_json::to_string(filling).unwrap_or_default()
-    );
-    for item in diagnostics {
-        let _ = writeln!(out, "- {item}");
-    }
-    out.push_str("Fix exactly those fields and return the whole filling again.");
-    out
 }
 
 /// A deterministic stand-in for the model, for tests and the offline archive

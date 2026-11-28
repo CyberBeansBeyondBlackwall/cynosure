@@ -2,6 +2,7 @@
 use std::sync::Arc;
 use uuid::Uuid;
 
+use chrono::{DateTime, Utc};
 use cynosure_contract::{
     channel::{InvocationId, InvocationRef, RunId},
     chat::*,
@@ -11,7 +12,7 @@ use cynosure_contract::{
 use cynosure_memory_store::MemoryReader;
 use serde_json::{Value as Json, json};
 
-use super::Authority;
+use super::{Authority, reply_widget};
 use crate::{Result, UserHost, api, web_ask};
 
 const WINDOW: u32 = 12;
@@ -78,6 +79,11 @@ pub(super) async fn step_with_authoring_phase(
     let target = target
         .as_ref()
         .map(|m| compact(m, user.reply_to.and_then(|l| l.page)));
+    let scenarios = reply_widget::scenario_candidates(host)?;
+    let zone = host.chat_time_zone;
+    let local_time = DateTime::<Utc>::from_timestamp_millis(user.at_ms.parse()?)
+        .ok_or("invalid chat message time")?
+        .with_timezone(&zone);
     let inputs = [
         ("message".into(), Value::Text(text.clone())),
         (
@@ -87,6 +93,12 @@ pub(super) async fn step_with_authoring_phase(
         (
             "target".into(),
             Value::Text(serde_json::to_string(&target)?),
+        ),
+        ("local_time".into(), Value::Text(local_time.to_rfc3339())),
+        ("time_zone".into(), Value::Text(zone.name().into())),
+        (
+            "scenarios".into(),
+            Value::Text(serde_json::to_string(&scenarios)?),
         ),
     ];
     let task = TASK.to_owned();
@@ -133,14 +145,12 @@ pub(super) async fn step_with_authoring_phase(
         },
         spec: ThinkSpec {
             effort: None,
-            task,
+            task: reply_widget::guidance(&task),
             inputs: inputs
                 .iter()
                 .map(|(key, _): &(String, Value)| (key.clone(), Type::Text))
                 .collect(),
-            response: Type::Record(
-                [("kind".into(), Type::Text), ("value".into(), Type::Text)].into(),
-            ),
+            response: reply_widget::response_type(),
         },
         inputs: inputs.into(),
     };
@@ -156,10 +166,22 @@ pub(super) async fn step_with_authoring_phase(
     }
     #[cfg(unix)]
     let authoring_inputs = request.inputs.clone();
-    let answer = match think.chat(request).await? {
-        ChatAnswer::Reply(answer) => answer,
-        ChatAnswer::Edit(edit) => {
+    let answer = match reply_widget::answer(host, think, request, &scenarios).await? {
+        reply_widget::Reply::Ordinary(ChatAnswer::Reply(answer)) => answer,
+        reply_widget::Reply::Ordinary(ChatAnswer::Edit(edit)) => {
             let output = super::memory_edit::apply(host, user.id, text, edit).await?;
+            host.chat.finish_reply(user.id, at(), None, Some(output))?;
+            return Ok(true);
+        }
+        reply_widget::Reply::Widget(widget) => {
+            host.chat
+                .finish_reply(user.id, at(), None, Some(ChatBody::Widget { widget }))?;
+            return Ok(true);
+        }
+        reply_widget::Reply::InvalidWidget => {
+            let output = ChatBody::Assistant {
+                text: plain("Не удалось показать эти данные. Уточните, пожалуйста, что открыть."),
+            };
             host.chat.finish_reply(user.id, at(), None, Some(output))?;
             return Ok(true);
         }
@@ -312,6 +334,17 @@ fn compact(m: &ChatMessage, only: Option<PageId>) -> Json {
             json!({"kind": if matches!(m.body, ChatBody::Service {..}) {"service"} else {"assistant"}, "text":parts(text)})
         }
         ChatBody::Contact { .. } => json!(m.body),
+        ChatBody::Widget {
+            widget: ChatWidget::Day { day },
+        } => {
+            json!({"kind":"day", "date":day.date, "time_zone":day.time_zone, "day":compact_day(&day.day)})
+        }
+        ChatBody::Widget {
+            widget: ChatWidget::Entity { profile, label },
+        } => {
+            json!({"kind":"entity", "entity":profile.entity, "label":short(label, 120), "focus":profile.focus})
+        }
+        ChatBody::Widget { widget } => json!(widget),
         _ => {
             let pages: Vec<_> = m.body.pages().iter().filter(|p| only.is_none_or(|id| id == p.id)).take(3).map(|p| {
                 json!({"id":p.id, "kind":p.kind, "state":p.state, "question":parts(&p.card.question),
@@ -320,16 +353,26 @@ fn compact(m: &ChatMessage, only: Option<PageId>) -> Json {
             }).collect();
             match &m.body {
                 ChatBody::Morning { date, day, .. } if only.is_none() => {
-                    let day: Vec<_> = day.iter().take(4).map(|entry| match entry {
-                        DayEntry::Meeting {title, start, end, ..} => json!({"title":short(title, 120),"start":short(start, 40),"end":short(end, 40)}),
-                        DayEntry::Free {start, end} => json!({"free":true,"start":short(start, 40),"end":short(end, 40)}),
-                    }).collect();
-                    json!({"kind":"morning", "date":short(date, 40), "day":day, "pages":pages})
+                    json!({"kind":"morning", "date":short(date, 40), "day":compact_day(day), "pages":pages})
                 }
                 _ => json!({"kind":"decisions", "pages":pages}),
             }
         }
     }
+}
+
+fn compact_day(day: &[DayEntry]) -> Vec<Json> {
+    day.iter()
+        .filter_map(|entry| match entry {
+            DayEntry::Meeting {
+                title, start, end, ..
+            } => Some(
+                json!({"title":short(title, 120),"start":short(start, 40),"end":short(end, 40)}),
+            ),
+            DayEntry::Free { .. } => None,
+        })
+        .take(4)
+        .collect()
 }
 
 fn parts(text: &[TextPart]) -> Vec<Json> {
@@ -399,7 +442,11 @@ fn contact(reader: &MemoryReader, id: &EntityId) -> Result<Option<ChatBody>> {
 mod tests {
     use super::*;
     use crate::{DemoClock, NoModel, UserStorage};
-    use cynosure_contract::ContractFuture;
+    use cynosure_contract::{
+        ContractFuture,
+        slot::{Slot, SlotChange},
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct Script<F>(F);
     impl<F> Think for Script<F>
@@ -419,6 +466,205 @@ mod tests {
             ]
             .into(),
         )
+    }
+
+    fn widget_answer(variant: &str, payload: Option<Value>) -> Value {
+        let Value::Record(mut fields) = answer("widget", "") else {
+            unreachable!();
+        };
+        fields.insert(
+            "widget".into(),
+            Value::Optional(Some(Box::new(Value::Sum {
+                variant: variant.into(),
+                payload: payload.map(Box::new),
+            }))),
+        );
+        Value::Record(fields)
+    }
+
+    #[tokio::test]
+    async fn dated_day_reply_retries_with_location_and_publishes_all_matching_meetings()
+    -> Result<()> {
+        let db = tempfile::tempdir()?;
+        let at = "2026-12-10T00:15:00+03:00";
+        let storage = UserStorage::new(
+            db.path().join("chat.sqlite"),
+            Arc::new(DemoClock::fixed_rfc3339(at)?),
+        )?
+        .with_chat_time_zone(chrono_tz::Europe::Moscow);
+        let host = UserHost::open(&storage, Arc::new(NoModel), |_| Ok(()))?;
+        host.memory
+            .put_source("test:calendar", "Synthetic calendar")?;
+        let add = |title: &str, start: &str, end: &str| -> Result<EntityId> {
+            let entity = host.memory.reserve_entity("test", start)?;
+            host.memory.apply_trusted_slot(
+                "test:calendar",
+                SlotChange::Set {
+                    entity: entity.clone(),
+                    name: "meeting".try_into()?,
+                    slot: Slot {
+                        type_id: "Meeting".into(),
+                        value: Value::Record(
+                            [
+                                ("summary".into(), Value::Text(title.into())),
+                                ("start".into(), Value::Time(start.into())),
+                                ("end".into(), Value::Time(end.into())),
+                            ]
+                            .into(),
+                        ),
+                    },
+                },
+            )?;
+            Ok(entity)
+        };
+        let first = add(
+            "Группа",
+            "2026-12-08T23:30:00+03:00",
+            "2026-12-09T00:30:00+03:00",
+        )?;
+        add(
+            "Группа",
+            "2026-12-09T10:00:00+03:00",
+            "2026-12-09T11:00:00+03:00",
+        )?;
+        let tomorrow = add(
+            "Другая дата",
+            "2026-12-10T00:00:00+03:00",
+            "2026-12-10T01:00:00+03:00",
+        )?;
+        let now = DateTime::parse_from_rfc3339(at)?.timestamp_millis();
+        let user = host
+            .chat
+            .send(
+                now,
+                ChatSend {
+                    scenario_revision: None,
+                    text: "Покажи мой календарь за вчера".into(),
+                    reply_to: None,
+                },
+            )?
+            .unwrap();
+        let calls = AtomicUsize::new(0);
+        let model = Script(|request: ThinkRequest| {
+            assert_eq!(request.inputs["local_time"], Value::Text(at.into()));
+            assert_eq!(
+                request.inputs["time_zone"],
+                Value::Text("Europe/Moscow".into())
+            );
+            let meeting = match calls.fetch_add(1, Ordering::Relaxed) {
+                0 => tomorrow.clone(),
+                1 => {
+                    assert!(request.spec.task.contains("/payload/groups/0/meetings/0"));
+                    assert!(
+                        request
+                            .spec
+                            .task
+                            .contains("The selected entity is not a meeting on this date.")
+                    );
+                    first.clone()
+                }
+                _ => panic!("unexpected model call"),
+            };
+            widget_answer(
+                "day",
+                Some(Value::Record(
+                    [
+                        ("date".into(), Value::Text("2026-12-09".into())),
+                        (
+                            "groups".into(),
+                            Value::List(vec![Value::Record(
+                                [
+                                    ("label".into(), Value::Text("Ночная встреча".into())),
+                                    (
+                                        "meetings".into(),
+                                        Value::List(vec![Value::EntityRef(meeting)]),
+                                    ),
+                                ]
+                                .into(),
+                            )]),
+                        ),
+                    ]
+                    .into(),
+                )),
+            )
+        });
+        assert!(step(&host, &model).await?);
+        assert!(!step(&host, &model).await?);
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+        let history = host.chat.history(None, 5)?.messages;
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[1].reply_to.unwrap().message, user.id);
+        let ChatBody::Widget {
+            widget: ChatWidget::Day { day },
+        } = &history[1].body
+        else {
+            panic!("expected a Day widget")
+        };
+        assert_eq!(day.date, "2026-12-09");
+        assert_eq!(day.time_zone, "Europe/Moscow");
+        assert_eq!(day.day_groups[0].label, "Ночная встреча");
+        assert_eq!(
+            day.day
+                .iter()
+                .filter_map(|part| match part {
+                    DayEntry::Meeting { title, group, .. } => Some((title.as_str(), *group)),
+                    DayEntry::Free { .. } => None,
+                })
+                .collect::<Vec<_>>(),
+            [("Группа", Some(0)), ("Группа", None)],
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn invalid_widget_can_fall_back_to_text_and_tasks_use_a_typed_widget() -> Result<()> {
+        let db = tempfile::tempdir()?;
+        let storage =
+            UserStorage::new(db.path().join("chat.sqlite"), Arc::new(DemoClock::Fixed(0)))?;
+        let host = UserHost::open(&storage, Arc::new(NoModel), |_| Ok(()))?;
+        let send = |text: &str| {
+            host.chat.send(
+                0,
+                ChatSend {
+                    scenario_revision: None,
+                    text: text.into(),
+                    reply_to: None,
+                },
+            )
+        };
+        send("Открой неизвестный сценарий")?;
+        let calls = AtomicUsize::new(0);
+        let model = Script(|request: ThinkRequest| {
+            if calls.fetch_add(1, Ordering::Relaxed) == 0 {
+                widget_answer(
+                    "scenario",
+                    Some(Value::Record(
+                        [("name".into(), Value::Text("made-up-name".into()))].into(),
+                    )),
+                )
+            } else {
+                assert!(request.spec.task.contains("/payload/name"));
+                answer("text", "Какой сценарий открыть?")
+            }
+        });
+        assert!(step(&host, &model).await?);
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+        assert_eq!(
+            host.chat.history(None, 1)?.messages[0].body,
+            ChatBody::Assistant {
+                text: plain("Какой сценарий открыть?")
+            },
+        );
+
+        send("Покажи задачи")?;
+        assert!(step(&host, &Script(|_| widget_answer("tasks", None))).await?);
+        assert_eq!(
+            host.chat.history(None, 1)?.messages[0].body,
+            ChatBody::Widget {
+                widget: ChatWidget::Tasks
+            },
+        );
+        Ok(())
     }
 
     #[tokio::test]
@@ -531,7 +777,6 @@ mod tests {
         let storage =
             UserStorage::new(db.path().join("chat.sqlite"), Arc::new(DemoClock::Fixed(0)))?;
         let host = UserHost::open(&storage, Arc::new(NoModel), |_| Ok(()))?;
-        use cynosure_contract::slot::{Slot, SlotChange};
         let memory = &host.memory;
         let id = memory.reserve_entity("test", "contact-person")?;
         memory.put_source("test:person", "Synthetic contact evidence")?;

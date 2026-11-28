@@ -91,6 +91,7 @@ pub struct UserStorage {
     demo_replay: bool,
     morning_model: Option<Arc<dyn Think>>,
     morning_research: Option<Arc<dyn cynosure_llm_client::ModelStep>>,
+    chat_time_zone: Option<chrono_tz::Tz>,
     #[cfg(unix)]
     pub(crate) preference_repo: Option<Arc<crate::workflow_repo::WorkflowRepo>>,
 }
@@ -119,6 +120,7 @@ impl UserStorage {
             demo_replay: false,
             morning_model: None,
             morning_research: None,
+            chat_time_zone: None,
             #[cfg(unix)]
             preference_repo: None,
         })
@@ -176,6 +178,11 @@ impl UserStorage {
     /// Without it the step uses the host's model.
     pub fn with_morning_model(mut self, model: Arc<dyn Think>) -> Self {
         self.morning_model = Some(model);
+        self
+    }
+
+    pub fn with_chat_time_zone(mut self, zone: chrono_tz::Tz) -> Self {
+        self.chat_time_zone = Some(zone);
         self
     }
 
@@ -394,6 +401,7 @@ pub struct UserHost {
     digest: Option<morning_digest::Installed>,
     pub(crate) compose: Arc<morning_digest::ComposeState>,
     pub(crate) clock: Arc<dyn Clock>,
+    pub(crate) chat_time_zone: chrono_tz::Tz,
     _replay_lock: Option<Arc<std::fs::File>>,
 }
 
@@ -818,6 +826,11 @@ impl UserHost {
             digest,
             compose,
             clock: storage.clock.clone(),
+            chat_time_zone: storage
+                .chat_time_zone
+                .or(digest_zone)
+                .or_else(|| storage.scheduler.as_ref().map(scheduler::Config::time_zone))
+                .unwrap_or(chrono_tz::UTC),
             _replay_lock: replay_lock,
         });
         if storage.demo_starters {

@@ -393,7 +393,7 @@ fn describe_related(entity: &SlotEntity, sources: BTreeSet<String>) -> Option<Pr
     })
 }
 
-pub(super) fn read(
+pub(crate) fn read(
     reader: &MemoryReader,
     id: &EntityId,
     context: ProfileContext,

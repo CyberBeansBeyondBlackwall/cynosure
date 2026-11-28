@@ -203,6 +203,13 @@ fn duration(delay: &DurationValue) -> String {
 }
 
 impl UserHost {
+    pub(crate) fn chat_scenarios(&self) -> Result<Vec<ScenarioChange>> {
+        match &self.authored_workflows {
+            Some(authored) => self.scenario_changes(&authored.config.actor),
+            None => Ok(vec![]),
+        }
+    }
+
     pub(crate) fn scenario_changes(&self, actor: &str) -> Result<Vec<ScenarioChange>> {
         let Some(authored) = &self.authored_workflows else {
             return Ok(vec![]);

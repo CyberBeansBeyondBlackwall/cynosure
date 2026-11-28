@@ -1,6 +1,7 @@
 //! Opt-in morning digest. The scheduler owns cadence; a collector reads the
 //! candidates, the agent step selects, and the web widget publishes.
 mod collect;
+pub(crate) use collect::meetings_overlapping;
 pub(crate) use collect::midnight as local_midnight;
 pub mod compose;
 pub mod investigate;

@@ -4,9 +4,11 @@ use cynosure_contract::{
     channel::{Direction, Payload, StreamKey},
     journal::Journal,
     slot::SlotSelector,
-    types::{Bindings, Value},
+    types::{Bindings, EntityId, Value},
 };
-use cynosure_memory_store::{MemoryReader, SlotFilter, SlotLookup};
+use cynosure_memory_store::{
+    MemoryReader, SlotFilter, SlotLookup, SlotTimeFilter, TimeBound, TimeComparison,
+};
 
 use super::{DigestDay, DigestMeeting, DigestOverdue};
 use crate::{Result, mail, widget_checks};
@@ -37,16 +39,30 @@ fn records(
     reader: &MemoryReader,
     name: &str,
     kind: &str,
-) -> Result<Vec<(cynosure_contract::types::EntityId, Bindings)>> {
+    bounds: Vec<TimeBound>,
+) -> Result<Vec<(EntityId, Bindings)>> {
     let selector = selector(name, kind)?;
-    let filter = SlotFilter {
-        selector: selector.clone(),
-        value: None,
+    let (filters, time) = if bounds.is_empty() {
+        (
+            vec![SlotFilter {
+                selector: selector.clone(),
+                value: None,
+            }],
+            vec![],
+        )
+    } else {
+        (
+            vec![],
+            vec![SlotTimeFilter {
+                selector: selector.clone(),
+                bounds,
+            }],
+        )
     };
     let mut records = Vec::new();
     let mut after = None;
     loop {
-        let ids = reader.find_slots(std::slice::from_ref(&filter), after.as_ref(), 128)?;
+        let ids = reader.find_slots_with_time(&filters, &[], &time, after.as_ref(), 128)?;
         if ids.is_empty() {
             return Ok(records);
         }
@@ -94,34 +110,19 @@ pub(super) fn day(reader: &MemoryReader, at: DateTime<Utc>, zone: Tz) -> Result<
     let start = midnight(zone, date)?;
     let end = midnight(zone, date.succ_opt().ok_or("missing next date")?)?;
     let since = yesterday(zone, date)?;
-    let mut meetings = Vec::new();
-    let mut meetings_since_yesterday = 0;
-    for (_, fields) in records(reader, "meeting", "Meeting")? {
-        let begins = timestamp(&fields, "start")?;
-        let finishes = timestamp(&fields, "end")?;
-        if begins >= finishes {
-            return Err("meeting ends before or at its start".into());
-        }
-        if (since..=at).contains(&finishes) {
-            meetings_since_yesterday += 1;
-        }
-        if begins < end && finishes > start {
-            meetings.push((
-                begins,
-                DigestMeeting {
-                    title: text(&fields, "summary")?,
-                    start: begins.to_rfc3339(),
-                    end: finishes.to_rfc3339(),
-                    // The collector reads the calendar; grouping is the agent's choice.
-                    group: None,
-                },
-            ));
-        }
-    }
-    meetings.sort_by(|a, b| (a.0, &a.1.title).cmp(&(b.0, &b.1.title)));
+    let meetings_since_yesterday = read_meetings(
+        reader,
+        vec![
+            meeting_bound("end", TimeComparison::Ge, since),
+            meeting_bound("end", TimeComparison::Le, at),
+        ],
+    )?
+    .len()
+    .try_into()?;
+    let meetings = meetings_overlapping(reader, start, end)?;
     let assignment = selector("assignment", "Assignment")?;
     let mut overdue = Vec::new();
-    for (id, fields) in records(reader, "task", "Task")? {
+    for (id, fields) in records(reader, "task", "Task", vec![])? {
         // Task imported due values encode a civil deadline, not a midnight
         // time-of-day promise. Do not call today's date overdue this morning.
         // The two slot types don't define a shared lifecycle vocabulary.
@@ -150,12 +151,78 @@ pub(super) fn day(reader: &MemoryReader, at: DateTime<Utc>, zone: Tz) -> Result<
         date: date.to_string(),
         time_zone: zone.name().into(),
         scheduled_at: at.to_rfc3339(),
-        meetings: meetings.into_iter().map(|(_, m)| m).collect(),
+        meetings: meetings.into_iter().map(|(_, meeting)| meeting).collect(),
         overdue: overdue.into_iter().map(|(_, t)| t).collect(),
         meetings_since_yesterday,
         mail_since_yesterday: 0,
         groups: vec![],
     })
+}
+
+struct Meeting {
+    entity: EntityId,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    title: String,
+}
+
+fn meeting_bound(field: &str, op: TimeComparison, at: DateTime<Utc>) -> TimeBound {
+    TimeBound {
+        field: Some(field.into()),
+        op,
+        at: at.to_rfc3339(),
+    }
+}
+
+fn read_meetings(reader: &MemoryReader, bounds: Vec<TimeBound>) -> Result<Vec<Meeting>> {
+    records(reader, "meeting", "Meeting", bounds)?
+        .into_iter()
+        .map(|(entity, fields)| {
+            let start = timestamp(&fields, "start")?;
+            let end = timestamp(&fields, "end")?;
+            if start >= end {
+                return Err("meeting ends before or at its start".into());
+            }
+            Ok(Meeting {
+                entity,
+                start,
+                end,
+                title: text(&fields, "summary")?,
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn meetings_overlapping(
+    reader: &MemoryReader,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+) -> Result<Vec<(EntityId, DigestMeeting)>> {
+    if start >= end {
+        return Ok(vec![]);
+    }
+    let mut meetings = read_meetings(
+        reader,
+        vec![
+            meeting_bound("start", TimeComparison::Lt, end),
+            meeting_bound("end", TimeComparison::Gt, start),
+        ],
+    )?;
+    meetings.sort_by(|a, b| (a.start, &a.title).cmp(&(b.start, &b.title)));
+    Ok(meetings
+        .into_iter()
+        .map(|m| {
+            (
+                m.entity,
+                DigestMeeting {
+                    title: m.title,
+                    start: m.start.to_rfc3339(),
+                    end: m.end.to_rfc3339(),
+                    group: None,
+                },
+            )
+        })
+        .collect())
 }
 
 pub(super) async fn mail_count(journal: &dyn Journal, at: DateTime<Utc>, zone: Tz) -> Result<u32> {
@@ -461,7 +528,7 @@ fn letters_between(
 ) -> Result<Vec<super::compose::LetterCandidate>> {
     let person = selector("person", "Person")?;
     let mut letters = vec![];
-    for (id, fields) in records(reader, "ingested_mail", "IngestedMail")? {
+    for (id, fields) in records(reader, "ingested_mail", "IngestedMail", vec![])? {
         let received = timestamp(&fields, "received")?;
         if received <= since || received > until {
             continue;

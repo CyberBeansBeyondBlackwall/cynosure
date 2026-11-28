@@ -191,9 +191,10 @@ export const dayApi = {
 export function dayCommandView(
   day: Result<ChatDay> | undefined,
   open: (details: DayDetails) => void,
+  title = "День",
 ) {
   return h("section.chat-section", [
-    sectionTitle("День", "day"),
+    sectionTitle(title, "day"),
     day?.ok
       ? dayView(day.value, open)
       : day

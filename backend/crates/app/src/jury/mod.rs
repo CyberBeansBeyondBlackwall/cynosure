@@ -504,8 +504,10 @@ impl State {
         let storage = UserStorage::new(self.copy_database(generation), clock)?;
         if id == TEAM {
             let team = self.team.get().ok_or("team is not configured")?;
-            let host =
-                self.open_demo(storage.with_meeting_worker_from_env()?, self.team_model())?;
+            let storage = storage
+                .with_chat_time_zone(team.zone.parse()?)
+                .with_meeting_worker_from_env()?;
+            let host = self.open_demo(storage, self.team_model())?;
             return Self::workspace(
                 &team.user,
                 &team.zone,

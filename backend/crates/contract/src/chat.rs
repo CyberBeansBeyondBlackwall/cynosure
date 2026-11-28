@@ -281,6 +281,25 @@ pub struct ChatDay {
     pub day_groups: Vec<DayGroup>,
 }
 
+/// Read-only selections. The client uses the same views as the morning,
+/// slash commands and entity sheets.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ChatWidget {
+    Day {
+        day: ChatDay,
+    },
+    Tasks,
+    Lists,
+    Entity {
+        profile: crate::widget::ProfileFocus,
+        label: String,
+    },
+    Scenarios {
+        name: Option<String>,
+    },
+}
+
 /// The day widget allows only a short legend.
 pub const DAY_GROUPS_MAX: usize = 4;
 
@@ -303,6 +322,9 @@ pub enum ChatBody {
     },
     Service {
         text: ChatText,
+    },
+    Widget {
+        widget: ChatWidget,
     },
     Decisions {
         pages: Vec<DecisionPage>,

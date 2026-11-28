@@ -26,6 +26,26 @@ use crate::{
 /// Profile focus bounds; the rest stays under «Подробнее».
 pub const FOCUS: std::ops::RangeInclusive<usize> = 1..=3;
 
+/// One initial filling and two opportunities to correct it.
+pub(crate) const FILLING_ATTEMPTS: usize = 3;
+
+pub(crate) fn filling_feedback(
+    task: &str,
+    filling: &impl serde::Serialize,
+    diagnostics: &[WidgetDiagnostic],
+) -> String {
+    use std::fmt::Write;
+    let mut out = format!(
+        "{task}\n\nYour previous filling failed the widget checks:\n{}\nDiagnostics (pointer into that filling: problem; hint):\n",
+        serde_json::to_string(filling).unwrap_or_default()
+    );
+    for item in diagnostics {
+        let _ = writeln!(out, "- {item}");
+    }
+    out.push_str("Fix exactly those fields and return the whole filling again.");
+    out
+}
+
 /// Resolves entity references. A lookup failure is an operational error,
 /// not evidence that the entity is missing.
 pub trait Entities {

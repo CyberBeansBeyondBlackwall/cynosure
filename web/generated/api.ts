@@ -109,7 +109,8 @@ decision: string, outcomes: Array<Array<TextPart>>, };
 export type MorningNote = { target: MorningTarget, text: string, };
 export type MorningTarget = { "kind": "task", id: string, } | { "kind": "meeting", index: number, };
 export type ChatDay = { date: string, time_zone: string, day: Array<DayEntry>, day_groups: Array<DayGroup>, };
-export type ChatBody = { "kind": "user", text: string, read_by_assistant: boolean, reaction: string | null, } | { "kind": "contact", name: string, telegram: string | null, phone: string | null, email: string | null, } | { "kind": "assistant", text: Array<TextPart>, } | { "kind": "service", text: Array<TextPart>, } | { "kind": "decisions", pages: Array<DecisionPage>, } | { "kind": "morning", date: string, time_zone: string, pages: Array<DecisionPage>, done: Array<DoneWithoutYou>, day: Array<DayEntry>,
+export type ChatWidget = { "kind": "day", day: ChatDay, } | { "kind": "tasks" } | { "kind": "lists" } | { "kind": "entity", profile: ProfileFocus, label: string, } | { "kind": "scenarios", name: string | null, };
+export type ChatBody = { "kind": "user", text: string, read_by_assistant: boolean, reaction: string | null, } | { "kind": "contact", name: string, telegram: string | null, phone: string | null, email: string | null, } | { "kind": "assistant", text: Array<TextPart>, } | { "kind": "service", text: Array<TextPart>, } | { "kind": "widget", widget: ChatWidget, } | { "kind": "decisions", pages: Array<DecisionPage>, } | { "kind": "morning", date: string, time_zone: string, pages: Array<DecisionPage>, done: Array<DoneWithoutYou>, day: Array<DayEntry>,
 /**
  * Legend for `DayEntry::Meeting::group`; empty for an ungrouped day.
  */
@@ -197,6 +198,7 @@ export type EntityProfile = { id: string, name: ProfileLine, role: ProfileLine |
 export type ProfileKind = "person" | "meeting" | "task";
 export type ProfileContext = "general" | "calendar" | "tasks";
 export type ProfileField = "about" | "status" | "due" | "agenda" | "context";
+export type ProfileFocus = { entity: ChatEntityId, context: ProfileContext, focus: Array<ProfileField>, note: string | null, };
 export type ProfileRow = { field: ProfileField, value: ProfileLine, };
 export type ProfileIdentity = { id: string, };
 export type EntityPage = { ids: Array<string>, next_after: string | null, };
