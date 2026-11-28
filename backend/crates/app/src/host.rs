@@ -605,6 +605,7 @@ impl UserHost {
         let (memory, catalog) = storage.open_memory_with_catalog()?;
         let reader = memory.reader();
         let think = build_think(reader.clone())?;
+        let workflow_agent = think.clone();
         let think = if install_meeting.is_none() && storage.meeting_worker.is_some() {
             crate::meeting_protocol::ground_meeting_steps(think)
         } else {
@@ -637,6 +638,7 @@ impl UserHost {
                     crate::web_ask::registration(),
                     crate::assignment_followup::reminder_ask_registration(),
                     crate::chat::show_registration(),
+                    crate::chat::mail_notice::registration(),
                 ]
                 .into_iter()
                 .chain(
@@ -778,7 +780,9 @@ impl UserHost {
             Arc::new(HostSemantics { catalog, reader }),
             channels.registrations().cloned(),
         )?;
-        let executor = executor.with_slot_writer(Arc::new(memory.slot_writer()?));
+        let executor = executor
+            .with_agent(workflow_agent)
+            .with_slot_writer(Arc::new(memory.slot_writer()?));
         if let Some(scheduler) = &scheduler {
             scheduler.validate(&executor)?;
         }
@@ -1136,7 +1140,11 @@ impl UserHost {
                 self.web.reply(&command, outcome).await?;
             } else if matches!(
                 command.node(),
-                "notify" | TIMED_NOTICE | "show" | morning_digest::WIDGET
+                "notify"
+                    | TIMED_NOTICE
+                    | "show"
+                    | crate::chat::mail_notice::NAME
+                    | morning_digest::WIDGET
             ) {
                 crate::chat::publish(self, &command).await?;
                 self.web

@@ -144,6 +144,7 @@ fn build_router(
         .route("/chat", get(chat::history).post(chat::send))
         .route("/chat/events", get(chat::events))
         .route("/chat/messages/{message}", get(chat::message))
+        .route("/chat/mail/{sequence}", get(chat::mail_notice))
         .route("/chat/messages/{message}/read", post(chat::read))
         .route("/chat/decisions", post(chat::decide))
         .route("/chat/action-delays", post(chat::action_delays))

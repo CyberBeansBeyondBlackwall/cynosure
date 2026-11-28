@@ -20,6 +20,15 @@ pub struct ThinkSpec {
     pub effort: Option<Effort>,
 }
 
+/// Agent instructions are versioned workflow data.
+pub fn valid_agent_instruction(instruction: &str) -> bool {
+    !instruction.trim().is_empty()
+        && instruction.chars().count() <= 2000
+        && !instruction
+            .chars()
+            .any(|c| c.is_control() && !c.is_whitespace())
+}
+
 /// Provider-neutral reasoning effort of one step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -86,6 +95,12 @@ pub struct Metered {
 /// executor checkpoints the accepted value before advancing control.
 pub trait Think: Send + Sync {
     fn think(&self, request: ThinkRequest) -> ContractFuture<'_, Value>;
+
+    /// Investigate with the installed read-only tools and submit a typed
+    /// result, with bounded correction attempts before returning an error.
+    fn agent(&self, _: ThinkRequest) -> ContractFuture<'_, Value> {
+        Box::pin(async { Err("workflow agent is not installed".into()) })
+    }
 
     /// The same call, also returning token usage. Adapters that cannot
     /// report usage keep this default; wrappers forward it.

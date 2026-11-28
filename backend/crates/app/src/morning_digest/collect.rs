@@ -208,7 +208,7 @@ pub(super) async fn candidates(
         text.iter()
             .map(|part| match part {
                 TextPart::Text { text } => text.as_str(),
-                TextPart::Entity { label, .. } => label.as_str(),
+                TextPart::Entity { label, .. } | TextPart::Mail { label, .. } => label.as_str(),
             })
             .collect::<String>()
     };

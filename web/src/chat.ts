@@ -10,6 +10,7 @@ import type {
   ChatMessage,
   DecisionPage,
   EntityProfile,
+  MailNoticeLetter,
   MorningSummary,
   ScenarioChange,
   ScenarioDetail,
@@ -137,6 +138,7 @@ type Sheet =
     }
   | WorkSheet
   | { kind: "calendar"; details: DayDetails; pending?: boolean }
+  | { kind: "mail-notice"; data?: Result<MailNoticeLetter> }
   | { kind: "assistant" }
   | { kind: "offer"; target: ChatLink }
   | { kind: "edit-rule" }
@@ -1161,6 +1163,12 @@ export function mountChat(
     opening.data = await entityApi.load(request);
     if (active && sheet === opening) render();
   }
+  async function openMail(sequence: string) {
+    const opening: Sheet = { kind: "mail-notice" };
+    pushSheet(opening);
+    opening.data = await chatApi.letter(sequence);
+    if (active && sheet === opening) render();
+  }
   function profile(id: string, label: string) {
     void openEntity({ id, label });
   }
@@ -1290,6 +1298,25 @@ export function mountChat(
               : [h("p.muted", { attrs: { role: "status" } }, "Загрузка…")];
         break;
       }
+      case "mail-notice": {
+        const data = open.data;
+        title = data?.ok ? data.value.subject : "Письмо";
+        if (data?.ok) {
+          const received = Date.parse(data.value.received);
+          const time = Number.isFinite(received)
+            ? `${calendar.shortDate(received)}, ${calendar.time(received)}`
+            : data.value.received;
+          content = [
+            h("p.muted", `${data.value.sender} · ${time}`),
+            h("div.todo-letter", data.value.body),
+          ];
+        } else {
+          content = data
+            ? [alert("Не удалось открыть письмо.")]
+            : [h("p.muted", { attrs: { role: "status" } }, "Загрузка…")];
+        }
+        break;
+      }
       case "moves":
         title = "Сдвинется после ответа";
         content = [
@@ -1304,7 +1331,9 @@ export function mountChat(
                     ? entityLink(part.label, false, () =>
                         profile(part.id, part.label),
                       )
-                    : part.text,
+                    : part.kind === "text"
+                      ? part.text
+                      : part.label,
                 ),
               ),
             ),
@@ -1494,8 +1523,8 @@ export function mountChat(
         break;
       }
       case "scenario": {
-        title = scenarioTitle(open.name);
         const change = latestScenario(open.name);
+        title = scenarioTitle(open.name, change?.title);
         const entry = pending(`workflow:${open.name}`);
         content = change
           ? scenarioDetails(
@@ -1740,6 +1769,7 @@ export function mountChat(
           ...rich(
             isService ? scenarioServiceText(body.text) : body.text,
             profile,
+            openMail,
           ),
           ...(preferenceNotice
             ? [
@@ -2100,7 +2130,7 @@ export function mountChat(
                     h("span", [
                       chatIcon("reply"),
                       scenarioEdit
-                        ? `Изменить «${scenarioTitle(scenarioEdit.name)}»`
+                        ? `Изменить «${scenarioTitle(scenarioEdit.name, scenarioEdit.title)}»`
                         : reply
                           ? quote(reply)
                           : "",

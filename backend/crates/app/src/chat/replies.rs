@@ -87,8 +87,19 @@ pub(super) async fn step_with_authoring_phase(
     ];
     let task = TASK.to_owned();
     #[cfg(unix)]
-    let task = if host.chat_authoring_context().is_some() {
-        task + super::authoring::ROUTE
+    let task = if let Some((_, registry)) = host.chat_authoring_context() {
+        let task = task + super::authoring::ROUTE;
+        if registry
+            .capabilities
+            .contains_key(&crate::host::notification_node())
+            || registry
+                .capabilities
+                .contains_key(&super::mail_notice::node())
+        {
+            task + " Scenario steps can notify the user when a condition matches."
+        } else {
+            task
+        }
     } else {
         task
     };
@@ -313,6 +324,7 @@ fn parts(text: &[TextPart]) -> Vec<Json> {
         .map(|p| match p {
             TextPart::Text { text } => json!({"text":short(text, 400)}),
             TextPart::Entity { id, label } => json!({"entity":id,"label":short(label, 120)}),
+            TextPart::Mail { label, .. } => json!({"text":short(label, 120)}),
         })
         .collect()
 }

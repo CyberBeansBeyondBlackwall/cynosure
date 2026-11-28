@@ -111,6 +111,11 @@ pub trait ReadOnlyThink: Send + Sync {
 
 pub enum ThinkMode {
     Disabled,
+    /// Chat authoring previews synthesize model and ordinary plugin results.
+    /// Approval gates and declared waits still stop execution in the sandbox.
+    GraphPreview {
+        case: usize,
+    },
     Deterministic {
         id: String,
         reply: fn(ThinkRequest) -> crate::Result<Value>,
@@ -128,6 +133,13 @@ impl Think for ThinkMode {
             Self::Disabled => {
                 Box::pin(async { Err("Think is not installed for this trial".into()) })
             }
+            Self::GraphPreview { .. } => Box::pin(async move {
+                #[cfg(unix)]
+                if let Some(result) = crate::morning_digest::simulate_compose(&request) {
+                    return result;
+                }
+                sample(&request.spec.response)
+            }),
             Self::Deterministic { reply, .. } => Box::pin(async move { reply(request) }),
             Self::Authorized {
                 memory, adapter, ..
@@ -163,4 +175,41 @@ impl Default for Limits {
             max_output_bytes: 256 * 1024,
         }
     }
+}
+
+/// Generate structurally valid values for the dry run without reading mail or
+/// calling the model. Values are examples, never evidence of model accuracy.
+pub(crate) fn sample(schema: &cynosure_contract::types::Type) -> crate::Result<Value> {
+    use cynosure_contract::types::{DurationValue, EntityId, Type};
+    Ok(match schema {
+        Type::Text => Value::Text("Пробное значение".into()),
+        Type::Number => Value::Number(0.into()),
+        Type::Bool => Value::Bool(true),
+        Type::Time => Value::Time("2026-01-01T00:00:00Z".into()),
+        Type::Duration => Value::Duration(DurationValue {
+            amount: 0.into(),
+            unit: "seconds".into(),
+        }),
+        Type::Record(fields) => Value::Record(sample_bindings(fields)?),
+        Type::Tuple(items) => Value::Tuple(items.iter().map(sample).collect::<crate::Result<_>>()?),
+        Type::Sum(variants) => {
+            let (variant, payload) = variants
+                .first_key_value()
+                .ok_or("empty sum has no sample")?;
+            Value::Sum {
+                variant: variant.clone(),
+                payload: payload.as_ref().map(sample).transpose()?.map(Box::new),
+            }
+        }
+        Type::List(_) => Value::List(vec![]),
+        Type::Optional(_) => Value::Optional(None),
+        Type::EntityRef => Value::EntityRef(EntityId(uuid::Uuid::nil().to_string())),
+    })
+}
+
+pub(crate) fn sample_bindings(ports: &cynosure_contract::types::Ports) -> crate::Result<Bindings> {
+    ports
+        .iter()
+        .map(|(name, ty)| Ok((name.clone(), sample(ty)?)))
+        .collect()
 }

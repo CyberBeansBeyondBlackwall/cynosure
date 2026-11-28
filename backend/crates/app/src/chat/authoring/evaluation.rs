@@ -195,7 +195,7 @@ fn plain_text(parts: &[TextPart]) -> String {
         .iter()
         .map(|p| match p {
             TextPart::Text { text } => text.as_str(),
-            TextPart::Entity { label, .. } => label.as_str(),
+            TextPart::Entity { label, .. } | TextPart::Mail { label, .. } => label.as_str(),
         })
         .flat_map(str::chars)
         .filter(|c| !c.is_control() || *c == '\n')

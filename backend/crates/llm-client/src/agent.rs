@@ -169,14 +169,16 @@ impl MemoryThink {
                     wall_time: started.elapsed(),
                 });
             }
-            let reply = reply.and_then(|step| match step {
-                Step::Final(value) if !schema::matches_type(&request.spec.response, &value, 0) => {
+            let reply = reply.and_then(|step| {
+                if let Step::Final(value) = &step
+                    && let Err(error) = schema::validate_value(&request.spec.response, value)
+                {
                     if let Some(o) = &mut observations {
                         o.stage = ResearchStage::FinalSchema;
                     }
-                    Err(ThinkError::SchemaMismatch)
+                    return Err(error);
                 }
-                step => Ok(step),
+                Ok(step)
             });
             let mut reject = None;
             if let (Ok(Step::Final(value)), Some(o), Some(check)) =
@@ -204,7 +206,7 @@ impl MemoryThink {
             }
             match reply {
                 Err(error) => {
-                    if matches!(error, ThinkError::SchemaMismatch)
+                    if error.is_schema_mismatch()
                         && let Some(o) = &mut observations
                     {
                         o.stage = ResearchStage::FinalSchema;
@@ -234,10 +236,16 @@ impl MemoryThink {
                     } else if transient && transport_retry {
                         transport_retry = false;
                         true
-                    } else if matches!(error, ThinkError::SchemaMismatch) && schema_correction {
+                    } else if error.is_schema_mismatch() && schema_correction {
                         schema_correction = false;
                         final_repair = true;
-                        request.spec.task.push_str("\nThe previous answer did not match the required result schema. Return one corrected structured result using only the evidence already available.");
+                        use std::fmt::Write as _;
+                        if matches!(error, ThinkError::SchemaMismatch) {
+                            request.spec.task.push_str("\nThe previous answer did not match the required result schema at /result: expected a readable structured result.");
+                        } else {
+                            let _ = write!(request.spec.task, "\nSubmission rejected: {error}.");
+                        }
+                        request.spec.task.push_str(" Return one corrected structured result using only the evidence already available.");
                         true
                     } else {
                         false
@@ -403,6 +411,22 @@ async fn blocking<T: Send + 'static>(
 }
 
 impl Think for MemoryThink {
+    fn agent(&self, request: ThinkRequest) -> ContractFuture<'_, Value> {
+        Box::pin(async move {
+            Ok(self
+                .run_observed_recovering(
+                    request,
+                    ObservedOptions {
+                        history: true,
+                        ..Default::default()
+                    },
+                    |_, _| Ok(()),
+                )
+                .await
+                .result?)
+        })
+    }
+
     fn think(&self, request: ThinkRequest) -> ContractFuture<'_, Value> {
         Box::pin(async move {
             Ok(self

@@ -111,7 +111,7 @@ pub(crate) fn validate<'a>(
         let allowed = match (&flow.nodes[from], &edge.route) {
             (Node::Branch, ControlRoute::True | ControlRoute::False) => true,
             (Node::TagBranch { variants }, ControlRoute::Tag(tag)) => variants.contains_key(tag),
-            (Node::Branch | Node::TagBranch { .. }, _) => false,
+            (Node::Branch | Node::TagBranch { .. } | Node::Finish, _) => false,
             (_, ControlRoute::Next) => true,
             _ => false,
         };

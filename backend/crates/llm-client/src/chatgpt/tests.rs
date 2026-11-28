@@ -510,7 +510,8 @@ async fn observed_responses_recovers_with_same_mail_evidence_and_meters_each_tur
             assert!(!body.to_string().contains("fixture-private-invalid-value"));
         };
         let (req, body) = receive();
-        assert_same_history(&body, "did not match the required result schema");
+        assert_same_history(&body, "/result");
+        assert_same_history(&body, "expected boolean");
         complete(
             req,
             json!([{"type": "message", "role": "assistant", "content": [{"type":"output_text","text":"{\"result\":false}"}]}]),

@@ -347,7 +347,7 @@ async fn execution_delay(
         .iter()
         .map(|part| match part {
             TextPart::Text { text } => text.as_str(),
-            TextPart::Entity { label, .. } => label.as_str(),
+            TextPart::Entity { label, .. } | TextPart::Mail { label, .. } => label.as_str(),
         })
         .collect::<String>();
     action.truncate(action.trim_end().trim_end_matches('?').len());

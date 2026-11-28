@@ -137,6 +137,9 @@ fn refine(value: &Value) -> Option<Diagnostic> {
                 }),
             Some("wait_for_event") => fields(node, &prefix, &["plugin", "event"]),
             Some("tag_branch") => type_fields(&node["variants"], &mut p("variants"), true),
+            Some("agent") => fields(node, &prefix, &["instruction"])
+                .or_else(|| type_error(&node["item_type"], &mut p("item_type")))
+                .or_else(|| type_error(&node["output_schema"], &mut p("output_schema"))),
             Some("think") => {
                 let spec = &node["spec"];
                 fields(spec, &["nodes", id, "spec"], &["task"])

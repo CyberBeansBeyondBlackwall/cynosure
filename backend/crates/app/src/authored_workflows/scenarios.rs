@@ -12,6 +12,9 @@ use super::*;
 #[derive(Serialize, TS)]
 pub struct ScenarioChange {
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub title: Option<String>,
     pub revision: String,
     pub at_ms: String,
     pub latest: bool,
@@ -59,6 +62,8 @@ pub(crate) fn graph(checked: &CheckedFlow, prior: Option<&Flow>) -> ScenarioGrap
             ControlRoute::Next => None,
             ControlRoute::True => Some("Да".into()),
             ControlRoute::False => Some("Нет".into()),
+            ControlRoute::Tag(tag) if tag == "yes" => Some("Да".into()),
+            ControlRoute::Tag(tag) if tag == "no" => Some("Нет".into()),
             ControlRoute::Tag(tag) => Some(tag.clone()),
         };
         routes.entry(&edge.from).or_default().push(ScenarioRoute {
@@ -135,6 +140,8 @@ fn describe(node: &Node, approval: bool) -> (&'static str, Option<String>) {
                 _ => "Готовлю ответ".into(),
             }),
         ),
+        Node::Agent { .. } => ("Ассистент", Some("Исследую и готовлю результат".into())),
+        Node::Finish => ("Действие", Some("Ничего не делаю".into())),
         Node::Branch => ("Если", Some("Да или нет?".into())),
         Node::TagBranch { .. } => ("Если", Some("Какой вариант?".into())),
         Node::WaitForEvent { plugin, event } => {

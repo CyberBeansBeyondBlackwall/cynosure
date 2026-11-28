@@ -828,3 +828,166 @@ async fn predefined_schedules_use_the_same_checked_chat_edit() -> Result<()> {
     assert_eq!(reopened.chat.scenario_runs(ACTOR, &disabled.name)?.len(), 1);
     Ok(())
 }
+
+const WORKFLOW_QUESTION: &str = "Можешь ли ты создать workflow?";
+const URGENCY_REQUEST: &str = "Давай настроим уведомления на каждое приходящее письмо, которое требует немедленного внимания от меня";
+
+struct UrgencyModel;
+
+impl Think for UrgencyModel {
+    fn think(&self, req: ThinkRequest) -> ContractFuture<'_, Value> {
+        Box::pin(async move {
+            let Value::Text(message) = &req.inputs["message"] else {
+                unreachable!()
+            };
+            let (kind, value) = if message == WORKFLOW_QUESTION {
+                (
+                    "text",
+                    "Да. Могу составить сценарий с оценкой писем.".into(),
+                )
+            } else {
+                assert_eq!(message, URGENCY_REQUEST);
+                if req.invocation.run.0.starts_with("chat-reply/") {
+                    assert!(req.spec.task.contains("assistant's judgement"));
+                    ("workflow", String::new())
+                } else {
+                    let Value::Text(receipts) = &req.inputs["tool_receipts"] else {
+                        unreachable!()
+                    };
+                    let receipts: Vec<Json> = serde_json::from_str(receipts)?;
+                    let Value::Text(example) = &req.inputs["example_flow"] else {
+                        unreachable!()
+                    };
+                    let mut flow: Json = serde_json::from_str(example)?;
+                    let op = match receipts.len() {
+                        0 => {
+                            flow["nodes"]["judge"]
+                                .as_object_mut()
+                                .unwrap()
+                                .remove("instruction");
+                            json!({"op":"workflow_write","graph":flow})
+                        }
+                        1 => {
+                            assert_eq!(receipts[0]["status"], "invalid");
+                            assert_eq!(
+                                receipts[0]["diagnostic"]["pointer"],
+                                "/nodes/judge/instruction"
+                            );
+                            flow["nodes"]["judge"]["instruction"] =
+                                json!("Требует ли письмо немедленного внимания от меня?");
+                            flow["nodes"]["judge"]["title"] =
+                                json!("Оцениваю, нужно ли внимание сейчас");
+                            json!({"op":"workflow_write","graph":flow})
+                        }
+                        2 => {
+                            assert_eq!(receipts[1]["status"], "checked");
+                            json!({"op":"workflow_try"})
+                        }
+                        3 => {
+                            assert_eq!(receipts[2]["status"], "tried");
+                            assert_eq!(receipts[2]["summary"]["completed"], 2);
+                            assert_eq!(receipts[2]["summary"]["proposed_actions"], 1);
+                            json!({"op":"workflow_propose"})
+                        }
+                        _ => panic!("unexpected authoring round"),
+                    };
+                    ("tool", op.to_string())
+                }
+            };
+            Ok(Value::Record(
+                [
+                    ("kind".into(), Value::Text(kind.into())),
+                    ("value".into(), Value::Text(value)),
+                ]
+                .into(),
+            ))
+        })
+    }
+
+    fn agent(&self, req: ThinkRequest) -> ContractFuture<'_, Value> {
+        Box::pin(async move {
+            let Value::Record(item) = &req.inputs["item"] else {
+                panic!("expected mail")
+            };
+            let urgent =
+                item["subject"] == Value::Text("Rescue decision due in ten minutes".into());
+            match req.spec.response {
+                Type::Sum(variants) => {
+                    assert_eq!(variants, [("no".into(), None), ("yes".into(), None)].into());
+                    assert_eq!(
+                        req.inputs["instruction"],
+                        Value::Text("Требует ли письмо немедленного внимания от меня?".into())
+                    );
+                    Ok(Value::Sum {
+                        variant: if urgent { "yes" } else { "no" }.into(),
+                        payload: None,
+                    })
+                }
+                Type::Text => {
+                    assert!(urgent, "the reason step ran for routine mail");
+                    Ok(Value::Text(
+                        "Нужно принять решение в ближайшие десять минут.".into(),
+                    ))
+                }
+                _ => panic!("unexpected result schema"),
+            }
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chat_authors_an_agent_enum_and_only_urgent_mail_notifies() -> Result<()> {
+    let (_dir, storage) = setup()?;
+    let host = UserHost::open(&storage, Arc::new(UrgencyModel), |channels| {
+        mail::register(channels).map(|_| ())
+    })?;
+    let endpoint = mail::register(&mut storage.open_channels()?)?;
+    send(&host, WORKFLOW_QUESTION, None)?;
+    assert!(step_replies(&host, &UrgencyModel).await?);
+    let user = send(&host, URGENCY_REQUEST, None)?;
+    assert!(step_replies(&host, &UrgencyModel).await?);
+    let link = card(&host, &user)?;
+    let target = host
+        .chat
+        .authored_turn_target(OWNER, link, i64::MAX)?
+        .unwrap();
+    let flow = host.attributed_chat_flow(&target.snapshot)?;
+    assert!(matches!(
+        flow.nodes["judge"],
+        cynosure_contract::flow::Node::Agent { .. }
+    ));
+    assert!(matches!(
+        flow.nodes["branch"],
+        cynosure_contract::flow::Node::TagBranch { .. }
+    ));
+    assert!(host.workflow_rules(OWNER)?.iter().all(|rule| !rule.enabled));
+    assert!(host.decide_workflow(OWNER, decision(link, 1)).await?);
+    assert_eq!(
+        host.workflow_rules(OWNER)?[0].version,
+        target.snapshot.version
+    );
+    let mut cursor = 0;
+    new_notifications(&host.chat, &mut cursor)?;
+
+    for subject in [
+        "Rescue decision due in ten minutes",
+        "Routine weekly summary",
+    ] {
+        endpoint
+            .publish_event(
+                mail::RECEIVED.into(),
+                None,
+                mail_value("sender@example.invalid", "Staff", subject),
+            )
+            .await?;
+    }
+    for _ in 0..12 {
+        host.drive_once().await;
+    }
+    let [notice]: [_; 1] = new_notifications(&host.chat, &mut cursor)?
+        .try_into()
+        .expect("exactly one notice");
+    assert!(notice.text.contains("Rescue decision due in ten minutes"));
+    assert!(notice.text.contains("ближайшие десять минут"));
+    Ok(())
+}

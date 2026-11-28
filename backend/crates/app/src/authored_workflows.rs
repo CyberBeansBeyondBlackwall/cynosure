@@ -105,26 +105,11 @@ impl AuthoredWorkflows {
     }
 
     pub(crate) fn with_chat_repo(mut self, repo: Arc<crate::workflow_repo::WorkflowRepo>) -> Self {
-        use cynosure_flow_executor::checker::{Capability, Effect};
         self.chat_mail = true;
         self.repo = Some(repo.clone());
         self.versions = Arc::new(LocalAndStarterVersions {
             local: repo,
             starters: self.versions,
-        });
-        let review = self.review;
-        self.review = Arc::new(move |snapshot| {
-            let mut registry = review(snapshot);
-            registry.capabilities.insert(
-                crate::host::notification_node(),
-                Capability {
-                    effect: Effect::Ordinary,
-                    approval_supported: false,
-                    slot_command_supported: false,
-                    wait: None,
-                },
-            );
-            registry
         });
         self
     }
@@ -190,27 +175,24 @@ impl Installed {
         let registry = self.registry(Some(snapshot));
         let checked = check_json(&snapshot.document, &registry)
             .map_err(|d| WorkflowError::Rejected(Box::new(d)))?;
+        let has_meeting_join = checked.flow.nodes.values().any(|node| {
+            matches!(node, cynosure_contract::flow::Node::Plugin { node, .. }
+                if node == &crate::meeting_protocol::join_node())
+        });
+        if has_meeting_join && !meeting::supports(&checked.flow) {
+            return Err(WorkflowError::UnsupportedTrigger(
+                "joining a meeting requires the approved one-shot capture graph",
+            )
+            .into());
+        }
         match checked.flow.trigger {
-            Trigger::Manual => Ok(checked),
-            Trigger::Schedule { .. } if self.scheduler_zone.is_some() => Ok(checked),
-            Trigger::Schedule { .. } => Err(WorkflowError::UnsupportedTrigger("schedule").into()),
-            Trigger::Once { .. }
-                if self.meeting_authoring() && meeting::supports(&checked.flow) =>
-            {
-                Ok(checked)
+            Trigger::Schedule { .. } if self.scheduler_zone.is_none() => {
+                Err(WorkflowError::UnsupportedTrigger("schedule").into())
             }
-            Trigger::Once { .. } => Err(WorkflowError::UnsupportedTrigger("once").into()),
-            Trigger::PluginEvent {
-                ref plugin,
-                ref event,
-            } if (plugin == crate::mail::PLUGIN && event == crate::mail::RECEIVED)
-                || (plugin == crate::scheduler::PLUGIN && self.scheduler_zone.is_some()) =>
-            {
-                Ok(checked)
+            Trigger::Once { .. } if self.scheduler_zone.is_none() => {
+                Err(WorkflowError::UnsupportedTrigger("once").into())
             }
-            Trigger::PluginEvent { .. } => {
-                Err(WorkflowError::UnsupportedTrigger("plugin_event").into())
-            }
+            _ => Ok(checked),
         }
     }
 
@@ -230,6 +212,24 @@ impl Installed {
         // Only host-reviewed metadata is used; descriptors come from the installation.
         registry.plugins = self.plugins.clone();
         registry.components = self.components.clone();
+        #[cfg(unix)]
+        if self.config.chat_mail {
+            use cynosure_flow_executor::checker::{Capability, Effect};
+            for node in [
+                crate::host::notification_node(),
+                crate::chat::mail_notice::node(),
+            ] {
+                registry.capabilities.insert(
+                    node,
+                    Capability {
+                        effect: Effect::Ordinary,
+                        approval_supported: false,
+                        slot_command_supported: false,
+                        wait: None,
+                    },
+                );
+            }
+        }
         #[cfg(unix)]
         if self.config.chat_mail && self.scheduler_zone.is_some() {
             use cynosure_flow_executor::checker::{Capability, Effect};
@@ -322,28 +322,28 @@ impl UserHost {
     }
 
     #[cfg(unix)]
-    pub(crate) fn chat_authoring_context(&self) -> Option<(&str, Vec<PluginRegistration>)> {
+    pub(crate) fn chat_authoring_context(&self) -> Option<(&str, Registry)> {
         let installed = self.authored().ok()?;
-        if !installed.config.chat_mail {
-            return None;
-        }
         installed.repo().ok()?;
-        let registry = installed.registry(None);
-        let notify = crate::host::notification_node();
-        if !registry.capabilities.contains_key(&notify) {
-            return None;
+        let mut registry = installed.registry(None);
+        for plugin in registry.plugins.values_mut() {
+            plugin
+                .nodes
+                .retain(|node| registry.capabilities.contains_key(&node.key));
         }
-        let plugins = registry
+        registry
             .plugins
-            .into_values()
-            .filter_map(|mut plugin| {
-                plugin
-                    .nodes
-                    .retain(|node| registry.capabilities.contains_key(&node.key));
-                (!plugin.nodes.is_empty() || !plugin.events.is_empty()).then_some(plugin)
-            })
-            .collect();
-        Some((&installed.config.actor, plugins))
+            .retain(|_, plugin| !plugin.nodes.is_empty() || !plugin.events.is_empty());
+        Some((&installed.config.actor, registry))
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn checked_authored_workflow(
+        &self,
+        version: &WorkflowVersion,
+    ) -> Result<CheckedFlow> {
+        let authored = self.authored()?;
+        authored.check(&authored.exact(version)?)
     }
 
     /// Host-facing proposal hook, not a decision or start capability. The
@@ -473,12 +473,7 @@ impl UserHost {
 
     #[cfg(unix)]
     pub(crate) fn chat_schedule_zone(&self) -> Option<chrono_tz::Tz> {
-        let authored = self.authored_workflows.as_ref()?;
-        authored
-            .config
-            .chat_mail
-            .then_some(authored.scheduler_zone)
-            .flatten()
+        self.authored_workflows.as_ref()?.scheduler_zone
     }
 
     pub(crate) fn chat_meeting_zone(&self) -> Option<chrono_tz::Tz> {
@@ -507,7 +502,12 @@ impl UserHost {
         };
         let checked = authored.recheck(&shown)?;
         match checked.flow.trigger {
-            Trigger::Once { inputs, .. } => Ok(Some(inputs)),
+            Trigger::Once { inputs, .. }
+                if meeting::supports(&serde_json::from_str(&shown.document)?) =>
+            {
+                Ok(Some(inputs))
+            }
+            Trigger::Once { .. } => Ok(None),
             _ => Err(WorkflowError::ChangedSnapshot.into()),
         }
     }
@@ -544,7 +544,7 @@ impl UserHost {
             return Ok(false);
         }
         let checked = authored.recheck(&enabled)?;
-        if !mail_report::supports(&checked.flow) {
+        if !matches!(checked.flow.trigger, Trigger::Schedule { .. }) {
             return Ok(false);
         }
         self.start_authored_schedule(
@@ -840,6 +840,13 @@ impl WorkflowTrial {
         if self.0.simulation == crate::chat::MAIL_REPORT_SIMULATION && counts.completed == 1 {
             return Ok("проверена доставка на тестовом сообщении".into());
         }
+        #[cfg(unix)]
+        if self.0.simulation == crate::chat::GRAPH_SIMULATION {
+            return Ok(format!(
+                "на тестовых данных: завершено {}, ожидают {}, действий в симуляции {}",
+                counts.completed, counts.waiting, counts.proposed_actions
+            ));
+        }
         Ok(format!(
             "{} started; {} completed, {} waiting, {} incomplete, {} rejected, {} failed; {} proposed actions, {} approval prompts, {} human prompts",
             counts.started,
@@ -974,12 +981,12 @@ mod repository {
     }
 
     impl UserHost {
+        #[cfg(test)]
         pub(crate) fn checked_authored_flow(
             &self,
             version: &WorkflowVersion,
         ) -> Result<cynosure_contract::flow::Flow> {
-            let authored = self.authored()?;
-            Ok(authored.check(&authored.exact(version)?)?.flow)
+            Ok(self.checked_authored_workflow(version)?.flow)
         }
 
         /// Resolve the checked private commit and compare to the chat attribution.

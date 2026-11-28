@@ -68,11 +68,11 @@ pub(crate) fn trial_stubs() -> std::collections::HashMap<NodeKey, crate::workflo
 }
 
 #[cfg(unix)]
-pub(crate) fn simulate_compose(request: &cynosure_contract::think::ThinkRequest) -> Result<Value> {
-    if request.spec.response != compose::filling_type() {
-        return Err("no trial model for this step".into());
-    }
-    Ok(StubModel::fill(&Candidates::decode(&request.inputs)?).encode())
+pub(crate) fn simulate_compose(
+    request: &cynosure_contract::think::ThinkRequest,
+) -> Option<Result<Value>> {
+    compose::is_compose(&request.spec)
+        .then(|| Ok(StubModel::fill(&Candidates::decode(&request.inputs)?).encode()))
 }
 
 pub(crate) fn collect_registration() -> NodeRegistration {

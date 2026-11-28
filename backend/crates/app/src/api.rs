@@ -230,6 +230,7 @@ pub fn typescript() -> String {
         ChatEntityId,
         TextPart,
         ChatLink,
+        crate::chat::mail_notice::MailNoticeLetter,
         ChatDraft,
         DecisionKind,
         DecisionState,

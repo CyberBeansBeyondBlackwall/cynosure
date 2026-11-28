@@ -6,6 +6,7 @@ import type {
   ChatHistory,
   ChatLink,
   ChatMessage,
+  MailNoticeLetter,
   WorkflowRule,
 } from "../generated/api";
 import { get, request } from "./api";
@@ -30,6 +31,8 @@ export const chatApi = {
       },
       options,
     ),
+  letter: (sequence: string) =>
+    get<MailNoticeLetter>(`chat/mail/${encodeURIComponent(sequence)}`, {}),
 };
 
 export const pages = (body: ChatBody) =>

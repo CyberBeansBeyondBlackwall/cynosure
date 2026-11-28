@@ -287,6 +287,21 @@ pub fn check_flow(flow: Flow, registry: &Registry) -> Result<CheckedFlow, Diagno
     for (id, node) in &flow.nodes {
         let (mut approval_required, mut effect, mut waits_for) = (false, None, None);
         match node {
+            Node::Agent {
+                instruction,
+                output_schema,
+                ..
+            } => {
+                if !cynosure_contract::think::valid_agent_instruction(instruction) {
+                    return Err(node_at(
+                        Code::Schema,
+                        id,
+                        &["instruction"],
+                        "give a nonempty instruction or criterion of at most 2000 characters",
+                    ));
+                }
+                check_agent_schema(id, output_schema)?;
+            }
             Node::Timer { delay } => {
                 let ms = timer_delay_ms(delay).map_err(|e| {
                     let field = if e == "unsupported timer unit" {
@@ -412,6 +427,58 @@ pub fn check_flow(flow: Flow, registry: &Registry) -> Result<CheckedFlow, Diagno
         trigger_event_schema: event,
         deferred_slot_checks,
     })
+}
+
+pub(crate) fn check_agent_schema(id: &str, schema: &Type) -> Result<(), Diagnostic> {
+    fn validate(
+        id: &str,
+        schema: &Type,
+        path: &mut Vec<String>,
+        depth: usize,
+    ) -> Result<(), Diagnostic> {
+        let problem = if depth >= 32 {
+            Some("output schema is nested more than 32 levels")
+        } else if matches!(schema, Type::Sum(variants) if variants.is_empty()) {
+            Some("an enum must declare at least one variant")
+        } else {
+            None
+        };
+        if let Some(message) = problem {
+            let fields: Vec<_> = path.iter().map(String::as_str).collect();
+            return Err(node_at(Code::Schema, id, &fields, message));
+        }
+        let mut child = |key: Option<String>, ty: &Type| {
+            let parent = path.len();
+            path.push("data".into());
+            path.extend(key);
+            let result = validate(id, ty, path, depth + 1);
+            path.truncate(parent);
+            result
+        };
+        match schema {
+            Type::Record(fields) => {
+                for (name, ty) in fields {
+                    child(Some(name.clone()), ty)?;
+                }
+            }
+            Type::Sum(variants) => {
+                for (name, ty) in variants {
+                    if let Some(ty) = ty {
+                        child(Some(name.clone()), ty)?;
+                    }
+                }
+            }
+            Type::Tuple(items) => {
+                for (index, ty) in items.iter().enumerate() {
+                    child(Some(index.to_string()), ty)?;
+                }
+            }
+            Type::List(ty) | Type::Optional(ty) => child(None, ty)?,
+            _ => {}
+        }
+        Ok(())
+    }
+    validate(id, schema, &mut vec!["output_schema".into()], 0)
 }
 
 fn install_plugin(

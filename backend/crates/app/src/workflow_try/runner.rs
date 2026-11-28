@@ -48,6 +48,7 @@ pub async fn run(
     }
     let source = match &sandbox.think {
         ThinkMode::Disabled => ThinkSource::Disabled,
+        ThinkMode::GraphPreview { .. } => ThinkSource::DeterministicStub("graph-preview/v1".into()),
         ThinkMode::Deterministic { id, .. } if valid_id(id) => {
             ThinkSource::DeterministicStub(id.clone())
         }
@@ -78,6 +79,7 @@ pub async fn run(
         registry,
         scratch: sandbox.scratch,
         stubs: sandbox.stubs,
+        preview: matches!(sandbox.think, ThinkMode::GraphPreview { .. }),
         think: Arc::new(BoundedThink(sandbox.think)),
         max_steps: limits.max_steps_per_case,
     };
@@ -115,6 +117,7 @@ struct Driver<'a> {
     registry: &'a Registry,
     scratch: &'a Path,
     stubs: &'a HashMap<NodeKey, Simulation>,
+    preview: bool,
     think: Arc<BoundedThink>,
     max_steps: usize,
 }
@@ -190,7 +193,13 @@ impl Driver<'_> {
         let journal = Arc::new(SqliteJournal::open(&db).map_err(|_| Failure::Journal)?);
         let (executor, ingress) = Executor::wire(
             journal.clone(),
-            self.think.clone(),
+            if self.preview {
+                Arc::new(BoundedThink(ThinkMode::GraphPreview {
+                    case: evidence.index,
+                }))
+            } else {
+                self.think.clone()
+            },
             Arc::new(SandboxSemantics {
                 catalog,
                 reader: store.reader(),
@@ -298,11 +307,24 @@ impl Driver<'_> {
             }
             evidence.proposed_actions.push(action);
         }
-        let stub = self
-            .stubs
-            .get(node)
-            .ok_or_else(|| Failure::MissingSimulation { node: node.clone() })?;
-        match stub(&request) {
+        let reg = self.registry.plugins[&node.plugin]
+            .nodes
+            .iter()
+            .find(|r| r.key == *node)
+            .ok_or(Failure::Execution)?;
+        let simulation = if let Some(stub) = self.stubs.get(node) {
+            stub(&request)
+        } else if !self.preview {
+            return Err(Failure::MissingSimulation { node: node.clone() });
+        } else if wait.is_some() {
+            Simulated::Wait
+        } else {
+            Simulated::Reply(
+                sample_bindings(&reg.outputs)
+                    .map_err(|_| Failure::InvalidSimulationOutput { node: node.clone() })?,
+            )
+        };
+        match simulation {
             Simulated::Wait => Ok(Some(waiting(if wait == Some(WaitKind::HumanReply) {
                 Wait::HumanReply
             } else {
@@ -310,11 +332,6 @@ impl Driver<'_> {
             }))),
             Simulated::Failed => Err(Failure::SimulatedPluginError { node: node.clone() }),
             Simulated::Reply(outputs) => {
-                let reg = self.registry.plugins[&node.plugin]
-                    .nodes
-                    .iter()
-                    .find(|r| r.key == *node)
-                    .ok_or(Failure::Execution)?;
                 if !bounded(&outputs) {
                     return Ok(Some(incomplete(Limit::Output)));
                 }
@@ -408,6 +425,21 @@ impl io::Write for Budget {
 
 struct BoundedThink(ThinkMode);
 impl Think for BoundedThink {
+    fn agent(&self, request: ThinkRequest) -> ContractFuture<'_, Value> {
+        Box::pin(async move {
+            if let ThinkMode::GraphPreview { case } = self.0
+                && let Type::Sum(variants) = &request.spec.response
+                && let Some((variant, schema)) = variants.iter().nth(case % variants.len().max(1))
+            {
+                return Ok(Value::Sum {
+                    variant: variant.clone(),
+                    payload: schema.as_ref().map(sample).transpose()?.map(Box::new),
+                });
+            }
+            self.think(request).await
+        })
+    }
+
     fn think(&self, request: ThinkRequest) -> ContractFuture<'_, Value> {
         Box::pin(async move {
             let value = self.0.think(request).await?;

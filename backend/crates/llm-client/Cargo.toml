@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+cynosure-base-types = { path = "../base-types" }
 cynosure-contract.workspace = true
 cynosure-memory-store = { path = "../memory-store" }
 rusqlite = { version = "0.38", features = ["bundled"] }
@@ -26,6 +27,5 @@ rustix = { version = "1", features = ["process"] }
 tempfile = "3"
 
 [dev-dependencies]
-cynosure-base-types = { path = "../base-types" }
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt"] }

@@ -85,6 +85,12 @@ pub enum ThinkError {
     InvalidResponse,
     #[error("model output did not match the response schema")]
     SchemaMismatch,
+    /// The pointer contains declared field names or positions, never the value.
+    #[error("model output at {pointer:?} expected {expected}")]
+    SchemaMismatchAt {
+        pointer: String,
+        expected: &'static str,
+    },
     #[error("typed answer rejected by host validation")]
     FinalRejected,
     #[error("invalid memory tool call")]
@@ -110,6 +116,10 @@ pub enum ThinkError {
 }
 
 impl ThinkError {
+    pub fn is_schema_mismatch(&self) -> bool {
+        matches!(self, Self::SchemaMismatch | Self::SchemaMismatchAt { .. })
+    }
+
     /// Content-free diagnostic code. Never include upstream text in this mapping.
     pub fn code(&self) -> &'static str {
         match self {
@@ -133,7 +143,7 @@ impl ThinkError {
             Self::Incomplete => "incomplete",
             Self::ResponseTooLarge => "response_too_large",
             Self::InvalidResponse => "invalid_response",
-            Self::SchemaMismatch => "schema_mismatch",
+            Self::SchemaMismatch | Self::SchemaMismatchAt { .. } => "schema_mismatch",
             Self::FinalRejected => "final_rejected",
             Self::InvalidToolCall => "invalid_tool_call",
             Self::InvalidStepBudget => "invalid_step_budget",

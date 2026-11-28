@@ -1,6 +1,7 @@
 #[cfg(unix)]
 mod authoring;
 mod bridge;
+pub(crate) mod mail_notice;
 mod replies;
 mod store;
 #[cfg(unix)]
@@ -14,6 +15,6 @@ pub use store::ChatStore;
 pub use widget::{show_inputs, show_registration};
 
 #[cfg(unix)]
-pub(crate) use authoring::MAIL_REPORT_SIMULATION;
-#[cfg(unix)]
 pub use authoring::evaluation::accept_chat_mail_workflow;
+#[cfg(unix)]
+pub(crate) use authoring::{GRAPH_SIMULATION, MAIL_REPORT_SIMULATION};

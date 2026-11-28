@@ -115,6 +115,14 @@ pub enum Trigger {
 pub enum Node {
     /// Uses the declared input ports and emits a single `result` port.
     Think { spec: ThinkSpec },
+    /// Investigate a typed item and submit a result of the declared schema.
+    Agent {
+        item_type: crate::types::Type,
+        instruction: String,
+        output_schema: crate::types::Type,
+    },
+    /// End this path without an action.
+    Finish,
     /// Read a fresh slot and emit its typed Optional value.
     SlotRead { spec: SlotReadSpec },
     /// Source-backed named-slot write with a durable invocation receipt.

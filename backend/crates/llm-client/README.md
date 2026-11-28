@@ -10,11 +10,13 @@ approval or permission to perform an action.
 The adapter sends a strict `json_schema` response format to Chat Completions
 and checks the model's JSON locally even if the server ignores the schema.
 The root object wraps the requested value under `result` so scalar answers
-work with providers that require an object schema. Supported response types
-are `Text`, `Number`, `Bool`, and records, lists, and optionals built from
-those. Optional fields are required keys whose values may be `null`;
-adjacent `Optional` layers are not supported. `Time`, `Duration`, `EntityRef`,
-`Tuple`, `Sum`, and overly deep response types fail before a request is sent.
+work with providers that require an object schema. Plain enums use string
+values. Sums carrying data use objects with a `variant` and, where defined,
+its `payload`. Tuples use numbered object fields. A duration has `amount` and
+`unit` fields. Timestamps and entity references use strings. Optional fields
+are required keys whose values may be `null`. An optional inside another
+optional uses a `value` wrapper to distinguish its null from the outer null.
+Schema mismatches report the affected JSON pointer when the result parses.
 
 The provider must support `response_format: json_schema` with streaming
 Chat Completions. The client accepts SSE with `finish_reason: stop` and

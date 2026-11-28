@@ -130,6 +130,7 @@ impl<'a, E: Entities + ?Sized> Checker<'a, E> {
                     self.entity(join(&at, "id"), Some(id.0))?;
                     self.plain(join(&at, "label"), label);
                 }
+                TextPart::Mail { label, .. } => self.plain(join(&at, "label"), label),
             }
         }
         Ok(())
@@ -791,7 +792,7 @@ fn flat(text: &ChatText) -> String {
     text.iter()
         .map(|part| match part {
             TextPart::Text { text } => text.as_str(),
-            TextPart::Entity { label, .. } => label.as_str(),
+            TextPart::Entity { label, .. } | TextPart::Mail { label, .. } => label.as_str(),
         })
         .collect()
 }

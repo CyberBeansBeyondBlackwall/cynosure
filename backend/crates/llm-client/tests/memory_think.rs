@@ -12,7 +12,13 @@ use cynosure_llm_client::{
 };
 use rusqlite::Connection;
 use serde_json::json;
-use std::{path::Path, sync::Arc};
+use std::{
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 use support::{SOURCE, approve_choice, fixture, request, reserve, set, set_contact, text};
 
 struct Fake<F>(F);
@@ -450,8 +456,90 @@ async fn stops_without_executing_final_turn_calls_and_revalidates_fake_output() 
         .unwrap_err();
     assert_eq!(
         err.downcast_ref::<ThinkError>(),
-        Some(&ThinkError::SchemaMismatch)
+        Some(&ThinkError::SchemaMismatchAt {
+            pointer: "/result".into(),
+            expected: "object with the declared fields",
+        })
     );
+}
+
+#[tokio::test]
+async fn workflow_agent_repairs_one_submission_with_the_same_memory_evidence() {
+    let (_tmp, _path, store, _, _) = fixture(false);
+    let mut spec = request();
+    spec.spec.response = Type::Record(
+        [
+            (
+                "decision".into(),
+                Type::Sum([("no".into(), None), ("yes".into(), None)].into()),
+            ),
+            ("reason".into(), Type::Text),
+        ]
+        .into(),
+    );
+    let answer = |decision: &str| {
+        Value::Record(
+            [
+                (
+                    "decision".into(),
+                    Value::Sum {
+                        variant: decision.into(),
+                        payload: None,
+                    },
+                ),
+                ("reason".into(), text("The roster confirms the role.")),
+            ]
+            .into(),
+        )
+    };
+    for repair_succeeds in [true, false] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let model_calls = calls.clone();
+        let model = fake(move |request, history, mode| {
+            let attempt = model_calls.fetch_add(1, Ordering::Relaxed);
+            if attempt == 0 {
+                assert!(history.is_empty());
+                assert_eq!(mode, ToolMode::Allow);
+                return Step::Calls(vec![call(
+                    "read",
+                    MemoryTool::ReadSource {
+                        id: "roster".into(),
+                    },
+                )]);
+            }
+            assert_eq!(history.len(), 1);
+            assert_eq!(history[0][0].output, json!({"ok": true, "result": SOURCE}));
+            match attempt {
+                1 => Step::Final(answer("maybe")),
+                2 => {
+                    assert_eq!(mode, ToolMode::FinalOnly);
+                    assert!(request.spec.task.contains("/result/decision"));
+                    assert!(
+                        request
+                            .spec
+                            .task
+                            .contains("one of the declared enum values")
+                    );
+                    Step::Final(answer(if repair_succeeds { "yes" } else { "maybe" }))
+                }
+                _ => panic!("the workflow agent exceeded its correction budget"),
+            }
+        });
+        let model = MemoryThink::open(model, store.reader(), 3).unwrap();
+        let response = model.agent(spec.clone()).await;
+        if repair_succeeds {
+            assert_eq!(response.unwrap(), answer("yes"));
+        } else {
+            assert_eq!(
+                response.unwrap_err().downcast_ref::<ThinkError>(),
+                Some(&ThinkError::SchemaMismatchAt {
+                    pointer: "/result/decision".into(),
+                    expected: "one of the declared enum values",
+                })
+            );
+        }
+        assert_eq!(calls.load(Ordering::Relaxed), 3);
+    }
 }
 
 #[tokio::test]

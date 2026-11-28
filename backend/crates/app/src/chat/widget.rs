@@ -40,12 +40,15 @@ pub fn show_registration() -> NodeRegistration {
     }
 }
 
+/// Mail links come from published notifications. The generic show port keeps
+/// its original text and entity variants.
 pub fn show_inputs(text: ChatText, service: bool, notification: Option<String>) -> Bindings {
     let parts = text
         .into_iter()
         .map(|part| {
             let (variant, value) = match part {
                 TextPart::Text { text } => ("text", Value::Text(text)),
+                TextPart::Mail { label, .. } => ("text", Value::Text(label)),
                 TextPart::Entity { id, label } => (
                     "entity",
                     Value::Record(
@@ -254,6 +257,11 @@ pub(crate) async fn publish_command(host: &UserHost, command: &ReceivedCommand) 
                 (command.node() == "notify").then(|| text.clone()),
                 vec![],
             )
+        }
+        super::mail_notice::NAME => {
+            let (body, notification) =
+                super::mail_notice::message(command.sequence(), command.inputs())?;
+            (body, notification, vec![])
         }
         morning_digest::WIDGET => {
             let mut digest = morning_digest::DigestDay::decode(

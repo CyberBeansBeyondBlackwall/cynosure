@@ -1,4 +1,4 @@
-//! Data rendered by chat clients as text and entity links, never markup.
+//! Data rendered by chat clients as text and typed links, never markup.
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use uuid::Uuid;
@@ -21,6 +21,7 @@ id!(ChatEntityId);
 pub enum TextPart {
     Text { text: String },
     Entity { id: ChatEntityId, label: String },
+    Mail { sequence: String, label: String },
 }
 pub type ChatText = Vec<TextPart>;
 

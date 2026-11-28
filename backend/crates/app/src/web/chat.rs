@@ -26,6 +26,17 @@ pub(super) struct HistoryQuery {
     limit: Option<u32>,
 }
 
+pub(super) async fn mail_notice(
+    SelectedUser(user): SelectedUser,
+    Path(sequence): Path<u64>,
+) -> WebResult<Json<chat::mail_notice::MailNoticeLetter>> {
+    chat::mail_notice::letter(&user.host, sequence)
+        .await
+        .map_err(WebError::internal)?
+        .map(Json)
+        .ok_or_else(WebError::missing)
+}
+
 pub(super) async fn history(
     SelectedUser(user): SelectedUser,
     query: Result<Query<HistoryQuery>, QueryRejection>,
@@ -325,7 +336,7 @@ fn approval_caption(card: &DecisionCard) -> String {
         .iter()
         .map(|part| match part {
             TextPart::Text { text } => text.as_str(),
-            TextPart::Entity { label, .. } => label.as_str(),
+            TextPart::Entity { label, .. } | TextPart::Mail { label, .. } => label.as_str(),
         })
         .collect();
     title.trim().trim_end_matches('?').to_owned()

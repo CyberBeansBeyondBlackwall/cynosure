@@ -165,7 +165,13 @@ async fn json_fixture_errors_fail_closed() {
     );
     server.join().unwrap();
     for (sample, expected) in [
-        ("wrong_type", ThinkError::SchemaMismatch),
+        (
+            "wrong_type",
+            ThinkError::SchemaMismatchAt {
+                pointer: "/result".into(),
+                expected: "boolean",
+            },
+        ),
         ("extra_key", ThinkError::SchemaMismatch),
         ("missing_key", ThinkError::SchemaMismatch),
         ("array_root", ThinkError::SchemaMismatch),
@@ -241,7 +247,10 @@ async fn unsupported_response_and_wrong_inputs_fail_before_network() {
         None,
     )
     .unwrap();
-    let err = client.think(request(Type::Time)).await.unwrap_err();
+    let err = client
+        .think(request(Type::Sum(Default::default())))
+        .await
+        .unwrap_err();
     assert_eq!(
         err.downcast_ref::<ThinkError>(),
         Some(&ThinkError::UnsupportedSchema)
@@ -413,7 +422,7 @@ async fn http_step_rejects_malformed_calls_and_wrong_final_schema() {
     );
     assert!(matches!(
         client.step(&req, &[], ToolMode::FinalOnly).await,
-        Err(ThinkError::SchemaMismatch)
+        Err(ThinkError::SchemaMismatchAt { .. })
     ));
     server.join().unwrap();
 }
@@ -530,7 +539,13 @@ async fn observed_chat_completions_correlates_mail_and_preserves_usage_on_invali
         })),
     };
     let report = agent.run_observed(request(Type::Bool), options).await;
-    assert_eq!(report.result, Err(ThinkError::SchemaMismatch));
+    assert_eq!(
+        report.result,
+        Err(ThinkError::SchemaMismatchAt {
+            pointer: "/result".into(),
+            expected: "boolean",
+        })
+    );
     assert!(matches!(
         report.evidence[0].data,
         Evidence::OpenMailDecisions(_)

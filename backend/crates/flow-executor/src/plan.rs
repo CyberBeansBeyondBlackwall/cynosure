@@ -138,6 +138,19 @@ impl Plan {
         let one = |name: &str, schema| Ports::from([(name.into(), schema)]);
         Ok(match node {
             Node::Think { spec } => (spec.inputs.clone(), one("result", spec.response.clone())),
+            Node::Agent {
+                item_type,
+                output_schema,
+                ..
+            } => (
+                one("event", item_type.clone()),
+                [
+                    ("item".into(), item_type.clone()),
+                    ("result".into(), output_schema.clone()),
+                ]
+                .into(),
+            ),
+            Node::Finish => (empty(), empty()),
             Node::SlotRead { spec } => {
                 if self.slot_schema(&spec.selector.type_id)? != &spec.value_schema {
                     return Err(Error::Slot(crate::SlotLookupError::Invalid(format!(
@@ -190,6 +203,18 @@ impl Plan {
         let mut ports = BTreeMap::new();
         for (id, node) in &self.flow.nodes {
             ports.insert(id.as_str(), self.ports(node)?);
+            if let Node::Agent {
+                instruction,
+                output_schema,
+                ..
+            } = node
+            {
+                if !cynosure_contract::think::valid_agent_instruction(instruction) {
+                    return Err(invalid("agent step requires a nonempty instruction"));
+                }
+                crate::checker::check_agent_schema(id, output_schema)
+                    .map_err(|err| invalid(err.message.into_string()))?;
+            }
             if let Node::Timer { delay } = node {
                 semantics
                     .validate_value(&Type::Duration, &Value::Duration(delay.clone()))

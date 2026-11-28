@@ -776,6 +776,8 @@ fn proposal_card(
         overview.push(format!("Встреча «{title}»"));
     } else if let Some(filter) = crate::mail_rule::Filter::from_flow(&checked.flow) {
         overview.push(filter.description());
+    } else if let Some(title) = checked.flow.titles.get(&checked.flow.entry) {
+        overview.push(title.clone());
     } else {
         overview.push(shown.version.name.clone());
     }
@@ -877,7 +879,10 @@ impl ChatStore {
         let mut query = db.prepare(
             "SELECT a.name,a.sequence,a.at_ms,
                     NOT EXISTS(SELECT 1 FROM authored_activation n WHERE n.actor=a.actor AND n.name=a.name AND n.sequence>a.sequence),
-                    v.activation IS NOT NULL,a.action <> 'disable'
+                    v.activation IS NOT NULL,a.action <> 'disable',
+                    (SELECT json_extract(step.value,'$.title')
+                     FROM json_each(a.document,'$.nodes') step
+                     WHERE step.key=json_extract(a.document,'$.entry'))
              FROM authored_activation a LEFT JOIN authored_activation_viewed v ON v.activation=a.sequence
              WHERE a.actor=?1 ORDER BY a.sequence",
         )?;
@@ -885,6 +890,7 @@ impl ChatStore {
             .query_map([actor], |r| {
                 Ok(ScenarioChange {
                     name: r.get(0)?,
+                    title: r.get(6)?,
                     revision: r.get::<_, i64>(1)?.to_string(),
                     at_ms: r.get::<_, i64>(2)?.to_string(),
                     latest: r.get(3)?,

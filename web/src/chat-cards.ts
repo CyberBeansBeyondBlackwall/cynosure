@@ -14,19 +14,33 @@ import { scenarioGraph } from "./scenario-views";
 export type OpenProfile = (id: ChatEntityId, label: string) => void;
 export const plain = (parts: TextPart[]) =>
   parts.map((p) => (p.kind === "text" ? p.text : p.label)).join("");
-export const rich = (parts: TextPart[], open: OpenProfile) =>
-  parts.map((p) =>
-    p.kind === "text"
-      ? p.text
-      : h(
-          "button.chat-inline.person-link",
-          {
-            attrs: { type: "button" },
-            on: { click: () => open(p.id, p.label) },
-          },
-          p.label,
-        ),
-  );
+export const rich = (
+  parts: TextPart[],
+  open: OpenProfile,
+  openMail?: (sequence: string) => void,
+) =>
+  parts.map((part) => {
+    if (part.kind === "text") return part.text;
+    if (part.kind === "mail")
+      return openMail
+        ? h(
+            "button.chat-inline.content-link",
+            {
+              attrs: { type: "button", "aria-haspopup": "dialog" },
+              on: { click: () => openMail(part.sequence) },
+            },
+            part.label,
+          )
+        : part.label;
+    return h(
+      "button.chat-inline.person-link",
+      {
+        attrs: { type: "button" },
+        on: { click: () => open(part.id, part.label) },
+      },
+      part.label,
+    );
+  });
 
 // Saved cards can predate the stricter question and caption checks.
 export function decisionQuestion(card: DecisionPage["card"]): TextPart[] {
