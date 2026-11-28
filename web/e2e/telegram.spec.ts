@@ -128,6 +128,17 @@ async function api(page: Page, prefix: string, current = message) {
           return r.fulfill({ contentType: "application/json", body: "null" });
         case "/api/assistant-profile":
           return r.fulfill({ status: 404, json: { error: "not provisioned" } });
+        case "/api/todo":
+          return r.fulfill({
+            json: {
+              active: 0,
+              mail: [],
+              actions: [],
+              monday: [],
+              waiting: [],
+              overflow: 0,
+            },
+          });
         case "/api/assistant-name":
           return r.fulfill({ json: { name: "Сайя" } });
         case "/api/chat":
@@ -168,6 +179,136 @@ const bridgeCall = (page: Page, name: string) =>
     w.telegramTest.call(name);
     return { shown: w.telegramTest.shown, count: w.telegramTest.count() };
   }, name);
+
+test("decision approval is immediate and a missed deadline keeps the footer fixed", async ({
+  page,
+  context,
+}) => {
+  await page.clock.install();
+  const question = "Перенести 600 тыс. ₽ с маркетинга на партнёров?";
+  const exact = makeCard(card, question);
+  exact.kind = "exact_approval";
+  exact.card.question = [{ kind: "text", text: question }];
+  exact.card.draft = null;
+  exact.respond_by = Date.now() + 60_000;
+  const current: ChatMessage = {
+    ...message,
+    body: { kind: "decisions", pages: [exact] },
+  };
+  await bridge(page);
+  await api(page, "/telegram", current);
+  await page.route("**/telegram/session", (route) =>
+    route.fulfill({ json: { start_param: start }, headers: cookie }),
+  );
+  await page.goto("/telegram/");
+  const panel = page.locator(`[data-page="${card}"]`);
+  const heading = panel.getByRole("heading", { name: question });
+  const footer = panel.locator(".chat-answer-slot");
+  const yes = panel.getByRole("button", { name: "Да", exact: true });
+  await expect(yes).toBeVisible();
+  const geometry = () =>
+    panel.evaluate((element) => {
+      const heading = element.querySelector("h3");
+      const footer = element.querySelector(".chat-answer-slot");
+      return {
+        heading:
+          (heading?.getBoundingClientRect().top ?? 0) -
+          element.getBoundingClientRect().top,
+        cardHeight: element.getBoundingClientRect().height,
+        footerHeight: footer?.getBoundingClientRect().height,
+      };
+    });
+  const initial = await geometry();
+
+  // Keep the journal lock busy through the tap and through a real offline event.
+  await page.evaluate(
+    () =>
+      new Promise<void>((ready) => {
+        void navigator.locks.request(
+          "cynosure.chat.outbox.v1:synthetic",
+          () =>
+            new Promise<void>((unlock) => {
+              window.addEventListener("test-release-outbox", () => unlock(), {
+                once: true,
+              });
+              ready();
+            }),
+        );
+      }),
+  );
+  let requests = 0;
+  let notices = 0;
+  await page.route("**/telegram/api/chat/decisions", async (route) => {
+    requests++;
+    exact.revision += 1;
+    exact.state = "approved";
+    exact.receipt = {
+      kind: "completed",
+      action: question,
+      at_ms: 1796883360000,
+    };
+    await route.fulfill({ status: 204 });
+  });
+  await page.route("**/telegram/api/chat/action-delays", async (route) => {
+    notices++;
+    expect(route.request().postDataJSON().actions).toEqual([
+      {
+        id: expect.any(String),
+        target: { message: id, page: card, revision: 1 },
+        reason: "reach",
+      },
+    ]);
+    await route.fulfill({
+      json: {
+        ...message,
+        id: uuid(100),
+        position: "3",
+        body: {
+          kind: "service",
+          text: [
+            {
+              kind: "text",
+              text: "Пока не удалось связаться с сервисом. Продолжу, как только смогу.",
+            },
+          ],
+        },
+      },
+    });
+  });
+  await yes.click();
+  await expect(heading).toBeVisible();
+  await expect(panel).toHaveAttribute("data-state", "approved");
+  await expect(footer.getByRole("button", { name: "изменить" })).toBeEnabled();
+  await expect(footer).toContainText(/Выполню в \d{2}:\d{2} · изменить/);
+  await expect(footer.getByRole("status")).toHaveCount(0);
+  await expect(yes).toHaveCount(0);
+  expect(requests).toBe(0);
+  expect(await geometry()).toEqual(initial);
+
+  await context.setOffline(true);
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("test-release-outbox")),
+  );
+  await expect(footer).toContainText(/Выполню в \d{2}:\d{2} · изменить/);
+  await expect(footer.getByRole("status")).toHaveCount(0);
+  expect(await geometry()).toEqual(initial);
+
+  await page.clock.fastForward(61_000);
+  await expect(footer).toContainText("Выполню, как только смогу");
+  await expect(
+    page.getByText(/Пока не удалось связаться с сервисом/),
+  ).toHaveCount(1);
+  expect(await geometry()).toEqual(initial);
+
+  await context.setOffline(false);
+  await expect.poll(() => requests).toBe(1);
+  await expect(footer).toContainText("Выполнено в");
+  await expect(
+    page.getByText(/Пока не удалось связаться с сервисом/),
+  ).toHaveCount(1);
+  expect(notices).toBe(1);
+  expect(await geometry()).toEqual(initial);
+});
 
 test("Telegram waits for same-origin session, then scopes assets, SSE and linked card", async ({
   page,

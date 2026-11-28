@@ -27,7 +27,7 @@ export type DecisionCard = { question: Array<TextPart>, extra: Array<TextPart> |
  * Agent-authored status for this answer. Older cards omit it.
  */
 yes_outcome?: string, no_outcome?: string, };
-export type DecisionReceipt = { "kind": "failed", action: string, } | { "kind": "completed", action: string, at_ms: number, };
+export type DecisionReceipt = { "kind": "delayed" } | { "kind": "failed", action: string, } | { "kind": "completed", action: string, at_ms: number, };
 export type DecisionRepeats = { count: number,
 /**
  * Original receipt time of the latest repeat, in Unix milliseconds.

@@ -368,6 +368,53 @@ async fn pending_approval_survives_restart_then_http_resumes_run() {
     let server = Server::start(host.clone(), assets).await;
     let mut stream = server.events(None).await;
     assert_eq!(stream.until::<api::Inbox>("inbox", |_| true).await, pending);
+    let mut chat = server.stream("/api/chat/events", None).await;
+    let change = chat
+        .until::<cynosure_contract::chat::ChatChange>("chat", |change| {
+            !change.message.body.pages().is_empty()
+        })
+        .await;
+    let page = &change.message.body.pages()[0];
+    let target = json!({
+        "message": change.message.id,
+        "page": page.id,
+        "revision": page.revision,
+    });
+    let report = || {
+        json!({
+            "actions": [{
+                "id": uuid::Uuid::new_v4(),
+                "target": target,
+                "reason": "reach",
+            }]
+        })
+    };
+    let notice = server
+        .post("/api/chat/action-delays", &report())
+        .await
+        .json::<Option<cynosure_contract::chat::ChatMessage>>()
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(notice.reply_to.unwrap().page, Some(page.id));
+    let cynosure_contract::chat::ChatBody::Service { text } = notice.body else {
+        panic!("expected a service notice");
+    };
+    assert!(
+        serde_json::to_string(&text)
+            .unwrap()
+            .contains("Пока не удалось связаться с сервисом.")
+    );
+    assert!(
+        server
+            .post("/api/chat/action-delays", &report())
+            .await
+            .json::<Option<cynosure_contract::chat::ChatMessage>>()
+            .await
+            .unwrap()
+            .is_none()
+    );
+    drop(chat);
     let request = &pending.approvals[0];
     let mut decision = json!({"kind":"approval", "run": request.run, "invocation":request.invocation, "verdict":"approved"});
     decision["inputs"] = json!({"message":"not the frozen action"});
@@ -403,6 +450,25 @@ async fn pending_approval_survives_restart_then_http_resumes_run() {
         host.status(&run).await.unwrap(),
         Status::ApprovalGrace { .. }
     ));
+    let stale = server
+        .http
+        .post(format!("{}/api/chat/decisions", server.url))
+        .header("x-cynosure-action-id", uuid::Uuid::new_v4().to_string())
+        .json(&json!({ "target": target, "answer": "yes" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    assert_eq!(stale.headers()["x-cynosure-action-reported"], "1");
+    let current_notice = server
+        .get(&format!("/api/chat/messages/{}", notice.id.0))
+        .await
+        .json::<cynosure_contract::chat::ChatMessage>()
+        .await
+        .unwrap();
+    let updated_notice = serde_json::to_string(&current_notice.body).unwrap();
+    assert!(updated_notice.contains("карточка уже изменилась"));
+    assert!(!updated_notice.contains("Пока не удалось связаться"));
     clock.set(300_000);
     let note = stream
         .until::<api::Notification>("notification", |_| true)

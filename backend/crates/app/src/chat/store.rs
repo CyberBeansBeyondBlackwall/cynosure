@@ -63,6 +63,112 @@ impl ChatStore {
         })
     }
 
+    pub(crate) fn missed_action_reported(&self, target: ChatPageRevision) -> Result<bool> {
+        let db = self.0.lock().expect("chat database lock");
+        Ok(db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM chat_missed_action WHERE page=?1 AND revision=?2)",
+            params![target.page.0.to_string(), target.revision],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub(crate) fn publish_missed_actions(
+        &self,
+        at: i64,
+        notices: &[(ChatPageRevision, String)],
+    ) -> Result<Option<ChatMessage>> {
+        if notices.is_empty() {
+            return Ok(None);
+        }
+        self.write(|db| {
+            let mut fresh = Vec::new();
+            for (target, text) in notices {
+                if db.execute(
+                    "INSERT INTO chat_missed_action(page, revision) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
+                    params![target.page.0.to_string(), target.revision],
+                )? == 1
+                {
+                    fresh.push((target, text.as_str()));
+                }
+            }
+            if fresh.is_empty() {
+                return Ok(None);
+            }
+            let reply_to = match fresh.as_slice() {
+                [(target, _)] => Some(ChatLink {
+                    message: target.message,
+                    page: Some(target.page),
+                }),
+                _ => None,
+            };
+            let text = fresh
+                .iter()
+                .map(|(_, text)| one_line(text))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let message = self.insert(db, at, ChatBody::Service { text: plain(text) }, reply_to, None)?;
+            let notice = message.id.0.to_string();
+            for (index, (target, _)) in fresh.iter().enumerate() {
+                db.execute(
+                    "UPDATE chat_missed_action SET notice=?3, line_index=?4 WHERE page=?1 AND revision=?2",
+                    params![target.page.0.to_string(), target.revision, notice, i64::try_from(index)?],
+                )?;
+            }
+            Ok(Some(message))
+        })
+    }
+
+    pub(crate) fn update_missed_action(
+        &self,
+        target: ChatPageRevision,
+        text: &str,
+    ) -> Result<bool> {
+        self.write(|db| {
+            let row = db.query_row(
+                "SELECT notice,line_index FROM chat_missed_action WHERE page=?1 AND revision=?2",
+                params![target.page.0.to_string(), target.revision],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+            ).optional()?;
+            let Some((notice, index)) = row else {
+                return Ok(false);
+            };
+            let link = ChatLink {
+                message: MessageId(Uuid::parse_str(&notice)?),
+                page: None,
+            };
+            let mut message = lookup(db, link)?.ok_or("missing delay notice")?;
+            let ChatBody::Service { text: content } = &mut message.body else {
+                return Err("expected a delay notice".into());
+            };
+            let [TextPart::Text { text: joined }] = content.as_mut_slice() else {
+                return Err("expected delay notice lines".into());
+            };
+            let mut lines: Vec<_> = joined.split('\n').collect();
+            let replacement = one_line(text);
+            let line = lines
+                .get_mut(usize::try_from(index)?)
+                .ok_or("missing delay notice line")?;
+            if *line != replacement {
+                *line = &replacement;
+                *joined = lines.join("\n");
+                message.read_by_user = false;
+                append(db, &message, None)?;
+            }
+            Ok(true)
+        })
+    }
+
+    pub(super) fn execution_plan(&self, authority: &Authority) -> Result<Option<(u32, i64)>> {
+        let db = self.0.lock().expect("chat database lock");
+        Ok(db
+            .query_row(
+                "SELECT revision, due_ms FROM chat_execution_plan WHERE authority=?1",
+                [serde_json::to_string(authority)?],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
+
     pub(crate) fn open(path: &Path) -> Result<Self> {
         Self::open_with_ids(path, false)
     }
@@ -705,6 +811,29 @@ impl ChatStore {
                 return Err("missing decision".into());
             };
             let p = m.body.page_mut(id).ok_or("missing page")?;
+            if replacement.is_some() {
+                db.execute(
+                    "DELETE FROM chat_execution_plan WHERE authority=?1",
+                    [&source],
+                )?;
+            } else if matches!(old, Authority::Approval(_))
+                && let Some(due) = change_until
+                    .filter(|_| state == DecisionState::Approved)
+                    .or_else(|| {
+                        p.change_until
+                            .filter(|_| p.state == DecisionState::Approved)
+                    })
+            {
+                let revision = if p.state == DecisionState::Approved {
+                    p.revision.saturating_sub(1)
+                } else {
+                    p.revision
+                };
+                db.execute(
+                    "INSERT INTO chat_execution_plan VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING",
+                    params![source, revision, due],
+                )?;
+            }
             if p.state == state
                 && p.change_until == change_until
                 && p.receipt == receipt
@@ -786,6 +915,10 @@ impl ChatStore {
             Ok(Some(m))
         })
     }
+}
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn collect_pending(

@@ -5,7 +5,7 @@ use axum::{
     middleware::Next,
     response::{IntoResponse, Response},
 };
-use cynosure_contract::chat::ChatLink;
+use cynosure_contract::chat::{ChatLink, ChatPageRevision};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -52,14 +52,22 @@ async fn identified(request: Request, next: Next) -> Result<Response, WebError> 
     digest.update([0]);
     digest.update(&bytes);
     let path = path.to_owned();
-    let target = serde_json::from_slice::<serde_json::Value>(&bytes)
-        .ok()
-        .and_then(|value| {
-            let link = value
-                .get("target")
-                .or_else(|| value.get("reply_to"))
-                .unwrap_or(&value);
-            serde_json::from_value::<ChatLink>(link.clone()).ok()
+    let payload = serde_json::from_slice::<serde_json::Value>(&bytes).ok();
+    let target_value = payload.as_ref().map(|value| {
+        value
+            .get("target")
+            .or_else(|| value.get("reply_to"))
+            .unwrap_or(value)
+    });
+    let revision = target_value
+        .and_then(|value| serde_json::from_value::<ChatPageRevision>(value.clone()).ok());
+    let target = revision
+        .map(|revision| ChatLink {
+            message: revision.message,
+            page: Some(revision.page),
+        })
+        .or_else(|| {
+            target_value.and_then(|value| serde_json::from_value::<ChatLink>(value.clone()).ok())
         });
     let fingerprint = format!("{:x}", digest.finalize());
     let request = Request::from_parts(parts, Body::from(bytes));
@@ -87,6 +95,21 @@ async fn identified(request: Request, next: Next) -> Result<Response, WebError> 
                     HeaderValue::from_str(&content_type).map_err(WebError::internal)?,
                 );
             }
+            let reported = reported
+                || if !response.status().is_success()
+                    && (path == "/chat/decisions" || path.ends_with("/api/chat/decisions"))
+                    && let Some(revision) = revision
+                {
+                    let chat = chat.clone();
+                    blocking(move || {
+                        chat.chat
+                            .missed_action_reported(revision)
+                            .map_err(WebError::internal)
+                    })
+                    .await?
+                } else {
+                    false
+                };
             if reported {
                 response
                     .headers_mut()
@@ -106,12 +129,38 @@ async fn identified(request: Request, next: Next) -> Result<Response, WebError> 
             return Ok(response);
         }
         let (mut parts, body) = response.into_parts();
-        let notice = if status.is_success() {
+        let was_reported = if !status.is_success()
+            && (path == "/chat/decisions" || path.ends_with("/api/chat/decisions"))
+            && let Some(revision) = revision
+            && let Some(text) = rejection_path(&path, status)
+        {
+            let chat = chat.clone();
+            blocking(move || {
+                let store = &chat.chat;
+                if !store
+                    .missed_action_reported(revision)
+                    .map_err(WebError::internal)?
+                {
+                    return Ok(false);
+                }
+                let title = super::chat::decision_caption(store, revision)?;
+                let updated =
+                    title.map_or_else(|| text.to_owned(), |title| format!("«{title}». {text}"));
+                store
+                    .update_missed_action(revision, &updated)
+                    .map_err(WebError::internal)
+            })
+            .await?
+        } else {
+            false
+        };
+        let notice = if status.is_success() || was_reported {
             None
         } else {
             rejection_path(&path, status).map(|text| (host.clock.now_ms(), text, target))
         };
-        if notice.is_some() {
+        let reported = notice.is_some() || was_reported;
+        if reported {
             parts.headers.insert(NOTICE, HeaderValue::from_static("1"));
         }
         let bytes = to_bytes(body, usize::MAX)

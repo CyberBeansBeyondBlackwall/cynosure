@@ -116,6 +116,7 @@ pub struct DecisionCard {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DecisionReceipt {
+    Delayed,
     Failed {
         action: String,
     },

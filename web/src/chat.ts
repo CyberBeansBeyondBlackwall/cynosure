@@ -70,9 +70,11 @@ import {
   accountHeaders,
   actionHeader,
   chatOutbox,
+  delayText,
   type Entry,
   entryStatus,
   type Outbox,
+  overdue,
   rememberedScope,
   rememberScope,
   scopeHeader,
@@ -155,11 +157,13 @@ export function mountChat(
   let clock: { server: number; received: number } | undefined;
   const now = () =>
     clock ? clock.server + performance.now() - clock.received : Date.now();
+  const serverNow = () => (clock ? now() : undefined);
   function sampleClock(value: string | null | undefined) {
     if (!value) return;
     const server = Number(value);
     if (!Number.isSafeInteger(server)) return;
     clock = { server, received: performance.now() };
+    outbox?.scheduleDeadlines();
   }
   const selected = new Map<string, string>();
   const workReports = new Map<string, Result<AssistantWork> | undefined>();
@@ -603,6 +607,7 @@ export function mountChat(
         error = message ?? "Не удалось сохранить очередь на этом устройстве.";
         render();
       },
+      serverNow,
     );
     demo?.bind(outbox);
   }
@@ -615,7 +620,7 @@ export function mountChat(
   function syncFailure(read: { status: number; message: string }) {
     return read.status === 401 || read.status === 412
       ? failure(read.status, read.message)
-      : failure(0, read.message);
+      : failure(read.status === 0 ? 0 : 503, read.message);
   }
   async function deliver(entry: Entry): Promise<Result<unknown>> {
     const through = log.cursor;
@@ -630,6 +635,20 @@ export function mountChat(
         signal: AbortSignal.timeout(12_000),
       });
     switch (entry.kind) {
+      case "delay": {
+        const result = await post<ChatMessage | null>(
+          "/api/chat/action-delays",
+          {
+            actions: entry.body.map(({ id, target, reason }) => ({
+              id,
+              target,
+              reason,
+            })),
+          },
+        );
+        if (active && result.ok && result.value) log.put(result.value, through);
+        return result;
+      }
       case "message": {
         const follow = atEnd();
         const result = await post<ChatMessage>("/api/chat", entry.body, {
@@ -782,7 +801,7 @@ export function mountChat(
             const previous = telegram ? null : rememberedScope();
             if (!scope && previous && !navigator.onLine) useScope(previous);
             offline = true;
-            backlogError = "История чата доступна при подключении.";
+            backlogError = "История чата пока недоступна.";
           } else {
             if (!telegram) rememberScope(null);
             backlogError = result.message;
@@ -854,16 +873,9 @@ export function mountChat(
         ...page,
         state: entry.body.answer === "yes" ? "approved" : "rejected",
         change_until: entry.due,
-        // Older cards have no authored phrase. Show the grace estimate while
-        // the answer is in the queue, then let the server's card take over.
-        card:
-          entry.due !== undefined && !page.card.yes_outcome
-            ? {
-                ...page.card,
-                yes_outcome:
-                  page.card.yes_label === "Отправить" ? "Отправлю" : "Выполню",
-              }
-            : page.card,
+        receipt: overdue(entry, serverNow())
+          ? { kind: "delayed" }
+          : page.receipt,
       };
     }
     if (
@@ -921,6 +933,11 @@ export function mountChat(
           kind: "decision",
           body: { target, answer },
           due,
+          dueAt:
+            due === undefined
+              ? undefined
+              : Date.now() + Math.max(0, due - now()),
+          title: plain(decisionQuestion(page.card)).replace(/\?$/, ""),
         }))
       )
         interactiveOffers.delete(page.id);
@@ -2014,20 +2031,12 @@ export function mountChat(
             ...(ready && !rows.length
               ? [h("p.muted", "В чате пока нет сообщений.")]
               : []),
-            ...(offline && ready
-              ? [
-                  h(
-                    "p.muted",
-                    { attrs: { role: "status" } },
-                    "Переподключение…",
-                  ),
-                ]
-              : []),
             ...rows,
             ...(outbox?.entries() ?? [])
               .filter(
                 (entry) =>
                   entry.kind === "message" ||
+                  entry.kind === "delay" ||
                   (entry.failed &&
                     !entry.reported &&
                     entry.kind !== "read" &&
@@ -2155,6 +2164,30 @@ export function mountChat(
     watch();
   }
   function queuedRow(entry: Entry) {
+    if (entry.kind === "delay") {
+      const published = new Set(
+        log
+          .ordered()
+          .flatMap((message) =>
+            message.body.kind === "service" &&
+            (entry.recordedAt === undefined ||
+              Number(message.at_ms) >= entry.recordedAt)
+              ? plain(message.body.text).split("\n")
+              : [],
+          ),
+      );
+      const lines = entry.body
+        .map(delayText)
+        .filter((line) => !published.has(line));
+      return lines.length
+        ? h("article.chat-message.chat-service", { key: entry.id }, [
+            h(
+              "div.chat-bubble",
+              lines.map((line) => h("div", line)),
+            ),
+          ])
+        : null;
+    }
     const target =
       entry.kind === "decision" || entry.kind === "revise"
         ? entry.body.target

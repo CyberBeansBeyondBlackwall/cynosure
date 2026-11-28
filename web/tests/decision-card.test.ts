@@ -154,9 +154,10 @@ test("decision outcomes report state without repeating the question or receipt a
     ],
     [
       { card: { ...card, yes_outcome: "Принято" }, change_until: deadline },
-      "Принято",
+      "Выполню в 09:03",
     ],
-    [{ change_until: deadline }, "Принято"],
+    [{ change_until: deadline }, "Выполню в 09:03"],
+    [{ receipt: { kind: "delayed" } }, "Выполню, как только смогу"],
     [{ state: "rejected", change_until: deadline }, "Отклонено"],
     [{ card, state: "rejected" }, "Отклонено"],
     [

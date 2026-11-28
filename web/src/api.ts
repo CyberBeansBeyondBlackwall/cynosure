@@ -51,8 +51,11 @@ export async function request<T>(
       headers: r.headers,
       value: r.status === 204 ? undefined : await r.json(),
     };
-  } catch {
-    return failure(0, "Не удалось получить ответ от приложения.");
+  } catch (error) {
+    return failure(
+      error instanceof SyntaxError ? 502 : 0,
+      "Не удалось получить ответ от приложения.",
+    );
   }
 }
 

@@ -471,6 +471,7 @@ button.header-settings {
   border-radius: 0;
 }
 .chat-service .chat-bubble {
+  white-space: pre-line;
   background: none;
   border: 0;
   padding: 2px;
@@ -692,13 +693,21 @@ button.header-settings {
   text-transform: uppercase;
   letter-spacing: 0.08em;
 }
+.chat-answer-slot {
+  flex: 0 0 72px;
+  block-size: 72px;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 1px;
+  padding-block-start: 4px;
+}
 .chat-answer {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
   gap: 3px;
-  min-height: 52px;
-  padding-top: 12px;
+  min-height: 40px;
   font-size: 13px;
 }
 .chat-answer button,
@@ -763,6 +772,7 @@ button.todo-drop {
 }
 .chat-outcome {
   display: flex;
+  min-height: 26px;
   color: var(--outcome, var(--muted));
   font-weight: 600;
 }
@@ -1216,9 +1226,14 @@ a[href^="tel:"] {
   padding: 0.5rem 0.75rem;
   overflow-wrap: anywhere;
 }
-.chat-queued small,
-.chat-queue-status {
+.chat-queued small {
   display: block;
+}
+.chat-queue-status {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 13px;
+  overflow: auto;
 }
 
 /* The composer and dialog share Telegram's current viewport and safe area. */

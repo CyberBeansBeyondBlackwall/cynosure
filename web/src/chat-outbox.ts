@@ -16,9 +16,24 @@ export const actionHeader = "x-cynosure-action-id";
 const remembered = "cynosure.chat.account";
 export const accountHeaders = (scope: string) => ({ [scopeHeader]: scope });
 
+type DelayReason = "reach" | "service" | "unconfirmed";
+type Delay = {
+  id: string;
+  target: ChatPageRevision;
+  reason: DelayReason;
+  title?: string;
+};
+
 type Write = (
   | { kind: "message"; body: ChatSend }
-  | { kind: "decision"; body: ChatDecision; due?: number }
+  | {
+      kind: "decision";
+      body: ChatDecision;
+      due?: number;
+      dueAt?: number;
+      title?: string;
+    }
+  | { kind: "delay"; body: Delay[]; recordedAt?: number }
   | { kind: "revise"; body: ChatDecisionRevision }
   | { kind: "undo"; body: ChatPageRevision }
   | { kind: "read"; message: string }
@@ -47,7 +62,8 @@ type Write = (
 
 export type Entry = Write & {
   id: string;
-  at?: number;
+  delayReason?: DelayReason;
+  delayReported?: boolean;
   failed?: string;
   reported?: boolean;
   superseded?: boolean;
@@ -55,25 +71,32 @@ export type Entry = Write & {
 export type Outbox = ReturnType<typeof chatOutbox>;
 const maxPending = 64;
 const maxMessageBytes = 16 * 1024;
-const savingAfter = 900;
-const stillSavingAfter = 6000;
+export const entryStatus = (entry: Entry) => entry.failed;
 
-export function entryStatus(
-  entry: Entry,
-  now = Date.now(),
-  online = navigator.onLine,
-) {
-  if (entry.failed) return entry.failed;
-  if (!online) return "Отправится при подключении";
-  const elapsed = now - (entry.at ?? 0);
-  if (elapsed >= stillSavingAfter)
-    return "Ещё не сохранилось — продолжаю пробовать";
-  if (elapsed >= savingAfter) return "Сохраняю…";
+export function overdue(entry: Entry, clock?: number) {
+  return (
+    entry.kind === "decision" &&
+    entry.body.answer === "yes" &&
+    entry.due !== undefined &&
+    (entry.due <= (clock ?? -Infinity) ||
+      (entry.dueAt ?? Infinity) <= Date.now())
+  );
+}
+
+export function delayText({ title, reason }: Delay) {
+  const detail =
+    reason === "reach"
+      ? "Пока не удалось связаться с сервисом."
+      : reason === "service"
+        ? "Сервис пока не подтвердил сохранение."
+        : "Ожидаю подтверждения от сервиса.";
+  return `Решение${title ? ` «${title}»` : ""} ещё ждёт подтверждения. ${detail} Продолжу, как только смогу.`;
 }
 
 export function actionKey(write: Write): string | undefined {
   switch (write.kind) {
     case "message":
+    case "delay":
       return undefined;
     case "decision":
     case "revise":
@@ -125,6 +148,8 @@ export function rejection(entry: Entry, status: number): string {
       return status === 404
         ? "Карточка для ответа недоступна. Отправьте сообщение без привязки к ней."
         : "Проверьте текст сообщения и отправьте его снова.";
+    case "delay":
+      return "Сведения о задержке пока остались на этом устройстве.";
     case "demo":
       return "Действие сейчас недоступно. Проверьте состояние демо.";
     case "read":
@@ -158,14 +183,27 @@ export function chatOutbox(
   deliver: (entry: Entry) => Promise<Result<unknown>>,
   accountChanged: () => void,
   storageError: (message?: string) => void,
+  clock: () => number | undefined,
 ) {
   const key = `cynosure.chat.outbox.v1:${scope}`;
   let entries: Entry[] = [];
+  // Show an answer during the storage lock wait. Delivery reads only the journal.
+  const stagedAnswers = new Map<string, Entry>();
+  const visibleEntries = () =>
+    stagedAnswers.size
+      ? [
+          ...entries,
+          ...[...stagedAnswers.values()].filter(
+            ({ id }) => !entries.some((entry) => entry.id === id),
+          ),
+        ]
+      : entries;
   let closed = false;
   let working = false;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let notice: ReturnType<typeof setTimeout> | undefined;
   let backoff = 1000;
+  let wasOffline = !navigator.onLine;
   const lock = <T>(name: string, apply: () => T) =>
     navigator.locks
       ? navigator.locks.request(name, apply)
@@ -174,17 +212,72 @@ export function chatOutbox(
   function read(): Entry[] {
     return JSON.parse(localStorage.getItem(key) ?? "[]");
   }
-  function notify() {
+  function scheduleDeadlines() {
     clearTimeout(notice);
-    const now = Date.now();
-    const next = entries
-      .filter((entry) => !entry.failed)
-      .flatMap(({ at }) =>
-        [savingAfter, stillSavingAfter].map((delay) => (at ?? 0) + delay),
-      )
-      .filter((at) => at > now);
-    if (next.length) notice = setTimeout(notify, Math.min(...next) - now);
+    const serverNow = clock();
+    const deadlines = entries.flatMap((entry) =>
+      !entry.failed &&
+      !entry.delayReported &&
+      entry.kind === "decision" &&
+      entry.body.answer === "yes" &&
+      entry.due !== undefined &&
+      !entries.some((row) => row.after === entry.id)
+        ? [
+            Math.min(
+              entry.due - (serverNow ?? -Infinity),
+              (entry.dueAt ?? Infinity) - Date.now(),
+            ),
+          ]
+        : [],
+    );
+    if (deadlines.length) {
+      const next = Math.min(...deadlines);
+      notice = setTimeout(
+        next > 0
+          ? notify
+          : () =>
+              void collectDue()
+                .then(flush)
+                .catch(() => storageError()),
+        Math.min(2_147_483_647, next > 0 ? next : 350),
+      );
+    }
+  }
+  function notify() {
+    scheduleDeadlines();
     changed();
+  }
+  function collectDue() {
+    return update((rows) => {
+      const body: Delay[] = [];
+      const now = clock();
+      const updated = rows.map((entry) => {
+        if (
+          entry.kind !== "decision" ||
+          entry.failed ||
+          entry.delayReported ||
+          !overdue(entry, now) ||
+          rows.some((row) => row.after === entry.id)
+        )
+          return entry;
+        body.push({
+          id: entry.id,
+          target: entry.body.target,
+          title: entry.title,
+          reason:
+            wasOffline || !navigator.onLine
+              ? "reach"
+              : (entry.delayReason ?? "unconfirmed"),
+        });
+        return { ...entry, delayReported: true };
+      });
+      return body.length
+        ? [
+            ...updated,
+            { kind: "delay", id: crypto.randomUUID(), body, recordedAt: now },
+          ]
+        : null;
+    });
   }
   function reload() {
     try {
@@ -219,7 +312,10 @@ export function chatOutbox(
     try {
       await lock(`${key}:delivery`, async () => {
         while (!closed && canDeliver() && navigator.onLine) {
-          const head = read().find((entry) => !entry.failed);
+          await collectDue();
+          wasOffline = false;
+          const rows = read().filter((entry) => !entry.failed);
+          const head = rows.find((entry) => entry.kind === "delay") ?? rows[0];
           if (!head) break;
           const result = await deliver(head);
           if (closed) break;
@@ -235,6 +331,20 @@ export function chatOutbox(
               result.status === 429 ||
               result.status >= 500)
           ) {
+            if (
+              head.kind === "decision" &&
+              head.due !== undefined &&
+              !head.delayReported
+            ) {
+              const reason = result.status === 0 ? "reach" : "service";
+              await update((rows) =>
+                rows.map((entry) =>
+                  entry.id === head.id
+                    ? { ...entry, delayReason: reason }
+                    : entry,
+                ),
+              );
+            }
             retry = setTimeout(() => {
               retry = undefined;
               void flush();
@@ -285,16 +395,22 @@ export function chatOutbox(
   }
   reload();
   notice = setTimeout(notify, 0);
+  const offline = () => {
+    wasOffline = true;
+  };
+  window.addEventListener("offline", offline);
   window.addEventListener("online", online);
   window.addEventListener("storage", storage);
   return {
-    entries: () => entries,
+    entries: visibleEntries,
+    scheduleDeadlines,
     latest: (key: string) =>
-      entries
+      visibleEntries()
         .filter((entry) => !entry.superseded && actionKey(entry) === key)
         .at(-1),
     flush,
     async enqueue(write: Write) {
+      let stagedId: string | undefined;
       try {
         if (
           write.kind === "message" &&
@@ -305,6 +421,12 @@ export function chatOutbox(
         }
         const id = crypto.randomUUID();
         const target = actionKey(write);
+        const entry = { ...write, id };
+        if (write.kind === "decision") {
+          stagedId = id;
+          stagedAnswers.set(id, entry);
+          notify();
+        }
         const result = await update((rows) => {
           const previous =
             target && rows.filter((row) => actionKey(row) === target).at(-1);
@@ -315,7 +437,7 @@ export function chatOutbox(
             return null;
           if (rows.filter((row) => !row.failed).length >= maxPending) {
             storageError(
-              "Сначала нужно сохранить действия в очереди. Подключитесь к сети.",
+              "В очереди много действий. Попробуйте ещё раз чуть позже.",
             );
             return null;
           }
@@ -325,7 +447,7 @@ export function chatOutbox(
                 ? { ...row, superseded: true }
                 : row,
             ),
-            { ...write, id, at: Date.now() },
+            entry,
           ];
         });
         void flush();
@@ -333,6 +455,14 @@ export function chatOutbox(
       } catch {
         storageError();
         return false;
+      } finally {
+        if (
+          stagedId &&
+          stagedAnswers.delete(stagedId) &&
+          !closed &&
+          !entries.some((entry) => entry.id === stagedId)
+        )
+          notify();
       }
     },
     dismiss: (id: string) =>
@@ -343,6 +473,7 @@ export function chatOutbox(
       closed = true;
       clearTimeout(retry);
       clearTimeout(notice);
+      window.removeEventListener("offline", offline);
       window.removeEventListener("online", online);
       window.removeEventListener("storage", storage);
     },

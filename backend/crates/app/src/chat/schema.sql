@@ -164,3 +164,19 @@ CREATE TABLE IF NOT EXISTS web_action_receipt (
     body BLOB NOT NULL,
     reported INTEGER NOT NULL
 );
+
+-- Keep the promised execution time after an approval leaves its grace window.
+CREATE TABLE IF NOT EXISTS chat_execution_plan (
+    authority TEXT PRIMARY KEY,
+    revision INTEGER NOT NULL,
+    due_ms INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+
+-- Browser delivery and server execution can report the same missed action.
+CREATE TABLE IF NOT EXISTS chat_missed_action (
+    page TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    notice TEXT,
+    line_index INTEGER,
+    PRIMARY KEY (page, revision)
+) STRICT, WITHOUT ROWID;

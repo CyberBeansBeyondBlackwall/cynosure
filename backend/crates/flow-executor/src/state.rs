@@ -22,6 +22,8 @@ pub(crate) struct State {
     pub decisions: Vec<ApprovalDecision>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub approval_results: Vec<ApprovalResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub released_approval_at_ms: Option<i64>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -91,6 +93,7 @@ impl State {
             outputs: BTreeMap::new(),
             decisions: vec![],
             approval_results: vec![],
+            released_approval_at_ms: None,
         }
     }
 

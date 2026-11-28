@@ -107,20 +107,24 @@ export function decisionOutcome(page: DecisionPage, when: CardActions["when"]) {
     state === "closed"
   )
     return outcomes[state];
+  if (receipt?.kind === "delayed") return "Выполню, как только смогу";
   if (receipt?.kind === "failed") return "Не удалось выполнить";
   if (receipt?.kind === "completed")
     return `Выполнено в ${when(receipt.at_ms)}`;
   const accepted = state === "approved";
   const fallback = accepted ? "Принято" : "Отклонено";
-  const phrase = accepted ? card.yes_outcome : card.no_outcome;
-  return due === undefined || !phrase || phrase === fallback
-    ? fallback
-    : `${phrase} в ${when(due)}`;
+  if (due === undefined) return fallback;
+  const authored = accepted ? card.yes_outcome : card.no_outcome;
+  if (authored && authored !== fallback) return `${authored} в ${when(due)}`;
+  if (!accepted) return fallback;
+  const verb = card.yes_label === "Отправить" ? "Отправлю" : "Выполню";
+  return `${verb} в ${when(due)}`;
 }
 function decision(page: DecisionPage, active: boolean, a: CardActions) {
   const { card, state, change_until: due } = page;
   const pending = state === "pending";
-  const canChange = due !== undefined && !page.receipt;
+  const canChange =
+    due !== undefined && (!page.receipt || page.receipt.kind === "delayed");
   const question = decisionQuestion(card);
   // Older approvals stored the review question in the draft field.
   const legacyQuestion =
@@ -134,6 +138,7 @@ function decision(page: DecisionPage, active: boolean, a: CardActions) {
       : undefined;
   const waiting = a.waiting(page);
   const moves = a.moves(page);
+  const status = a.status(page);
   return h(
     "div.chat-card",
     {
@@ -187,15 +192,6 @@ function decision(page: DecisionPage, active: boolean, a: CardActions) {
               ),
             ]
           : []),
-        ...(a.status(page)
-          ? [
-              h(
-                "small.chat-queue-status",
-                { attrs: { role: "status" } },
-                a.status(page),
-              ),
-            ]
-          : []),
         ...page.previous_drafts.map((d) =>
           h("div.chat-previous", [
             h("small", "Предыдущий черновик"),
@@ -203,79 +199,90 @@ function decision(page: DecisionPage, active: boolean, a: CardActions) {
           ]),
         ),
       ]),
-      h(
-        pending ? "div.chat-answer" : "div.chat-answer.chat-outcome",
-        pending
+      h("div.chat-answer-slot", [
+        h(
+          pending ? "div.chat-answer" : "div.chat-answer.chat-outcome",
+          pending
+            ? [
+                h(
+                  "button.primary",
+                  {
+                    attrs: {
+                      type: "button",
+                      disabled: a.blocked(page),
+                      title: card.yes_label,
+                    },
+                    on: { click: () => a.decide(page, "yes") },
+                  },
+                  "Да",
+                ),
+                h(
+                  "button.chat-discuss",
+                  {
+                    attrs: { type: "button" },
+                    on: { click: () => a.discuss(page) },
+                  },
+                  "Обсудить",
+                ),
+                h(
+                  "button",
+                  {
+                    attrs: {
+                      type: "button",
+                      disabled: a.blocked(page),
+                      title: card.no_label,
+                    },
+                    on: { click: () => a.decide(page, "no") },
+                  },
+                  "Нет",
+                ),
+              ]
+            : [
+                h("span", [
+                  ...(state === "approved" && page.receipt?.kind !== "failed"
+                    ? [chatIcon("check")]
+                    : state === "rejected" || page.receipt?.kind === "failed"
+                      ? [chatIcon("cross")]
+                      : []),
+                  decisionOutcome(page, a.when),
+                  ...(canChange || page.undoable
+                    ? [
+                        " ",
+                        h("span.chat-outcome-action", [
+                          "· ",
+                          h(
+                            "button.chat-inline",
+                            {
+                              attrs: {
+                                type: "button",
+                                disabled: a.blocked(
+                                  page,
+                                  canChange ? "reopen" : undefined,
+                                ),
+                              },
+                              on: {
+                                click: () =>
+                                  a.decide(page, canChange ? "reopen" : "undo"),
+                              },
+                            },
+                            canChange ? "изменить" : "отменить",
+                          ),
+                        ]),
+                      ]
+                    : []),
+                ]),
+              ],
+        ),
+        ...(status
           ? [
               h(
-                "button.primary",
-                {
-                  attrs: {
-                    type: "button",
-                    disabled: a.blocked(page),
-                    title: card.yes_label,
-                  },
-                  on: { click: () => a.decide(page, "yes") },
-                },
-                "Да",
-              ),
-              h(
-                "button.chat-discuss",
-                {
-                  attrs: { type: "button" },
-                  on: { click: () => a.discuss(page) },
-                },
-                "Обсудить",
-              ),
-              h(
-                "button",
-                {
-                  attrs: {
-                    type: "button",
-                    disabled: a.blocked(page),
-                    title: card.no_label,
-                  },
-                  on: { click: () => a.decide(page, "no") },
-                },
-                "Нет",
+                "small.chat-queue-status",
+                { attrs: { role: "status" } },
+                status,
               ),
             ]
-          : [
-              h("span", [
-                ...(state === "approved" && page.receipt?.kind !== "failed"
-                  ? [chatIcon("check")]
-                  : state === "rejected" || page.receipt?.kind === "failed"
-                    ? [chatIcon("cross")]
-                    : []),
-                decisionOutcome(page, a.when),
-                ...(canChange || page.undoable
-                  ? [
-                      " ",
-                      h("span.chat-outcome-action", [
-                        "· ",
-                        h(
-                          "button.chat-inline",
-                          {
-                            attrs: {
-                              type: "button",
-                              disabled: a.blocked(
-                                page,
-                                canChange ? "reopen" : undefined,
-                              ),
-                            },
-                            on: {
-                              click: () =>
-                                a.decide(page, canChange ? "reopen" : "undo"),
-                            },
-                          },
-                          canChange ? "изменить" : "отменить",
-                        ),
-                      ]),
-                    ]
-                  : []),
-              ]),
-            ],
-      ),
+          : []),
+      ]),
     ],
   );
 }
@@ -319,7 +326,7 @@ export function decisionDeck(
                     "data-state": state,
                     "aria-current": i === index ? "true" : false,
                     role: "img",
-                    "aria-label": `${question} · ${p.receipt?.kind === "failed" ? "Не выполнено" : state === "pending" ? "Ждёт ответа" : outcomes[state]}`,
+                    "aria-label": `${question} · ${p.receipt?.kind === "failed" || p.receipt?.kind === "delayed" ? decisionOutcome(p, a.when) : state === "pending" ? "Ждёт ответа" : outcomes[state]}`,
                     title: question,
                   },
                 });

@@ -7,7 +7,7 @@ use cynosure_contract::{
     journal::Journal,
     types::Value,
 };
-use cynosure_flow_executor::{Error as FlowError, Status};
+use cynosure_flow_executor::{ApprovalFailure, ApprovalResult, Error as FlowError, Status};
 use cynosure_memory_store::QuestionAnswer;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -86,6 +86,7 @@ pub(super) async fn update_existing(host: &UserHost) -> Result<Vec<(Authority, D
     let live: HashSet<_> = structures.iter().map(|(a, _)| a.clone()).collect();
     let mut pages = new_pages(host, structures).await?;
     let mut answers = None;
+    let mut missed = Vec::new();
     for (link, authority, state) in host.chat.authorities()? {
         if !matches!(state, DecisionState::Pending | DecisionState::Revising)
             && matches!(authority, Authority::Ask { .. })
@@ -95,6 +96,7 @@ pub(super) async fn update_existing(host: &UserHost) -> Result<Vec<(Authority, D
         let mut reversal = None;
         let mut change_until = None;
         let mut receipt = None;
+        let mut result = None;
         let next = match &authority {
             Authority::Ask { invocation, .. } => {
                 if answers.is_none() {
@@ -144,8 +146,9 @@ pub(super) async fn update_existing(host: &UserHost) -> Result<Vec<(Authority, D
                         .map(|d| d.verdict)
                     {
                         Some(ApprovalVerdict::Approved) => {
-                            if let Some(result) = host.executor.approval_result(invocation).await? {
-                                receipt = exact_receipt(host, result).await?;
+                            result = host.executor.approval_result(invocation).await?;
+                            if let Some(observed) = &result {
+                                receipt = exact_receipt(host, observed).await?;
                             }
                             DecisionState::Approved
                         }
@@ -203,6 +206,13 @@ pub(super) async fn update_existing(host: &UserHost) -> Result<Vec<(Authority, D
                 }
             }
         };
+        if let Authority::Approval(invocation) = &authority
+            && matches!(next, DecisionState::Approved | DecisionState::Closed)
+            && let Some((target, message)) =
+                execution_delay(host, link, invocation, result.as_ref(), &mut receipt).await?
+        {
+            missed.push((target, message));
+        }
         host.chat.transition_timed(
             link,
             &authority,
@@ -212,14 +222,192 @@ pub(super) async fn update_existing(host: &UserHost) -> Result<Vec<(Authority, D
             (change_until, receipt),
         )?;
     }
+    host.chat
+        .publish_missed_actions(host.clock.now_ms(), &missed)?;
     Ok(pages)
+}
+
+async fn execution_delay(
+    host: &UserHost,
+    link: ChatLink,
+    invocation: &InvocationRef,
+    result: Option<&ApprovalResult>,
+    receipt: &mut Option<DecisionReceipt>,
+) -> Result<Option<(ChatPageRevision, String)>> {
+    let Some((revision, due)) = host
+        .chat
+        .execution_plan(&Authority::Approval(invocation.clone()))?
+    else {
+        return Ok(None);
+    };
+    if host.clock.now_ms() < due {
+        return Ok(None);
+    }
+    let page = link.page.ok_or("expected approval page")?;
+    let target = ChatPageRevision {
+        message: link.message,
+        page,
+        revision,
+    };
+    // A local dispatch and consumption of its reply can straddle host ticks.
+    let observed_deadline = due.saturating_add(1000);
+    let now = host.clock.now_ms();
+    let evidence = match receipt {
+        Some(DecisionReceipt::Completed { at_ms, .. }) => completed_late(
+            result.and_then(|result| result.released_at_ms),
+            result
+                .filter(|result| crate::host::is_local_notice(&result.request.node))
+                .map(|_| *at_ms),
+            observed_deadline,
+        ),
+        Some(DecisionReceipt::Failed { .. }) => {
+            let reason = match result.and_then(|result| result.failure) {
+                Some(ApprovalFailure::InvalidReply) => {
+                    "сервис прислал ответ, по которому нельзя подтвердить выполнение"
+                }
+                Some(ApprovalFailure::ServiceRejected) => {
+                    "сервис сообщил, что не смог выполнить действие"
+                }
+                None => "причина прежнего отказа не сохранилась",
+            };
+            Some((
+                reason,
+                "Проверьте состояние действия перед повторным запуском.",
+                Miss::Terminal,
+            ))
+        }
+        _ => match host.executor.status(&invocation.run).await {
+            Ok(Status::ApprovalGrace { request, .. })
+                if request.invocation == *invocation && now > observed_deadline =>
+            {
+                Some((
+                    "планировщик ещё не запустил действие",
+                    "Выполню, как только смогу.",
+                    Miss::Waiting,
+                ))
+            }
+            Ok(Status::AwaitingReply { request }) if request.invocation == *invocation => {
+                let published = if crate::host::is_local_notice(&request.node) {
+                    notice_time(host, invocation).await?
+                } else {
+                    None
+                };
+                if let Some(published) = published {
+                    completed_late(None, Some(published), observed_deadline)
+                } else if now > observed_deadline {
+                    Some((
+                        "от сервиса ещё нет подтверждения выполнения",
+                        "Результат появится, как только сервис ответит.",
+                        Miss::Waiting,
+                    ))
+                } else {
+                    None
+                }
+            }
+            Ok(Status::Failed { .. }) => Some((
+                "запуск остановился до подтверждения выполнения",
+                "Проверьте состояние действия перед повторным запуском.",
+                Miss::Terminal,
+            )),
+            Err(FlowError::MissingRun) => Some((
+                "запуск больше недоступен",
+                "Откройте текущую карточку и проверьте, можно ли выполнить действие.",
+                Miss::Terminal,
+            )),
+            Err(FlowError::CatalogChanged) => Some((
+                "сценарий изменился после подтверждения",
+                "Откройте текущую схему и проверьте действие.",
+                Miss::Terminal,
+            )),
+            Err(err) => return Err(err.into()),
+            Ok(_) => None,
+        },
+    };
+    let Some((reason, next, kind)) = evidence else {
+        return Ok(None);
+    };
+    let reported = host.chat.missed_action_reported(target)?;
+    if matches!(kind, Miss::Waiting) {
+        *receipt = Some(DecisionReceipt::Delayed);
+    }
+    let mark_failed = matches!(kind, Miss::Terminal) && receipt.is_none();
+    if reported && !matches!(kind, Miss::Terminal) {
+        return Ok(None);
+    }
+    let message = host.chat.get(link)?.ok_or("missing approval message")?;
+    let card = &message
+        .body
+        .pages()
+        .iter()
+        .find(|p| p.id == page)
+        .ok_or("missing approval page")?
+        .card;
+    let mut action = card
+        .question
+        .iter()
+        .map(|part| match part {
+            TextPart::Text { text } => text.as_str(),
+            TextPart::Entity { label, .. } => label.as_str(),
+        })
+        .collect::<String>();
+    action.truncate(action.trim_end().trim_end_matches('?').len());
+    // A generic notification title does not distinguish two scheduled publications.
+    if let Some(draft) = &card.draft
+        && draft
+            .caption
+            .iter()
+            .all(|part| matches!(part, TextPart::Text { text } if text.is_empty()))
+        && let Some(subject) = subline(&draft.text)
+    {
+        action.push_str(" · ");
+        action.push_str(&subject);
+    }
+    if mark_failed {
+        *receipt = Some(DecisionReceipt::Failed {
+            action: action.clone(),
+        });
+    }
+    let text = format!("К сроку по действию «{action}» — {reason}. {next}");
+    if reported {
+        host.chat.update_missed_action(target, &text)?;
+        return Ok(None);
+    }
+    Ok(Some((target, text)))
+}
+
+enum Miss {
+    Waiting,
+    Terminal,
+    Finished,
+}
+
+fn completed_late(
+    released: Option<i64>,
+    published: Option<i64>,
+    deadline: i64,
+) -> Option<(&'static str, &'static str, Miss)> {
+    if released.is_some_and(|at| at > deadline) {
+        Some((
+            "планировщик запустил действие после срока",
+            "Подтверждение уже на карточке.",
+            Miss::Finished,
+        ))
+    } else if published.is_some_and(|at| at > deadline) {
+        Some((
+            "публикация появилась в чате после срока",
+            "Она уже в ленте.",
+            Miss::Finished,
+        ))
+    } else {
+        None
+    }
 }
 
 async fn exact_receipt(
     host: &UserHost,
-    result: cynosure_flow_executor::ApprovalResult,
+    result: &ApprovalResult,
 ) -> Result<Option<DecisionReceipt>> {
-    let request = result.request;
+    let request = &result.request;
     let local_notice = crate::host::is_local_notice(&request.node);
     let review = request.node.plugin == crate::triage::STUB && request.node.name == "review";
     let approval =
@@ -573,4 +761,201 @@ pub(crate) fn approval_text_port(request: &ApprovalRequest) -> Option<&'static s
         || request.node == crate::meeting_protocol::mail_node()
         || (request.node.plugin == crate::triage::STUB && request.node.name == "reply"))
         .then_some("message")
+}
+
+#[cfg(test)]
+mod delay_tests {
+    use super::*;
+    use crate::{NoModel, UserStorage, web};
+    use cynosure_contract::{
+        channel::RunId,
+        clock::Clock,
+        flow::{Flow, Node, Trigger},
+        plugin::NodeKey,
+    };
+    use cynosure_flow_executor::Start;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicI64, Ordering},
+    };
+
+    #[derive(Default)]
+    struct ClockControl(AtomicI64);
+    impl Clock for ClockControl {
+        fn now_ms(&self) -> i64 {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn overdue_approvals_report_once_together_and_later_finish_on_the_card() -> Result<()> {
+        std::fs::create_dir_all("tmp")?;
+        let dir = tempfile::tempdir_in("tmp")?;
+        let clock = Arc::new(ClockControl::default());
+        let storage = UserStorage::new(dir.path().join("delay.sqlite"), clock.clone())?;
+        let host = UserHost::open(&storage, Arc::new(NoModel), |_| Ok(()))?;
+        let runs = [
+            RunId("delayed-success".into()),
+            RunId("delayed-failure".into()),
+            RunId("finished-before-projection".into()),
+        ];
+        for run in &runs {
+            host.start(
+                run.clone(),
+                Flow {
+                    trigger: Trigger::Manual,
+                    entry: "notice".into(),
+                    nodes: [(
+                        "notice".into(),
+                        Node::Plugin {
+                            node: NodeKey {
+                                plugin: "web".into(),
+                                name: "notify".into(),
+                            },
+                            add_approval: true,
+                            overrides: vec![],
+                        },
+                    )]
+                    .into(),
+                    control_edges: Default::default(),
+                    data_edges: vec![],
+                    titles: Default::default(),
+                },
+                Start::Manual([("message".into(), Value::Text(run.0.clone()))].into()),
+            )
+            .await?;
+            host.poll_run(run).await?;
+        }
+        reconcile(&host).await?;
+        let pending = host.chat.history(None, 20)?.messages;
+        assert_eq!(pending.len(), 3);
+        for message in pending {
+            let page = &message.body.pages()[0];
+            web::check_chat_decision(
+                web::MockUser::new("synthetic-delay".into(), host.clone()),
+                ChatDecision {
+                    target: ChatPageRevision {
+                        message: message.id,
+                        page: page.id,
+                        revision: page.revision,
+                    },
+                    answer: ChatAnswer::Yes,
+                },
+            )
+            .await?;
+        }
+        let service = || -> Result<Vec<ChatMessage>> {
+            Ok(host
+                .chat
+                .history(None, 20)?
+                .messages
+                .into_iter()
+                .filter(|message| matches!(message.body, ChatBody::Service { .. }))
+                .collect())
+        };
+        clock.0.store(299_999, Ordering::SeqCst);
+        reconcile(&host).await?;
+        assert!(service()?.is_empty());
+        clock.0.store(300_000, Ordering::SeqCst);
+        for run in &runs[..2] {
+            host.poll_run(run).await?;
+        }
+        reconcile(&host).await?;
+        assert!(service()?.is_empty());
+        clock.0.store(301_001, Ordering::SeqCst);
+        host.poll_run(&runs[2]).await?;
+        let commands = host.web.read_after(0, 20).await?;
+        assert_eq!(commands.len(), 3);
+        let fast = commands
+            .iter()
+            .find(|cmd| cmd.invocation().run == runs[2])
+            .unwrap();
+        publish(&host, fast).await?;
+        host.web
+            .reply(
+                fast,
+                NodeOutcome::Succeeded {
+                    outputs: Default::default(),
+                },
+            )
+            .await?;
+        host.poll_run(&runs[2]).await?;
+        let failed = commands
+            .iter()
+            .find(|cmd| cmd.invocation().run == runs[1])
+            .unwrap();
+        host.web
+            .reply(
+                failed,
+                NodeOutcome::Failed {
+                    message: "fixture adapter failure".into(),
+                },
+            )
+            .await?;
+        host.poll_run_batched(&runs[1]).await?;
+        reconcile(&host).await?;
+        let notices = service()?;
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].reply_to.is_none());
+        let ChatBody::Service { text } = &notices[0].body else {
+            unreachable!()
+        };
+        let wire = serde_json::to_string(text)?;
+        assert!(
+            wire.contains("delayed-success") && wire.contains("от сервиса ещё нет подтверждения")
+        );
+        assert!(wire.contains("delayed-failure") && wire.contains("сервис сообщил, что не смог"));
+        assert!(
+            wire.contains("finished-before-projection")
+                && wire.contains("планировщик запустил действие после срока")
+        );
+        assert!(!wire.contains("fixture adapter failure"));
+        let cards = host.chat.history(None, 20)?.messages;
+        let receipts = cards
+            .iter()
+            .flat_map(|message| message.body.pages())
+            .filter_map(|page| page.receipt.as_ref())
+            .collect::<Vec<_>>();
+        assert!(
+            receipts
+                .iter()
+                .any(|r| matches!(r, DecisionReceipt::Delayed))
+        );
+        assert!(
+            receipts
+                .iter()
+                .any(|r| matches!(r, DecisionReceipt::Failed { .. }))
+        );
+        let good = commands
+            .iter()
+            .find(|cmd| cmd.invocation().run == runs[0])
+            .unwrap();
+        publish(&host, good).await?;
+        host.web
+            .reply(
+                good,
+                NodeOutcome::Succeeded {
+                    outputs: Default::default(),
+                },
+            )
+            .await?;
+        host.poll_run_batched(&runs[0]).await?;
+        reconcile(&host).await?;
+        reconcile(&host).await?;
+        assert_eq!(service()?.len(), 1);
+        let cards = host.chat.history(None, 20)?.messages;
+        assert!(
+            cards
+                .iter()
+                .flat_map(|m| m.body.pages())
+                .any(|page| matches!(page.receipt, Some(DecisionReceipt::Completed { .. })))
+        );
+        assert!(
+            !cards
+                .iter()
+                .flat_map(|m| m.body.pages())
+                .any(|page| matches!(page.receipt, Some(DecisionReceipt::Delayed)))
+        );
+        Ok(())
+    }
 }

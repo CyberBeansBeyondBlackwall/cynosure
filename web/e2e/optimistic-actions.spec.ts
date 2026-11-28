@@ -41,12 +41,14 @@ test("shows saved intent immediately and retries the same action after reload", 
     await expect(page.locator(".brand")).toHaveText(names);
     await expect(page.getByText("Сохраняю…", { exact: true })).toHaveCount(0);
     await expect.poll(() => ids.length).toBe(1);
-    await expect(page.getByText("Сохраняю…", { exact: true })).toBeVisible();
+
     const failed = page.waitForResponse(
       (r) => r.url().endsWith(path) && r.status() === 500,
     );
     finishFirst();
     await failed;
+    await expect(page.locator(".brand")).toHaveText(names);
+    await expect(page.getByText("Сохраняю…", { exact: true })).toHaveCount(0);
 
     await page.reload();
     await expect(page.locator(".brand")).toHaveText(names);

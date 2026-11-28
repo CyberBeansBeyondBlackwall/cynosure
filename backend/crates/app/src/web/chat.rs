@@ -205,6 +205,116 @@ pub(super) async fn read(
     .await
 }
 
+#[derive(Deserialize)]
+pub(super) struct ActionDelays {
+    actions: Vec<ActionDelay>,
+}
+
+#[derive(Deserialize)]
+struct ActionDelay {
+    id: Uuid,
+    target: ChatPageRevision,
+    reason: DeliveryDelay,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum DeliveryDelay {
+    Reach,
+    Service,
+    Unconfirmed,
+}
+
+pub(super) async fn action_delays(
+    SelectedUser(user): SelectedUser,
+    body: Result<Json<ActionDelays>, JsonRejection>,
+) -> WebResult<Json<Option<ChatMessage>>> {
+    let Json(report) = body?;
+    if report.actions.is_empty() || report.actions.len() > 64 {
+        return Err(WebError::bad_request());
+    }
+    blocking(move || {
+        let host = &user.host;
+        let mut notices = Vec::new();
+        for ActionDelay { id, target, reason } in report.actions {
+            if host
+                .chat
+                .action_receipt(&id.to_string())
+                .map_err(WebError::internal)?
+                .is_some()
+            {
+                continue;
+            }
+            let link = ChatLink {
+                message: target.message,
+                page: Some(target.page),
+            };
+            let Some(message) = host.chat.get(link).map_err(WebError::internal)? else {
+                continue;
+            };
+            let Some(page) = message.body.pages().iter().find(|page| {
+                page.id == target.page
+                    && page.kind == DecisionKind::ExactApproval
+                    && page.revision == target.revision
+                    && page.state == DecisionState::Pending
+            }) else {
+                continue;
+            };
+            let title = approval_caption(page);
+            let detail = match reason {
+                DeliveryDelay::Reach => "Пока не удалось связаться с сервисом.",
+                DeliveryDelay::Service => "Сервис пока не подтвердил сохранение.",
+                DeliveryDelay::Unconfirmed => "Ожидаю подтверждения от сервиса.",
+            };
+            notices.push((
+                target,
+                format!(
+                    "Решение «{title}» ещё ждёт подтверждения. {detail} Продолжу, как только смогу."
+                ),
+            ));
+        }
+        host.chat
+            .publish_missed_actions(host.clock.now_ms(), &notices)
+            .map(Json)
+            .map_err(WebError::internal)
+    })
+    .await
+}
+
+pub(super) fn decision_caption(
+    store: &crate::chat::ChatStore,
+    target: ChatPageRevision,
+) -> WebResult<Option<String>> {
+    let link = ChatLink {
+        message: target.message,
+        page: Some(target.page),
+    };
+    Ok(store
+        .get(link)
+        .map_err(WebError::internal)?
+        .and_then(|message| {
+            message
+                .body
+                .pages()
+                .iter()
+                .find(|page| page.id == target.page)
+                .map(approval_caption)
+        }))
+}
+
+fn approval_caption(page: &DecisionPage) -> String {
+    let title: String = page
+        .card
+        .question
+        .iter()
+        .map(|part| match part {
+            TextPart::Text { text } => text.as_str(),
+            TextPart::Entity { label, .. } => label.as_str(),
+        })
+        .collect();
+    title.trim().trim_end_matches('?').to_owned()
+}
+
 pub(super) async fn decide(
     SelectedUser(user): SelectedUser,
     body: Result<Json<ChatDecision>, JsonRejection>,

@@ -65,7 +65,7 @@ for (const theme of ["dark", "light"]) {
     await expect(page.locator(".chat-reply")).toBeVisible();
     await send(reply);
     await card.getByRole("button", { name: "Да", exact: true }).click();
-    await expect(card.getByText(queued)).toBeVisible();
+    await expect(card.getByText(queued)).toHaveCount(0);
     await expect(card).toHaveAttribute("data-state", "approved");
     await expect(card.locator(".chat-outcome")).toContainText(/в \d{2}:\d{2}/);
     await card.scrollIntoViewIfNeeded();
@@ -81,9 +81,9 @@ for (const theme of ["dark", "light"]) {
     const nav = await page.reload();
     expect(nav?.fromServiceWorker()).toBe(true);
     await expect(page.getByText(reply, { exact: true })).toBeVisible();
-    await expect(page.locator(".chat-queued").getByText(queued)).toHaveCount(2);
+    await expect(page.locator(".chat-queued")).toHaveCount(2);
     await send(messageText);
-    await expect(page.locator(".chat-queued").getByText(queued)).toHaveCount(3);
+    await expect(page.locator(".chat-queued")).toHaveCount(3);
     await expect(page.getByRole("img", { name: "доставлено" })).toHaveCount(0);
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     await captureOffline(page, theme, "reloaded");
@@ -266,7 +266,7 @@ test("chat decisions use the real owners, preserve replies, refresh a stale tab,
   await expect(change).toBeVisible();
   await expect(change).toHaveCSS("clip-path", "none");
   await expect(change).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-  await expect(outcome).toHaveText("Принято · изменить");
+  await expect(outcome).toHaveText("Выполню в 12:01 · изменить");
   expect((await card.boundingBox())?.height).toBe(height);
   const held = (await state()).decision;
   expect(held?.change_until).toBe(Date.parse("2026-12-08T12:01:00+03:00"));

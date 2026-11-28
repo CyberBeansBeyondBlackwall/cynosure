@@ -109,7 +109,10 @@ for (const theme of ["dark", "light"]) {
     const pending = page
       .locator(".chat-queued")
       .filter({ hasText: "отвечай списками" });
-    await expect(pending.getByText("Отправится при подключении")).toBeVisible();
+    await expect(pending).toBeVisible();
+    await expect(pending.getByText("Отправится при подключении")).toHaveCount(
+      0,
+    );
     await expect(notice).toHaveCount(0);
     const replay = page.waitForResponse(
       (r) =>

@@ -35,6 +35,18 @@ pub struct ApprovalResult {
     pub request: ApprovalRequest,
     pub observed_at_ms: i64,
     pub succeeded: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<ApprovalFailure>,
+    /// When the scheduled approval released the command, if it had a grace window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub released_at_ms: Option<i64>,
+}
+
+/// Whether the executor rejected the reply data or the plugin reported failure.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum ApprovalFailure {
+    InvalidReply,
+    ServiceRejected,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -456,6 +468,9 @@ impl Executor {
                         .validate_release(&state.plan, node, inputs, request, names)?;
                 }
                 let request = request.clone();
+                if verdict == ApprovalVerdict::Approved {
+                    state.released_approval_at_ms = Some(now_ms);
+                }
                 outbox = settle_approval(&mut state, request, verdict);
                 true
             }
@@ -484,30 +499,33 @@ impl Executor {
                             decision.invocation == invocation
                                 && decision.verdict == ApprovalVerdict::Approved
                         });
-                        let succeeded = match outcome {
+                        let failure = match outcome {
                             NodeOutcome::Succeeded { outputs } => {
                                 let ports = &state.plan.registration(&request.node)?.outputs;
                                 match self.host.validate_bindings(ports, &outputs) {
                                     Ok(()) => {
                                         state.complete(ControlRoute::Next, outputs)?;
-                                        true
+                                        None
                                     }
                                     Err(err) => {
                                         state.fail(err.to_string());
-                                        false
+                                        Some(ApprovalFailure::InvalidReply)
                                     }
                                 }
                             }
                             NodeOutcome::Failed { message } => {
                                 state.fail(message);
-                                false
+                                Some(ApprovalFailure::ServiceRejected)
                             }
                         };
                         if exact {
+                            let released_at_ms = state.released_approval_at_ms.take();
                             state.approval_results.push(ApprovalResult {
                                 request,
                                 observed_at_ms: now_ms,
-                                succeeded,
+                                succeeded: failure.is_none(),
+                                failure,
+                                released_at_ms,
                             });
                         }
                     }
