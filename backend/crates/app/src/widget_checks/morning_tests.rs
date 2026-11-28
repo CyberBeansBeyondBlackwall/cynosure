@@ -42,6 +42,7 @@ impl Clock for TestClock {
 
 fn manual(key: NodeKey) -> Flow {
     Flow {
+        title: None,
         trigger: Trigger::Manual,
         entry: "entry".into(),
         nodes: [(

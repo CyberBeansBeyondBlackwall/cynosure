@@ -66,6 +66,7 @@ async fn main() -> cynosure_app::Result<()> {
         Ok(())
     })?;
     let document = serde_json::json!({
+        "title": "Срок для клиента",
         "trigger": {"kind":"manual"}, "entry":"choose",
         "nodes": {
             "choose":{"kind":"think","spec":{"task":"Synthetic private prompt","inputs":{},"response":{"kind":"bool"}},"title":"Смотрю, ответил ли клиент"},

@@ -72,6 +72,7 @@ fn key(name: &str) -> NodeKey {
 
 fn mail_flow(name: &str, label: &str) -> Flow {
     Flow {
+        title: None,
         trigger: Trigger::PluginEvent {
             plugin: mail::PLUGIN.into(),
             event: mail::RECEIVED.into(),

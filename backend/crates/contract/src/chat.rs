@@ -65,6 +65,9 @@ pub struct ScenarioGraph {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct ScenarioStep {
     pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub terminal: Option<bool>,
     /// The author's step title, or a label derived from the step's structure.
     pub text: Option<String>,
     /// The mandatory approval category, when the action belongs to one.

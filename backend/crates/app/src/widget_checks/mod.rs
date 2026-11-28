@@ -63,6 +63,87 @@ pub fn into_result(diagnostics: Vec<WidgetDiagnostic>) -> Result<()> {
     }
 }
 
+pub(crate) fn check_scenario_title(title: Option<&str>) -> Option<WidgetDiagnostic> {
+    let message = match title {
+        Some(title)
+            if !title.is_empty()
+                && title == title.trim()
+                && title.chars().count() <= 30
+                && !title.chars().any(char::is_control)
+                && !title.contains(['?', '\u{2028}', '\u{2029}'])
+                && !markup(title) =>
+        {
+            if !title
+                .to_lowercase()
+                .split(|c: char| !c.is_alphabetic())
+                .any(first_person)
+            {
+                return None;
+            }
+            "The scenario name contains a first-person form."
+        }
+        _ => "The scenario name must be plain, single-line text of at most 30 characters.",
+    };
+    Some(WidgetDiagnostic {
+        code: WidgetCode::ScenarioTitle,
+        pointer: "/title".into(),
+        message: message.into(),
+        hint: Some("Use a short noun phrase, for example «Срочные письма».".into()),
+    })
+}
+
+// Catch the common Russian forms used to describe assistant steps. Some
+// conjugations overlap with nouns, so keep this check conservative.
+fn first_person(word: &str) -> bool {
+    let verb = word
+        .strip_suffix("сь")
+        .or_else(|| word.strip_suffix("ся"))
+        .unwrap_or(word);
+    if matches!(verb, "маю" | "краю" | "раю" | "чаю" | "заем" | "заём") {
+        return false;
+    }
+    matches!(
+        verb,
+        "я" | "мы"
+            | "буду"
+            | "будем"
+            | "могу"
+            | "можем"
+            | "ищу"
+            | "ищем"
+            | "пишу"
+            | "пишем"
+            | "вижу"
+            | "видим"
+            | "жду"
+            | "ждём"
+            | "слежу"
+            | "следим"
+            | "решу"
+            | "решим"
+            | "скажу"
+            | "покажу"
+            | "сообщу"
+            | "уведомлю"
+            | "получу"
+            | "помогу"
+            | "отвечу"
+            | "хочу"
+            | "отправлю"
+            | "отправим"
+            | "обновлю"
+            | "обновим"
+            | "проверю"
+            | "проверим"
+            | "отметим"
+            | "отмечу"
+            | "принесу"
+            | "оповещу"
+    ) || ["аю", "яю", "ирую", "ею", "даём", "аем", "яем", "ируем"]
+        .iter()
+        .any(|ending| verb.ends_with(ending))
+}
+
 fn join(base: &str, segment: impl std::fmt::Display) -> String {
     let segment = segment.to_string().replace('~', "~0").replace('/', "~1");
     format!("{base}/{segment}")

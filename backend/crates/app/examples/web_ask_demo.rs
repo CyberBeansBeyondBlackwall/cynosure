@@ -79,6 +79,7 @@ fn flow() -> Flow {
     // Retain the initial name through the initial node's typed result draft.
     // The revision takes the exact preceding Ask result, not a saved correction.
     let mut flow = Flow {
+        title: None,
         trigger: Trigger::Manual,
         entry: "name".into(),
         nodes: [

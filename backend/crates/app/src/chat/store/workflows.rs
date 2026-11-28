@@ -763,27 +763,19 @@ fn proposal_card(
     previous: Option<&WorkflowSnapshot>,
     trial: Option<String>,
 ) -> DecisionCard {
-    let mut overview = vec![];
-    if shown
-        .version
-        .name
-        .starts_with(crate::authored_workflows::mail_report::NAME_PREFIX)
-    {
-        overview.push("Статистика по почте".into());
-    } else if let Trigger::Once { inputs, .. } = &checked.flow.trigger
+    let title = checked.flow.title.as_deref();
+    let question = title.map_or_else(
+        || "Включить сценарий?".into(),
+        |title| format!("Включить сценарий «{title}»?"),
+    );
+    let context = if let Trigger::Once { inputs, .. } = &checked.flow.trigger
         && let Some(cynosure_contract::types::Value::Text(title)) = inputs.get("title")
     {
-        overview.push(format!("Встреча «{title}»"));
-    } else if let Some(filter) = crate::mail_rule::Filter::from_flow(&checked.flow) {
-        overview.push(filter.description());
-    } else if let Some(title) = checked.flow.titles.get(&checked.flow.entry) {
-        overview.push(title.clone());
+        Some(format!("Встреча «{title}»"))
     } else {
-        overview.push(shown.version.name.clone());
-    }
-    if let Some(summary) = trial {
-        overview.push(format!("Пробный прогон: {summary}"));
-    }
+        crate::mail_rule::Filter::from_flow(&checked.flow).map(|filter| filter.description())
+    };
+    let caption = context.or(trial);
     let prior = previous.and_then(|snapshot| serde_json::from_str::<Flow>(&snapshot.document).ok());
     let revision = format!("Версия {}", shown.version.commit);
     let comparison = previous.map_or_else(
@@ -792,8 +784,8 @@ fn proposal_card(
     );
     let diff = code_diff(previous.map_or("", |p| &p.document), &shown.document);
     DecisionCard {
-        question: plain("Включить сценарий?"),
-        extra: Some(plain(overview.join("\n"))),
+        question: plain(question),
+        extra: caption.map(plain),
         draft: Some(ChatDraft {
             caption: plain("Изменения кода"),
             text: format!("{revision}\n{comparison}\n\n{diff}"),
@@ -847,7 +839,7 @@ fn code_diff(old: &str, new: &str) -> String {
     diff
 }
 
-use crate::authored_workflows::scenarios::ScenarioChange;
+use crate::authored_workflows::scenarios::{ScenarioAction, ScenarioChange};
 
 type ScenarioSnapshot = (bool, WorkflowSnapshot);
 
@@ -880,9 +872,12 @@ impl ChatStore {
             "SELECT a.name,a.sequence,a.at_ms,
                     NOT EXISTS(SELECT 1 FROM authored_activation n WHERE n.actor=a.actor AND n.name=a.name AND n.sequence>a.sequence),
                     v.activation IS NOT NULL,a.action <> 'disable',
-                    (SELECT json_extract(step.value,'$.title')
-                     FROM json_each(a.document,'$.nodes') step
-                     WHERE step.key=json_extract(a.document,'$.entry'))
+                    COALESCE(json_extract(a.document,'$.title'),
+                             (SELECT json_extract(step.value,'$.title')
+                              FROM json_each(a.document,'$.nodes') step
+                              WHERE step.key=json_extract(a.document,'$.entry'))),
+                    a.action,
+                    LAG(a.action) OVER (PARTITION BY a.name ORDER BY a.sequence)
              FROM authored_activation a LEFT JOIN authored_activation_viewed v ON v.activation=a.sequence
              WHERE a.actor=?1 ORDER BY a.sequence",
         )?;
@@ -896,6 +891,15 @@ impl ChatStore {
                     latest: r.get(3)?,
                     viewed: r.get(4)?,
                     enabled: r.get(5)?,
+                    action: match (
+                        r.get::<_, String>(7)?.as_str(),
+                        r.get::<_, Option<String>>(8)?.as_deref(),
+                    ) {
+                        ("disable", _) => ScenarioAction::Disabled,
+                        (_, None) => ScenarioAction::Added,
+                        (_, Some("disable")) => ScenarioAction::Enabled,
+                        _ => ScenarioAction::Edited,
+                    },
                 })
             })?
             .collect::<rusqlite::Result<_>>()?)

@@ -36,7 +36,7 @@ const starterTitles: ReadonlyMap<string, string> = new Map([
 ]);
 export const scenarioTitle = (name: string, title?: string) =>
   name.startsWith("mail-stats-")
-    ? "Статистика по почте"
+    ? (title ?? "Статистика по почте")
     : (starterTitles.get(name) ?? title ?? name);
 
 export const scenarioStatus = (enabled: boolean) =>
@@ -62,12 +62,18 @@ export function scenarioServiceText(parts: TextPart[]): TextPart[] {
   return text === first.text ? parts : [{ kind: "text", text }, ...rest];
 }
 
-// Every change, a revert included, reads the same. Only the latest line per
-// scenario opens the sheet, so a tap never asks "which state will this undo".
+const scenarioActions: Record<ScenarioChange["action"], string> = {
+  added: "Добавлен сценарий ",
+  edited: scenarioChanged,
+  disabled: "Выключен сценарий ",
+  enabled: "Включён сценарий ",
+};
+
+// Only the latest line per scenario opens the sheet.
 export function scenarioLine(change: ScenarioChange, open: () => void) {
   const name = `«${scenarioTitle(change.name, change.title)}»`;
   return [
-    scenarioChanged,
+    scenarioActions[change.action],
     change.latest
       ? h(
           "button.scenario-link",
@@ -135,6 +141,7 @@ function laneView(row: Extract<GraphRow, { kind: "lane" }>) {
     h("div.scenario-when", [
       h("span.muted", "если "),
       row.label,
+      ...(row.rows.length ? [] : [" — ничего"]),
       ...(row.changed
         ? [h("span.scenario-updated", " · изменено сегодня")]
         : []),

@@ -270,6 +270,7 @@ pub fn typescript() -> String {
     use crate::authored_workflows::*;
     emit!(
         ScenarioChange,
+        ScenarioAction,
         ScenarioDetail,
         ScenarioRun,
         ScenarioState,

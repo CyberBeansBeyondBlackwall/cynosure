@@ -105,6 +105,7 @@ impl Filter {
             on: None,
         };
         Ok(Flow {
+            title: Some("Уведомления о письмах".into()),
             trigger: Trigger::PluginEvent {
                 plugin: mail::PLUGIN.into(),
                 event: mail::RECEIVED.into(),
@@ -166,7 +167,9 @@ impl Filter {
             return None;
         };
         let filter: Self = serde_json::from_str(spec.task.strip_prefix(MATCH)?).ok()?;
-        (filter.flow().ok().as_ref() == Some(flow)).then_some(filter)
+        let mut expected = filter.flow().ok()?;
+        expected.title.clone_from(&flow.title);
+        (expected == *flow).then_some(filter)
     }
 
     pub(crate) fn description(&self) -> String {

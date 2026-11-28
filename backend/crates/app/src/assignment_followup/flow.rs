@@ -312,6 +312,7 @@ pub(super) fn followup() -> Flow {
     })
     .collect();
     Flow {
+        title: None,
         trigger: Trigger::PluginEvent {
             plugin: "scheduler".into(),
             event: EVENT.into(),

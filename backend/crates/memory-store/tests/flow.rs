@@ -66,6 +66,7 @@ fn executor_retries_same_persisted_activation_after_checkpoint_failure() {
         .0
     };
     let flow = Flow {
+        title: None,
         trigger: Trigger::Manual,
         entry: "write".into(),
         nodes: [(

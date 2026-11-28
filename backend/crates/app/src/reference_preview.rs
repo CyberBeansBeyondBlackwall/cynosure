@@ -104,6 +104,7 @@ fn local_time(zone: Tz, time: NaiveDateTime) -> Result<i64> {
 async fn start_review(host: &UserHost, id: RunId, draft: MessageDraft) -> Result<()> {
     let node = web_ask::registration().key;
     let flow = Flow {
+        title: None,
         trigger: Trigger::Manual,
         entry: "review".into(),
         nodes: [(

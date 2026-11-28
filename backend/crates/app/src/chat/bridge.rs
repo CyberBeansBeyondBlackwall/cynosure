@@ -809,6 +809,7 @@ mod delay_tests {
             host.start(
                 run.clone(),
                 Flow {
+                    title: None,
                     trigger: Trigger::Manual,
                     entry: "notice".into(),
                     nodes: [(

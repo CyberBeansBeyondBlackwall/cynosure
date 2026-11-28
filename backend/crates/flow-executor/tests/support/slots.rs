@@ -30,6 +30,7 @@ fn set(h: &Harness, key: &str, value: Value) {
 
 fn one(node: Node) -> Flow {
     Flow {
+        title: None,
         trigger: Trigger::Manual,
         entry: "entry".into(),
         nodes: BTreeMap::from([("entry".into(), node)]),

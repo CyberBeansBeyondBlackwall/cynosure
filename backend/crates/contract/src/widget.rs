@@ -57,6 +57,8 @@ pub enum WidgetCode {
     DecisionQuestion,
     /// A decision outcome is missing, too long, multiline, or repeats the question.
     DecisionOutcome,
+    /// A scenario name is missing, too long, or written as an action by the assistant.
+    ScenarioTitle,
     /// A result or «what was done» line has no object.
     MissingObject,
     /// A task row carries more than one link.

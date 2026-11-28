@@ -61,6 +61,7 @@ async fn main() -> Result<()> {
         worker,
     )?;
     let flow = Flow {
+        title: None,
         trigger: Trigger::Manual,
         entry: "join".into(),
         nodes: [(

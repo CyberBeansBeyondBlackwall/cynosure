@@ -529,8 +529,10 @@ async fn committed_workflow_is_inert_and_trial_attaches_only_to_its_exact_commit
         .await
         .unwrap();
     let message = host.chat.get(card).unwrap().unwrap();
-    let view = serde_json::to_string(&message.body.pages()[0].card).unwrap();
-    assert!(view.contains("1 started") && view.contains(&same_tree.commit));
+    let card_view = &message.body.pages()[0].card;
+    assert!(card_view.extra.is_none());
+    let view = serde_json::to_string(card_view).unwrap();
+    assert!(view.contains(&same_tree.commit));
     assert!(!view.contains(&newer.commit));
     assert!(
         host.start_authored_manual(NAME, Bindings::new())

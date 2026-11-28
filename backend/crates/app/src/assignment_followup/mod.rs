@@ -141,6 +141,7 @@ pub(crate) async fn create_event_schedule(
 
 pub(crate) fn create_schedule_flow() -> Flow {
     Flow {
+        title: None,
         trigger: Trigger::Manual,
         entry: "create".into(),
         nodes: [(

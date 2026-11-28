@@ -361,6 +361,7 @@ async fn typed_approve_value_without_browser_reply_cannot_move() -> Result<()> {
     host.start(
         run.clone(),
         Flow {
+            title: None,
             trigger: Trigger::Manual,
             entry: "move".into(),
             nodes: [("move".into(), node)].into(),

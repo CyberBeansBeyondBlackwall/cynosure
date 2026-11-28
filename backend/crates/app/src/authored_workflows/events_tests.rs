@@ -88,6 +88,7 @@ fn notify() -> cynosure_contract::plugin::NodeKey {
 
 fn flow(plugin: &str, event: &str, schema: Type, message: &str) -> Flow {
     Flow {
+        title: None,
         trigger: Trigger::PluginEvent {
             plugin: plugin.into(),
             event: event.into(),
@@ -492,6 +493,8 @@ async fn authored_scheduler_routes_only_an_installed_named_occurrence() {
 
 #[tokio::test]
 async fn scenario_history_survives_reload_and_only_a_checked_new_revision_can_revert() {
+    use super::scenarios::ScenarioAction;
+
     let (_dir, storage) = setup(Arc::new(TestClock::default()));
     let host = open(&storage, true);
     let first = save(&host, mail_flow("private-fixture-prompt-one"));
@@ -502,6 +505,7 @@ async fn scenario_history_survives_reload_and_only_a_checked_new_revision_can_re
     yes(&host, ACTOR, same).await.unwrap();
     let events = host.scenario_changes(ACTOR).unwrap();
     assert_eq!(events.len(), 1);
+    assert_eq!(events[0].action, ScenarioAction::Added);
     assert!(host.scenario_changes("other").is_err());
     let first_rev = events[0].revision.parse().unwrap();
     assert!(host.scenario_viewed("other", first_rev).is_err());
@@ -515,6 +519,7 @@ async fn scenario_history_survives_reload_and_only_a_checked_new_revision_can_re
     let missing = open(&storage, false);
     let changes = missing.scenario_changes(ACTOR).unwrap();
     assert_eq!(changes.len(), 2);
+    assert_eq!(changes[1].action, ScenarioAction::Edited);
     assert!(changes[0].viewed && !changes[0].latest);
     assert!(!changes[1].viewed && changes[1].latest);
     let latest = changes[1].revision.clone();
@@ -561,6 +566,7 @@ async fn scenario_history_survives_reload_and_only_a_checked_new_revision_can_re
         .unwrap();
     let changes = host.scenario_changes(ACTOR).unwrap();
     assert_eq!(changes.len(), 3);
+    assert_eq!(changes[2].action, ScenarioAction::Edited);
     assert!(!changes[1].latest && changes[2].latest && changes[2].enabled);
     let rules = host.workflow_rules(ACTOR).unwrap();
     assert_eq!(rules[0].version, first);
@@ -576,11 +582,13 @@ async fn scenario_history_survives_reload_and_only_a_checked_new_revision_can_re
     .unwrap();
     let changes = host.scenario_changes(ACTOR).unwrap();
     assert_eq!(changes.len(), 4);
+    assert_eq!(changes[3].action, ScenarioAction::Disabled);
     assert!(changes[3].latest && !changes[3].enabled);
     host.update_workflow_rule(ACTOR, revert(changes[3].revision.clone()))
         .await
         .unwrap();
     let changes = host.scenario_changes(ACTOR).unwrap();
     assert_eq!(changes.len(), 5);
+    assert_eq!(changes[4].action, ScenarioAction::Enabled);
     assert!(changes[4].latest && changes[4].enabled);
 }

@@ -27,6 +27,7 @@ pub(crate) fn flow(
         port: port.into(),
     };
     Flow {
+        title: Some("Конспект встречи".into()),
         trigger: Trigger::Once { at: at.to_rfc3339(), inputs },
         entry: "join".into(),
         nodes: [
@@ -108,9 +109,11 @@ pub(crate) fn supports(candidate: &Flow) -> bool {
     let Some(expected) = join_inputs(at, link, title) else {
         return false;
     };
+    let mut expected = flow(at, expected, candidate.titles.clone());
+    expected.title.clone_from(&candidate.title);
     candidate.titles.len() == STEPS.len()
         && STEPS
             .iter()
             .all(|step| candidate.titles.contains_key(*step))
-        && flow(at, expected, candidate.titles.clone()) == *candidate
+        && expected == *candidate
 }

@@ -26,7 +26,7 @@ export function layoutScenario(
   // Inside a marked lane, steps don't repeat the mark.
   function walk(index: number, marked: boolean): GraphRow[] {
     const step = graph.steps[index];
-    if (!step) return [];
+    if (!step || step.terminal) return [];
     const target = stepTitle(step);
     if (path.has(index)) return [{ kind: "loop", target }];
     if (drawn.has(index)) return [{ kind: "join", target }];
@@ -44,7 +44,11 @@ export function layoutScenario(
         rows.push(...walk(route.to, marked));
         continue;
       }
-      const edge = changedToday && route.changed;
+      const destination = graph.steps[route.to];
+      const edge =
+        changedToday &&
+        (route.changed ||
+          (destination?.terminal === true && destination.changed));
       const inner = walk(route.to, marked || edge);
       // Mark the innermost lane whose own steps or entry edge changed.
       const lane =

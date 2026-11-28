@@ -252,6 +252,7 @@ async fn durable_web_reply_wins_before_the_executor_consumes_it() -> Result<()> 
     let sequence = publish_letter(&host, &storage).await?;
     let run = RunId(format!("{}:{sequence}", host.mail_run_prefix));
     let flow = Flow {
+        title: None,
         trigger: Trigger::PluginEvent {
             plugin: mail::PLUGIN.into(),
             event: mail::RECEIVED.into(),

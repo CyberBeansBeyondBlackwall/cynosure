@@ -100,6 +100,7 @@ async fn join(
 ) -> Result<String> {
     let run = RunId(run.into());
     let flow = Flow {
+        title: None,
         trigger: Trigger::Manual,
         entry: "join".into(),
         nodes: [(

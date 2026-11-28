@@ -170,6 +170,7 @@ pub async fn request_join(host: &UserHost, invitation: &[u8]) -> Result<RunId> {
     let digest = Sha256::digest(serde_json::to_vec(&scheduled)?);
     let run = RunId(format!("meeting-join/{digest:x}"));
     let flow = Flow {
+        title: None,
         trigger: Trigger::Manual,
         entry: "join".into(),
         nodes: [(

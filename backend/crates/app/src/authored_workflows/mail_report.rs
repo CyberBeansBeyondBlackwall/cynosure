@@ -30,6 +30,7 @@ pub(crate) fn flow(time: NaiveTime, zone: Tz, titles: BTreeMap<String, String>) 
         port: "message".into(),
     };
     Flow {
+        title: Some("Статистика по почте".into()),
         trigger: Trigger::Schedule {
             expression: format!("{} {} * * *", time.minute(), time.hour()),
             time_zone: zone.name().into(),
@@ -79,6 +80,7 @@ pub(crate) fn supports(candidate: &Flow) -> bool {
     };
     daily_time(expression).is_some_and(|time| {
         let mut expected = flow(time, zone, BTreeMap::new());
+        expected.title.clone_from(&candidate.title);
         expected.titles.clone_from(&candidate.titles);
         expected == *candidate
     })

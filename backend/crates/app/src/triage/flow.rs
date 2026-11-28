@@ -34,6 +34,7 @@ pub(crate) fn configured_flow(profiled: bool) -> Flow {
     };
     let sender_type = Type::Optional(Box::new(Type::Text));
     let mut flow = Flow {
+        title: None,
         trigger: Trigger::PluginEvent {
             plugin: mail::PLUGIN.into(),
             event: mail::RECEIVED.into(),

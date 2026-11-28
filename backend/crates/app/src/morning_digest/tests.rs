@@ -248,6 +248,7 @@ async fn scheduled_digest_counts_exact_boundaries_and_exposes_live_choices() {
 
 fn manual(key: NodeKey) -> Flow {
     Flow {
+        title: None,
         trigger: Trigger::Manual,
         entry: "entry".into(),
         nodes: [(

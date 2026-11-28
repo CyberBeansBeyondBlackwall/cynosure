@@ -20,6 +20,16 @@ pub struct ScenarioChange {
     pub latest: bool,
     pub viewed: bool,
     pub enabled: bool,
+    pub action: ScenarioAction,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ScenarioAction {
+    Added,
+    Edited,
+    Disabled,
+    Enabled,
 }
 
 #[derive(Serialize, TS)]
@@ -102,6 +112,7 @@ pub(crate) fn graph(checked: &CheckedFlow, prior: Option<&Flow>) -> ScenarioGrap
                 let (kind, text) = describe(node, separate_approval);
                 ScenarioStep {
                     kind: kind.into(),
+                    terminal: matches!(node, Node::Finish).then_some(true),
                     text: flow.titles.get(id).cloned().or(text),
                     protected: overview.effect.and_then(category).map(Into::into),
                     changed: prior.is_some_and(|old| {
@@ -141,7 +152,7 @@ fn describe(node: &Node, approval: bool) -> (&'static str, Option<String>) {
             }),
         ),
         Node::Agent { .. } => ("Ассистент", Some("Исследую и готовлю результат".into())),
-        Node::Finish => ("Действие", Some("Ничего не делаю".into())),
+        Node::Finish => ("Конец", None),
         Node::Branch => ("Если", Some("Да или нет?".into())),
         Node::TagBranch { .. } => ("Если", Some("Какой вариант?".into())),
         Node::WaitForEvent { plugin, event } => {

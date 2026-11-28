@@ -236,6 +236,7 @@ fn required_send() -> (Flow, Vec<PluginRegistration>) {
         CapabilityApproval::Required,
     );
     let flow = Flow {
+        title: None,
         trigger: Trigger::Manual,
         entry: "send".into(),
         nodes: BTreeMap::from([(
@@ -349,6 +350,7 @@ fn timer_and_event_survive_restart_and_keep_independent_cursors() {
     let (exec, _) = h.wire(plugins.clone());
     let id = RunId("reminder".into());
     let flow = Flow {
+        title: None,
         trigger: Trigger::Schedule {
             expression: "host-owned".into(),
             time_zone: "UTC".into(),
@@ -437,6 +439,7 @@ fn validation_precedes_effects_and_wrong_think_output_does_not_advance() {
         matches!(run(exec.start(id.clone(), flow, Start::PluginEvent { reader: "trigger".into() })), Err(Error::Validation(reason)) if reason.contains("may not have completed"))
     );
     let mut flow = Flow {
+        title: None,
         trigger: Trigger::Manual,
         entry: "think".into(),
         nodes: BTreeMap::from([(

@@ -1216,6 +1216,7 @@ mod tests {
             host.start(
                 run.clone(),
                 Flow {
+                    title: None,
                     trigger: Trigger::Manual,
                     entry: "read".into(),
                     nodes: [(

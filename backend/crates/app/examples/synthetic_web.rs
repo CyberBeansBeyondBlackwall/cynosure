@@ -140,6 +140,7 @@ async fn main() -> Result<()> {
     host.start(
         RunId("synthetic-contact-review".into()),
         Flow {
+            title: None,
             trigger: Trigger::Manual,
             entry: "prepare".into(),
             nodes: [

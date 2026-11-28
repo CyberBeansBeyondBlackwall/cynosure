@@ -162,6 +162,7 @@ mod tests {
             Value::Time("2026-12-10T08:00:00+03:00".into()),
         );
         let flow = Flow {
+            title: None,
             trigger: Trigger::Manual,
             entry: "notify".into(),
             nodes: [(

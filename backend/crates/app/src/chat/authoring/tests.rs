@@ -200,7 +200,7 @@ async fn checked_trial_and_exact_yes_are_required_for_matching_mail() -> Result<
             .as_ref()
             .is_some_and(|parts| serde_json::to_string(parts)
                 .unwrap()
-                .contains("1 proposed actions"))
+                .contains("tester@example.invalid"))
     );
     assert!(host.workflow_rules(OWNER)?.is_empty());
     assert!(
@@ -859,34 +859,50 @@ impl Think for UrgencyModel {
                         unreachable!()
                     };
                     let mut flow: Json = serde_json::from_str(example)?;
+                    assert!(req.spec.task.contains("top-level graph.title"));
                     let op = match receipts.len() {
-                        0 => {
+                        0 | 1 => {
+                            let title = if receipts.is_empty() {
+                                "Проверяю срочность"
+                            } else {
+                                assert_eq!(receipts[0]["diagnostic"]["pointer"], "/title");
+                                assert_eq!(receipts[0]["diagnostic"]["code"], "scenario_title");
+                                "Срочные письма и важные поручения"
+                            };
+                            flow["title"] = json!(title);
+                            json!({"op":"workflow_write","graph":flow})
+                        }
+                        2 => {
+                            assert_eq!(receipts[1]["status"], "invalid");
+                            assert_eq!(receipts[1]["diagnostic"]["pointer"], "/title");
+                            flow["title"] = json!("Срочные письма");
                             flow["nodes"]["judge"]
                                 .as_object_mut()
                                 .unwrap()
                                 .remove("instruction");
                             json!({"op":"workflow_write","graph":flow})
                         }
-                        1 => {
-                            assert_eq!(receipts[0]["status"], "invalid");
+                        3 => {
+                            assert_eq!(receipts[2]["status"], "invalid");
                             assert_eq!(
-                                receipts[0]["diagnostic"]["pointer"],
+                                receipts[2]["diagnostic"]["pointer"],
                                 "/nodes/judge/instruction"
                             );
+                            flow["title"] = json!("Срочные письма");
                             flow["nodes"]["judge"]["instruction"] =
                                 json!("Требует ли письмо немедленного внимания от меня?");
                             flow["nodes"]["judge"]["title"] =
                                 json!("Оцениваю, нужно ли внимание сейчас");
                             json!({"op":"workflow_write","graph":flow})
                         }
-                        2 => {
-                            assert_eq!(receipts[1]["status"], "checked");
+                        4 => {
+                            assert_eq!(receipts[3]["status"], "checked");
                             json!({"op":"workflow_try"})
                         }
-                        3 => {
-                            assert_eq!(receipts[2]["status"], "tried");
-                            assert_eq!(receipts[2]["summary"]["completed"], 2);
-                            assert_eq!(receipts[2]["summary"]["proposed_actions"], 1);
+                        5 => {
+                            assert_eq!(receipts[4]["status"], "tried");
+                            assert_eq!(receipts[4]["summary"]["completed"], 2);
+                            assert_eq!(receipts[4]["summary"]["proposed_actions"], 1);
                             json!({"op":"workflow_propose"})
                         }
                         _ => panic!("unexpected authoring round"),
@@ -951,6 +967,21 @@ async fn chat_authors_an_agent_enum_and_only_urgent_mail_notifies() -> Result<()
         .chat
         .authored_turn_target(OWNER, link, i64::MAX)?
         .unwrap();
+    let proposal = host.chat.get(link)?.unwrap();
+    let card = &proposal.body.pages()[0].card;
+    assert_eq!(card.question, plain("Включить сценарий «Срочные письма»?"));
+    assert_eq!(
+        card.extra,
+        Some(plain("На двух тестовых письмах уведомил бы об одном."))
+    );
+    let graph = card.draft.as_ref().unwrap().scenario.as_ref().unwrap();
+    let branch = graph.steps.iter().find(|step| step.kind == "Если").unwrap();
+    let no = branch
+        .routes
+        .iter()
+        .find(|route| route.label.as_deref() == Some("Нет"))
+        .unwrap();
+    assert!(graph.steps[no.to as usize].terminal == Some(true));
     let flow = host.attributed_chat_flow(&target.snapshot)?;
     assert!(matches!(
         flow.nodes["judge"],
@@ -966,6 +997,8 @@ async fn chat_authors_an_agent_enum_and_only_urgent_mail_notifies() -> Result<()
         host.workflow_rules(OWNER)?[0].version,
         target.snapshot.version
     );
+    let changes = host.scenario_changes(OWNER)?;
+    assert_eq!(changes[0].title.as_deref(), Some("Срочные письма"));
     let mut cursor = 0;
     new_notifications(&host.chat, &mut cursor)?;
 

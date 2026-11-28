@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use cynosure_contract::{
     channel::{Direction, Payload, RunId, StreamKey},
     chat::{ChatDecision, ChatLink},
-    flow::Trigger,
+    flow::{Flow, Trigger},
     journal::{CursorAdvance, CursorKey, Journal},
     plugin::PluginRegistration,
     types::Bindings,
@@ -386,9 +386,10 @@ impl UserHost {
         let snapshot = authored.exact(&version)?;
         let checked = authored.check(&snapshot)?;
         self.executor.validate_flow(checked.flow.clone())?;
-        let trial = trial
-            .map(|trial| trial.summary_for(&snapshot))
-            .transpose()?;
+        let trial = match trial {
+            Some(trial) => trial.caption_for(&snapshot, &checked.flow)?,
+            None => None,
+        };
         self.chat.publish_workflow(
             &authored.config.actor,
             self.clock.now_ms(),
@@ -810,7 +811,7 @@ impl UserHost {
 }
 
 /// Host-issued trial evidence. The report cannot be replaced or modified before
-/// attaching its aggregate counts to a proposal.
+/// using it to describe the preview on a proposal.
 pub struct WorkflowTrial(workflow_try::TrialReport);
 
 impl WorkflowTrial {
@@ -818,7 +819,11 @@ impl WorkflowTrial {
         &self.0
     }
 
-    fn summary_for(&self, snapshot: &WorkflowSnapshot) -> Result<String> {
+    fn caption_for(
+        &self,
+        snapshot: &WorkflowSnapshot,
+        #[cfg_attr(not(unix), allow(unused_variables))] flow: &Flow,
+    ) -> Result<Option<String>> {
         use sha2::{Digest, Sha256};
         let revision = &self.0.revision;
         if revision.name() != snapshot.version.name
@@ -828,37 +833,32 @@ impl WorkflowTrial {
         {
             return Err(WorkflowError::MismatchedTrial.into());
         }
-        let counts = self.0.summary();
-        if self.0.simulation == meeting::SIMULATION
-            && counts.started == 1
-            && counts.waiting == 1
-            && counts.approval_prompts == 1
+        #[cfg(unix)]
+        if self.0.simulation == crate::chat::GRAPH_SIMULATION
+            && matches!(&flow.trigger, Trigger::PluginEvent { plugin, event }
+                if plugin == crate::mail::PLUGIN && event == crate::mail::RECEIVED)
         {
-            return Ok("проверен запуск до шага подключения".into());
+            use workflow_try::{Origin, Outcome};
+            let [first, second] = self.0.runs.as_slice() else {
+                return Ok(None);
+            };
+            if [first, second].iter().all(|run| {
+                run.origin == Origin::Synthetic && matches!(run.outcome, Outcome::Completed { .. })
+            }) {
+                let actions = (
+                    first.proposed_actions.as_slice(),
+                    second.proposed_actions.as_slice(),
+                );
+                if let ([action], []) | ([], [action]) = actions
+                    && action.node == crate::chat::mail_notice::node()
+                {
+                    return Ok(Some(
+                        "На двух тестовых письмах уведомил бы об одном.".into(),
+                    ));
+                }
+            }
         }
-        #[cfg(unix)]
-        if self.0.simulation == crate::chat::MAIL_REPORT_SIMULATION && counts.completed == 1 {
-            return Ok("проверена доставка на тестовом сообщении".into());
-        }
-        #[cfg(unix)]
-        if self.0.simulation == crate::chat::GRAPH_SIMULATION {
-            return Ok(format!(
-                "на тестовых данных: завершено {}, ожидают {}, действий в симуляции {}",
-                counts.completed, counts.waiting, counts.proposed_actions
-            ));
-        }
-        Ok(format!(
-            "{} started; {} completed, {} waiting, {} incomplete, {} rejected, {} failed; {} proposed actions, {} approval prompts, {} human prompts",
-            counts.started,
-            counts.completed,
-            counts.waiting,
-            counts.incomplete,
-            counts.rejected,
-            counts.failed,
-            counts.proposed_actions,
-            counts.approval_prompts,
-            counts.human_prompts,
-        ))
+        Ok(None)
     }
 }
 

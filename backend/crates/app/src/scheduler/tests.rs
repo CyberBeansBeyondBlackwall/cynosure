@@ -48,6 +48,7 @@ impl Think for Echo {
 
 fn one_node(trigger: Trigger, node: Node) -> Flow {
     Flow {
+        title: None,
         trigger,
         entry: "entry".into(),
         nodes: [("entry".into(), node)].into(),

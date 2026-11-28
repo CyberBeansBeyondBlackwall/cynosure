@@ -111,6 +111,7 @@ pub fn flow() -> Flow {
         overrides: vec![],
     };
     Flow {
+        title: None,
         trigger: Trigger::PluginEvent {
             plugin: scheduler::PLUGIN.into(),
             event: EVENT.into(),

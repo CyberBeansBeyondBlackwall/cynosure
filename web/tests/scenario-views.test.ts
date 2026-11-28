@@ -106,34 +106,62 @@ test("a changed step on the spine carries its own mark", () => {
   expect(layoutScenario(spine, true)[1]).toMatchObject({ changed: true });
 });
 
-const change = (revision: string, latest: boolean): ScenarioChange => ({
-  name: "Контроль поручений",
-  revision,
-  at_ms: "0",
-  latest,
-  viewed: true,
-  enabled: true,
+test("a branch ending at Finish has an empty lane", () => {
+  const ending = structuredClone(graph);
+  (ending.steps[1] as ScenarioStep).routes[1] = lane("Нет", 6);
+  ending.steps.push(
+    step("Конец", "Оставляю письмо без уведомления", [], { terminal: true }),
+  );
+  expect(lanes(layoutScenario(ending, false))[1]).toEqual({
+    kind: "lane",
+    label: "Нет",
+    changed: false,
+    rows: [],
+  });
 });
 
-test("every change reads the same, but only the latest opens the sheet", async () => {
-  // snabbdom's entry module reads `window` on load.
+test("scenario lines name the action and only the latest opens the sheet", async () => {
+  // snabbdom's entry module reads window on load.
   Object.assign(globalThis, { window: globalThis });
   const { scenarioLine } = await import("../src/scenario-views");
   let opened = 0;
-  const lines = [change("1", false), change("2", false), change("3", true)].map(
-    (c) => scenarioLine(c, () => opened++),
+  const actions: ScenarioChange["action"][] = [
+    "added",
+    "edited",
+    "disabled",
+    "enabled",
+  ];
+  const lines = actions.map((action, i) =>
+    scenarioLine(
+      {
+        name: "fixture",
+        title: "Срочные письма",
+        revision: String(i + 1),
+        at_ms: "0",
+        latest: i === 3,
+        viewed: true,
+        enabled: action !== "disabled",
+        action,
+      },
+      () => opened++,
+    ),
   );
   const text = (parts: (string | VNode)[]) =>
     parts.map((p) => (typeof p === "string" ? p : p.text)).join("");
-  for (const line of lines)
-    expect(text(line)).toBe("Изменён сценарий «Контроль поручений»");
+  expect(lines.map(text)).toEqual([
+    "Добавлен сценарий «Срочные письма»",
+    "Изменён сценарий «Срочные письма»",
+    "Выключен сценарий «Срочные письма»",
+    "Включён сценарий «Срочные письма»",
+  ]);
   const target = (parts: (string | VNode)[]) => parts[1] as VNode;
   expect(lines.map((l) => target(l).sel)).toEqual([
     "b",
     "b",
+    "b",
     "button.scenario-link",
   ]);
-  (target(lines[2] ?? []).data?.on?.click as () => void)();
+  (target(lines[3] ?? []).data?.on?.click as () => void)();
   expect(opened).toBe(1);
 });
 

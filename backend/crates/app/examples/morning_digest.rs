@@ -31,6 +31,7 @@ impl Clock for ReplayClock {
 
 fn manual(node: NodeKey) -> Flow {
     Flow {
+        title: None,
         trigger: Trigger::Manual,
         entry: "entry".into(),
         nodes: [(

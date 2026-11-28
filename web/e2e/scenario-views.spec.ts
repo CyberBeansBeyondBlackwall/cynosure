@@ -11,9 +11,8 @@ test("approved JSON, offscreen attention receipt and new revert survive reload",
   );
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
-  const rowText = "Изменён сценарий «synthetic-confirm»";
   const link = () =>
-    page.getByRole("button", { name: "«synthetic-confirm»", exact: true });
+    page.getByRole("button", { name: "«Срок для клиента»", exact: true });
   const changes = async () =>
     (await (
       await request.get("/api/workflows/changes")
@@ -25,8 +24,11 @@ test("approved JSON, offscreen attention receipt and new revert survive reload",
   if (!proposal || proposal.body.kind !== "decisions")
     throw new Error("Missing proposal");
   const proposalCard = page.locator(".chat-card").filter({
-    has: page.getByRole("heading", { name: "Включить сценарий?" }),
+    has: page.getByRole("heading", {
+      name: "Включить сценарий «Срок для клиента»?",
+    }),
   });
+  await expect(proposalCard.locator(".chat-question > p")).toHaveCount(0);
   const proposalGraph = proposalCard.locator(".scenario-graph");
   await expect(proposalGraph.getByText("По запросу")).toBeVisible();
   await expect(
@@ -40,6 +42,9 @@ test("approved JSON, offscreen attention receipt and new revert survive reload",
   await proposalCard.getByRole("button", { name: "Да", exact: true }).click();
   await expect(proposalCard.getByText("Сценарий включён")).toBeVisible();
   await expect.poll(async () => (await changes()).length).toBe(1);
+  await expect(
+    page.getByText("Добавлен сценарий «Срок для клиента»"),
+  ).toBeVisible();
   const first = (await changes())[0];
   if (!first) throw new Error("Missing activation");
   // Leave the journal/API real; put the accepted change above later chat traffic.
@@ -127,7 +132,11 @@ test("approved JSON, offscreen attention receipt and new revert survive reload",
   await page.keyboard.press("Escape");
   await expect(sheet).toBeHidden();
   await page.reload();
-  await expect(page.getByText(rowText, { exact: true })).toHaveCount(3);
+  for (const action of ["Добавлен", "Выключен", "Включён"]) {
+    await expect(
+      page.getByText(`${action} сценарий «Срок для клиента»`, { exact: true }),
+    ).toHaveCount(1);
+  }
   await expect(link()).toHaveCount(1);
   const input = page.getByRole("textbox", { name: "Сообщение" });
   await input.fill("/");
@@ -141,7 +150,7 @@ test("approved JSON, offscreen attention receipt and new revert survive reload",
   ]);
   await page.getByRole("menuitem", { name: /^\/сценарии/ }).click();
   await expect(
-    page.getByRole("button", { name: "synthetic-confirm", exact: true }),
+    page.getByRole("button", { name: "Срок для клиента", exact: true }),
   ).toBeVisible();
   await input.fill("/решения");
   await input.press("Enter");

@@ -145,12 +145,13 @@ export type TodoRow = { id: string, source: string, why: string, content: TodoCo
 export type TodoView = { active: number, mail: Array<TodoRow>, actions: Array<TodoRow>, monday: Array<TodoRow>, waiting: Array<TodoRow>, overflow: number, };
 export type TodoUpdate = { id: string, from: TodoStatus, to: TodoStatus, };
 export type TodoLetter = { body: string, };
-export type ScenarioChange = { name: string, title?: string, revision: string, at_ms: string, latest: boolean, viewed: boolean, enabled: boolean, };
+export type ScenarioChange = { name: string, title?: string, revision: string, at_ms: string, latest: boolean, viewed: boolean, enabled: boolean, action: ScenarioAction, };
+export type ScenarioAction = "added" | "edited" | "disabled" | "enabled";
 export type ScenarioDetail = { current: ScenarioState, prior: ScenarioState | null, now_ms: string, runs: Array<ScenarioRun>, };
 export type ScenarioRun = { id: string, commit: string, at: string | null, status: string, };
 export type ScenarioState = { enabled: boolean, restore_commit: string | null, graph: ScenarioGraph | null, };
 export type ScenarioGraph = { trigger: string, entry: number, steps: Array<ScenarioStep>, };
-export type ScenarioStep = { kind: string,
+export type ScenarioStep = { kind: string, terminal?: boolean,
 /**
  * The author's step title, or a label derived from the step's structure.
  */

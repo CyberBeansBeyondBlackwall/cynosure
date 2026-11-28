@@ -32,6 +32,7 @@ pub(super) fn flow() -> Flow {
         },
     };
     let mut flow = Flow {
+        title: None,
         trigger: Trigger::PluginEvent {
             plugin: TRIGGER.into(),
             event: ENDED.into(),

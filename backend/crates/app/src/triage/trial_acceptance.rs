@@ -30,6 +30,7 @@ fn key(name: &str) -> NodeKey {
 
 fn fixture() -> (Flow, Registry) {
     let mut flow = Flow {
+        title: None,
         trigger: Trigger::PluginEvent {
             plugin: mail::PLUGIN.into(),
             event: mail::RECEIVED.into(),

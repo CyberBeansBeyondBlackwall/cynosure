@@ -20,6 +20,8 @@ pub type ControlEdgeId = String;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "FlowDocument", into = "FlowDocument")]
 pub struct Flow {
+    /// Optional display name for the whole scenario.
+    pub title: Option<String>,
     pub trigger: Trigger,
     pub entry: NodeId,
     pub nodes: BTreeMap<NodeId, Node>,
@@ -34,6 +36,8 @@ pub struct Flow {
 /// The JSON shape of [`Flow`]: a title is written on its node.
 #[derive(Serialize, Deserialize)]
 struct FlowDocument {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
     trigger: Trigger,
     entry: NodeId,
     nodes: BTreeMap<NodeId, TitledNode>,
@@ -63,6 +67,7 @@ impl From<FlowDocument> for Flow {
             })
             .collect();
         Self {
+            title: document.title,
             trigger: document.trigger,
             entry: document.entry,
             nodes,
@@ -84,6 +89,7 @@ impl From<Flow> for FlowDocument {
             })
             .collect();
         Self {
+            title: flow.title,
             trigger: flow.trigger,
             entry: flow.entry,
             nodes,

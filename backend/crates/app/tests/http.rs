@@ -329,6 +329,7 @@ async fn pending_approval_survives_restart_then_http_resumes_run() {
     host.start(
         run.clone(),
         Flow {
+            title: None,
             trigger: Trigger::Manual,
             entry: "notice".into(),
             nodes: [(
@@ -660,6 +661,7 @@ async fn ask_replies_survive_restart_and_resolve_only_the_exact_widget() {
         host.start(
             id.clone(),
             Flow {
+                title: None,
                 entry: "ask".into(),
                 trigger: Trigger::Manual,
                 nodes: [(
@@ -814,6 +816,7 @@ async fn chat_replays_typed_flow_publication_and_receipts_across_restart() {
     host.start(
         run.clone(),
         Flow {
+            title: None,
             trigger: Trigger::Manual,
             entry: "assemble".into(),
             nodes: [
@@ -1002,6 +1005,7 @@ async fn chat_draft_yes_does_not_release_separate_exact_approval() {
     host.start(
         run.clone(),
         Flow {
+            title: None,
             trigger: Trigger::Manual,
             entry: "prepare".into(),
             nodes: [

@@ -45,6 +45,7 @@ pub(super) fn flow() -> Flow {
     ].into_iter();
     let order = nodes.clone().map(|(id, _)| id).collect::<Vec<_>>();
     Flow {
+        title: None,
         trigger: Trigger::Manual,
         entry: "ingest".into(),
         nodes: nodes.by_ref().map(|(id, node)| (id.into(), node)).collect(),
