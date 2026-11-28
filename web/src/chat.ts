@@ -153,6 +153,7 @@ export function mountChat(
     link: ChatLink | null;
     setBack: (handler: (() => void) | null) => void;
     onResume: (handler: () => void) => () => void;
+    onLoadAuthFailure: () => void;
   },
   demo?: { bind: (outbox?: Outbox) => void; settled: () => void },
 ) {
@@ -826,7 +827,13 @@ export function mountChat(
         if (!result.ok) {
           if (result.status === 412)
             accountChanged(result.headers?.get(retiredScopeHeader) ?? null);
-          else if (result.status === 0) {
+          else if (
+            telegram &&
+            (result.status === 401 || result.status === 403)
+          ) {
+            telegram.onLoadAuthFailure();
+            return;
+          } else if (result.status === 0) {
             const previous = telegram ? null : rememberedScope();
             if (!scope && previous && !navigator.onLine) useScope(previous);
             offline = true;

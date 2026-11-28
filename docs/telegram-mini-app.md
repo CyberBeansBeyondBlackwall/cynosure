@@ -24,14 +24,32 @@ Authelia or a path rewrite; do not expose more of the browser routes. Set the
 [bot menu button](https://core.telegram.org/bots/webapps#launching-mini-apps-from-the-menu-button)
 URL to `CYNOSURE_PUBLIC_ORIGIN` followed by `/telegram/` on the same bot.
 
-The bootstrap sends raw `Telegram.WebApp.initData` only in the JSON body
-`{"init_data":"…"}` of a same-origin `POST /telegram/session`. The response is
+The bootstrap sends raw Telegram launch data and a random per-document launch
+key only in the JSON body `{"init_data":"…","launch_key":"…"}` of a same-origin
+`POST /telegram/session`. Clients can omit the launch key. The response is
 `{"start_param":null}` or a signed `m_<32hex>[_p_<32hex>]` navigation target.
+The Telegram launch URL fragment can supply proof before the SDK finishes
+loading. The app attaches SDK features when the bridge becomes available.
 The Telegram shell uses the `same-origin` referrer policy in its HTTP header and
 HTML metadata so the webview sends a valid Origin on this POST and on later
 same-origin writes. Cross-origin resources receive no referrer.
-The bootstrap gives the SDK up to four seconds to provide launch data. It retries
-transient network and upstream failures twice before offering a fresh load.
+The bootstrap rereads the SDK launch data on each attempt within a ten-second
+window and allows up to five seconds for each exchange. It retries missing
+data, signed proofs past their validity window, and transient network or
+upstream failures. The retry button starts a new attempt
+window in the same webview and reads the SDK again. Session error responses
+contain a machine-readable `code` of `not_admitted`, `stale_init_data`,
+`invalid_init_data`, `session_unavailable`, or `session_rejected`.
+`not_admitted` applies only to an account identified by a valid proof.
+
+The Mini App sends a same-origin JSON beacon to `POST /telegram/launch-failure`
+for each failed bootstrap attempt. `telegram_launch_failure` records contain
+the failure stage, attempt number, Telegram platform and version when available,
+and the status for HTTP failures. `telegram_session_rejected` records contain
+the server rejection stage, HTTP status, and the Telegram ID when available.
+An invalid signature can produce a `claimed_telegram_id`, which is unverified.
+Time-based rejections include `skew_seconds` (server time minus `auth_date`).
+
 Serve the Telegram shell and assets with `Cache-Control: no-store` at the
 proxy and upstream so a fresh open gets the current shell and its asset URLs.
 Ignore the unsigned URL launch hint. Targets do not grant access to resources.
@@ -41,9 +59,12 @@ unknown routes, requires the separate host-only `Secure`, `HttpOnly`,
 use this cookie. Clients that cannot store same-site cookies are not supported.
 
 A proof is valid for five minutes, with up to 30 seconds of future clock skew.
-Within that window only its original session cookie can retry the exchange;
-the retry does not extend the one-hour session. Reopen from Telegram when the
-launch proof or session has expired. Sessions and redemptions are bounded,
+Within that window, a matching session cookie can retry the exchange. If the
+first response was lost, a retry with the original proof and launch key can
+recover the same cookie for the active session and workspace, including when
+it still carries the retired cookie that the lost response replaced. It keeps the
+remaining session lifetime. Reopen from Telegram when the launch proof or
+session has expired. Sessions and redemptions are bounded,
 in-memory and local to one process. Use one replica; restart ends sessions and
 clears replay history, so still-fresh proofs can be redeemed again after restart.
 

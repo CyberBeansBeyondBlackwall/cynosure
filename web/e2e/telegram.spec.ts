@@ -114,6 +114,26 @@ async function bridge(page: Page, legacy = false) {
   );
 }
 
+async function launchFailures(
+  page: Page,
+  after?: (count: number) => Promise<void>,
+) {
+  const failures: unknown[] = [];
+  await page.route("**/telegram/launch-failure", async (r) => {
+    failures.push(r.request().postDataJSON());
+    await after?.(failures.length);
+    return r.fulfill({ status: 204 });
+  });
+  return failures;
+}
+
+function sessionRequest(initData: string) {
+  return {
+    init_data: initData,
+    launch_key: expect.stringMatching(/^[a-f0-9]{64}$/),
+  };
+}
+
 async function api(page: Page, prefix: string, current = message) {
   await page.route(
     (url) => url.pathname.startsWith(`${prefix}/api/`),
@@ -342,7 +362,7 @@ test("Telegram waits for same-origin session, then scopes assets, SSE and linked
   await page.route("**/telegram/session", async (r) => {
     const req = r.request();
     expect(req.method()).toBe("POST");
-    expect(req.postDataJSON()).toEqual({ init_data: init });
+    expect(req.postDataJSON()).toEqual(sessionRequest(init));
     expect(await req.headerValue("origin")).toBe(new URL(req.url()).origin);
     await gate;
     await r.fulfill({ json: { start_param: start }, headers: cookie });
@@ -441,7 +461,7 @@ test("waits for late Telegram launch data and recovers from a first exchange fai
   await api(page, "/telegram");
   let attempts = 0;
   await page.route("**/telegram/session", (r) => {
-    expect(r.request().postDataJSON()).toEqual({ init_data: init });
+    expect(r.request().postDataJSON()).toEqual(sessionRequest(init));
     return ++attempts === 1
       ? r.fulfill({ status: 503 })
       : r.fulfill({ json: { start_param: start }, headers: cookie });
@@ -452,14 +472,118 @@ test("waits for late Telegram launch data and recovers from a first exchange fai
   ).toBeVisible();
 });
 
+test("reports a slow SDK and empty launch data, then retries a network failure", async ({
+  page,
+}) => {
+  await page.route("https://telegram.org/js/telegram-web-app.js", (r) =>
+    r.fulfill({
+      contentType: "application/javascript",
+      body: "",
+    }),
+  );
+  const failures = await launchFailures(page, async (count) => {
+    if (count > 2) return;
+    await page.evaluate(
+      (initData) => {
+        Object.assign(window, {
+          Telegram: {
+            WebApp: { initData, platform: "android", version: "9.5" },
+          },
+        });
+      },
+      count === 1 ? "" : init,
+    );
+  });
+  await api(page, "/telegram");
+  let attempts = 0;
+  await page.route("**/telegram/session", (r) =>
+    ++attempts === 1
+      ? r.abort()
+      : r.fulfill({ json: { start_param: start }, headers: cookie }),
+  );
+  await page.goto("/telegram/");
+  await expect(
+    page.getByRole("button", { name: "Нужная карточка" }),
+  ).toBeVisible({ timeout: 12_000 });
+  expect(failures).toEqual([
+    { stage: "no_telegram", attempt: 1 },
+    {
+      stage: "empty_init_data",
+      platform: "android",
+      version: "9.5",
+      attempt: 2,
+    },
+    { stage: "network_error", platform: "android", version: "9.5", attempt: 3 },
+  ]);
+});
+
+test("retries stale 401 and 403 using the current bridge and launch data", async ({
+  page,
+}) => {
+  const first = "fixture-stale";
+  const second = "fixture-rejected";
+  await page.route("https://telegram.org/js/telegram-web-app.js", (r) =>
+    r.fulfill({
+      contentType: "application/javascript",
+      body: `window.Telegram = { WebApp: { initData: "${first}", platform: "android", version: "9.5" } };`,
+    }),
+  );
+  const failures = await launchFailures(page);
+  await api(page, "/telegram");
+  const sent: string[] = [];
+  await page.route("**/telegram/session", async (r) => {
+    sent.push(r.request().postDataJSON().init_data);
+    const next = sent.length === 1 ? second : init;
+    if (sent.length <= 2) {
+      await page.evaluate((data) => {
+        Object.assign(window, {
+          Telegram: {
+            WebApp: { initData: data, platform: "android", version: "9.5" },
+          },
+        });
+      }, next);
+      return r.fulfill({
+        status: sent.length === 1 ? 401 : 403,
+        json: { code: "stale_init_data" },
+      });
+    }
+    return r.fulfill({ json: { start_param: start }, headers: cookie });
+  });
+  await page.goto("/telegram/");
+  await expect(
+    page.getByRole("button", { name: "Нужная карточка" }),
+  ).toBeVisible();
+  expect(sent).toEqual([first, second, init]);
+  expect(failures).toEqual([
+    {
+      stage: "session_http",
+      status: 401,
+      platform: "android",
+      version: "9.5",
+      attempt: 1,
+    },
+    {
+      stage: "session_http",
+      status: 403,
+      platform: "android",
+      version: "9.5",
+      attempt: 2,
+    },
+  ]);
+});
+
 test("backs off after transient failures and lets the user retry", async ({
   page,
 }) => {
   await bridge(page);
   await api(page, "/telegram");
   const attempts: number[] = [];
+  const refreshed = "fixture-refreshed";
   await page.route("**/telegram/session", (r) => {
     attempts.push(performance.now());
+    expect(r.request().postDataJSON()).toEqual(
+      sessionRequest(attempts.length <= 3 ? init : refreshed),
+    );
     return attempts.length <= 3
       ? r.fulfill({ status: 503 })
       : r.fulfill({ json: { start_param: start }, headers: cookie });
@@ -478,6 +602,9 @@ test("backs off after transient failures and lets the user retry", async ({
   const [first = NaN, second = NaN, third = NaN] = attempts;
   expect(second - first).toBeGreaterThanOrEqual(200);
   expect(third - second).toBeGreaterThanOrEqual(700);
+  await page.evaluate((initData) => {
+    Object.assign(window, { Telegram: { WebApp: { initData } } });
+  }, refreshed);
   await page.getByRole("button", { name: "Попробовать ещё раз" }).click();
   await expect(
     page.getByRole("button", { name: "Нужная карточка" }),
@@ -493,9 +620,14 @@ test("session denial renders a retry action without opening unsigned navigation"
   page.on("request", (r) => {
     if (new URL(r.url()).pathname.includes("/api/")) data.push(r.url());
   });
-  await page.route("**/telegram/session", (r) =>
-    r.fulfill({ status: 403, json: { error: "do not display this" } }),
-  );
+  let exchanges = 0;
+  await page.route("**/telegram/session", (r) => {
+    exchanges++;
+    return r.fulfill({
+      status: 403,
+      json: { code: "session_rejected", error: "do not display this" },
+    });
+  });
   await page.goto("/telegram/?chat=untrusted#memory");
   await expect(
     page.getByRole("heading", { name: "Cynosure пока не открылся" }),
@@ -503,7 +635,209 @@ test("session denial renders a retry action without opening unsigned navigation"
   await expect(
     page.getByRole("button", { name: "Попробовать ещё раз" }),
   ).toBeVisible();
+  await expect(page.getByText("do not display this")).toHaveCount(0);
+  expect(exchanges).toBe(1);
   expect(data).toEqual([]);
+});
+
+test("exchanges the fragment proof before the SDK and keeps a launch key across a lost response", async ({
+  page,
+}) => {
+  let releaseSdk = () => {};
+  const sdkAllowed = new Promise<void>((resolve) => {
+    releaseSdk = resolve;
+  });
+  await page.route("https://telegram.org/js/telegram-web-app.js", async (r) => {
+    await sdkAllowed;
+    return r.fulfill({
+      contentType: "application/javascript",
+      body: `window.Telegram = { WebApp: {
+        initData: ${JSON.stringify(init)},
+        colorScheme: "light",
+        ready() { window.sdkReady = true; }
+      } };`,
+    });
+  });
+  await api(page, "/telegram");
+  const failures = await launchFailures(page);
+  const bodies: unknown[] = [];
+  await page.route("**/telegram/session", (r) => {
+    const body = r.request().postDataJSON();
+    expect(body).toEqual(sessionRequest(init));
+    bodies.push(body);
+    return bodies.length === 1
+      ? r.abort()
+      : r.fulfill({ json: { start_param: start }, headers: cookie });
+  });
+  const fragment = new URLSearchParams({
+    tgWebAppData: init,
+    tgWebAppPlatform: "android",
+    tgWebAppVersion: "9.5",
+  });
+  await page.goto(`/telegram/#${fragment}`, { waitUntil: "domcontentloaded" });
+  try {
+    await expect(
+      page.getByRole("button", { name: "Нужная карточка" }),
+    ).toBeVisible();
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0]).toEqual(bodies[1]);
+    expect(failures).toEqual([
+      {
+        stage: "network_error",
+        attempt: 1,
+        platform: "android",
+        version: "9.5",
+      },
+    ]);
+    await expect(page.locator("html")).not.toHaveAttribute(
+      "data-theme",
+      "light",
+    );
+  } finally {
+    releaseSdk();
+  }
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  expect(await page.evaluate(() => Reflect.get(window, "sdkReady"))).toBe(true);
+});
+
+test("a desktop account without an invitation returns to the bot after one exchange", async ({
+  page,
+}) => {
+  let releaseSdk = () => {};
+  const sdkAllowed = new Promise<void>((resolve) => {
+    releaseSdk = resolve;
+  });
+  await page.route("https://telegram.org/js/telegram-web-app.js", async (r) => {
+    await sdkAllowed;
+    return r.fulfill({
+      contentType: "application/javascript",
+      body: `window.Telegram = { WebApp: {
+        initData: ${JSON.stringify(init)},
+        platform: "tdesktop",
+        version: "9.5",
+        close() { window.closedByTelegram = true; }
+      } };`,
+    });
+  });
+  const failures = await launchFailures(page);
+  let exchanges = 0;
+  await page.route("**/telegram/session", (r) => {
+    exchanges++;
+    return r.fulfill({
+      status: 401,
+      json: { code: "not_admitted", error: "Telegram authentication required" },
+    });
+  });
+  const fragment = new URLSearchParams({
+    tgWebAppData: init,
+    tgWebAppPlatform: "tdesktop",
+    tgWebAppVersion: "9.5",
+  });
+  await page.goto(`/telegram/#${fragment}`, { waitUntil: "domcontentloaded" });
+  try {
+    await expect(
+      page.getByRole("heading", {
+        name: "Чтобы открыть демо, отправьте боту код приглашения.",
+      }),
+    ).toBeVisible();
+    await expect(
+      page.getByText("Telegram authentication required"),
+    ).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Попробовать ещё раз" }),
+    ).toHaveCount(0);
+    await page.getByRole("button", { name: "Вернуться в чат" }).click();
+  } finally {
+    releaseSdk();
+  }
+  await expect
+    .poll(() => page.evaluate(() => Reflect.get(window, "closedByTelegram")))
+    .toBe(true);
+  expect(exchanges).toBe(1);
+  await expect
+    .poll(() => failures)
+    .toEqual([
+      {
+        stage: "session_http",
+        status: 401,
+        platform: "tdesktop",
+        version: "9.5",
+        attempt: 1,
+      },
+    ]);
+});
+
+test("a 401 loading the chat uses the Mini App retry screen without rendering server text", async ({
+  page,
+}) => {
+  await bridge(page);
+  let exchanges = 0;
+  await page.route("**/telegram/session", (r) =>
+    ++exchanges === 1
+      ? r.fulfill({ json: { start_param: null }, headers: cookie })
+      : r.fulfill({ status: 401, json: { code: "not_admitted" } }),
+  );
+  await page.route(
+    (url) => url.pathname === "/telegram/api/chat",
+    (r) =>
+      r.fulfill({
+        status: 401,
+        json: { error: "Telegram authentication required" },
+      }),
+  );
+  await page.goto("/telegram/");
+  await expect(
+    page.getByRole("heading", { name: "Cynosure пока не открылся" }),
+  ).toBeVisible();
+  await expect(page.getByText("Telegram authentication required")).toHaveCount(
+    0,
+  );
+  expect(exchanges).toBe(1);
+  await page.getByRole("button", { name: "Попробовать ещё раз" }).click();
+  await expect(
+    page.getByRole("heading", {
+      name: "Чтобы открыть демо, отправьте боту код приглашения.",
+    }),
+  ).toBeVisible();
+  expect(exchanges).toBe(2);
+});
+
+test("opening the Mini App in an ordinary browser explains how to launch it", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.route("https://telegram.org/js/telegram-web-app.js", (r) =>
+    r.fulfill({
+      contentType: "application/javascript",
+      body: 'window.Telegram = { WebApp: { initData: "", platform: "unknown", version: "6.0" } };',
+    }),
+  );
+  const failures = await launchFailures(page);
+  let exchanges = 0;
+  await page.route("**/telegram/session", (r) => {
+    exchanges++;
+    return r.abort();
+  });
+  await page.goto("/telegram/");
+  await expect(page.locator("html[data-telegram]")).toHaveCount(1);
+  await page.clock.runFor(11_000);
+  await expect(
+    page.getByRole("heading", {
+      name: "Откройте Cynosure из чата с ботом в Telegram.",
+    }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Попробовать ещё раз" }),
+  ).toHaveCount(0);
+  expect(exchanges).toBe(0);
+  await expect
+    .poll(() => failures)
+    .toContainEqual({
+      stage: "empty_init_data",
+      platform: "unknown",
+      version: "6.0",
+      attempt: 1,
+    });
 });
 
 test("Telegram theme, safe viewport and native back reuse the nested sheet", async ({

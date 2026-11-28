@@ -23,6 +23,7 @@ test("Telegram refreshes viewport dimensions across lifecycle events", async () 
     },
   });
   const document = Object.assign(new EventTarget(), {
+    getElementById: () => null,
     visibilityState: "visible",
     documentElement: {
       dataset: {},
@@ -42,7 +43,7 @@ test("Telegram refreshes viewport dimensions across lifecycle events", async () 
   const height = () => style.get("--tg-height-fallback");
   try {
     const app = await openTelegram();
-    expect(app).not.toBeNull();
+    expect(app.kind).toBe("session");
     expect(height()).toBe("844px");
     expect(calls.splice(0)).toEqual([
       "expand",
@@ -85,7 +86,7 @@ test("Telegram refreshes viewport dimensions across lifecycle events", async () 
     expect(height()).toBe("844px");
     expect(calls.splice(0)).toEqual(["disableSwipes", requestViewport]);
 
-    app?.close();
+    if (app.kind === "session") app.close();
     browser.dispatchEvent(new Event("resize"));
     browser.dispatchEvent(new Event("focus"));
     document.dispatchEvent(new Event("visibilitychange"));
@@ -118,6 +119,7 @@ test("opening Telegram discards only the retired outbox", async () => {
       Telegram: { WebApp: { initData: "synthetic" } },
     }),
     document: Object.assign(new EventTarget(), {
+      getElementById: () => null,
       documentElement: {
         dataset: {},
         style: { setProperty() {}, removeProperty() {} },
@@ -133,9 +135,9 @@ test("opening Telegram discards only the retired outbox", async () => {
   );
   try {
     const app = await openTelegram();
-    expect(app).not.toBeNull();
+    expect(app.kind).toBe("session");
     expect([...storage.keys()]).toEqual([key(current), key(other)]);
-    app?.close();
+    if (app.kind === "session") app.close();
   } finally {
     fetch.mockRestore();
     Object.assign(globalThis, previous);

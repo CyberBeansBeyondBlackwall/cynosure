@@ -29,7 +29,8 @@ const patch = init([
 let node: VNode | Element = mount;
 let model = initial;
 let closeChat: (() => void) | undefined;
-let telegram: Awaited<ReturnType<typeof openTelegram>> = null;
+type TelegramLaunch = Awaited<ReturnType<typeof openTelegram>>;
+let telegram: Extract<TelegramLaunch, { kind: "session" }> | undefined;
 let lastView: Parameters<typeof render> | undefined;
 function repaintDemo() {
   if (lastView) render(...lastView);
@@ -198,7 +199,7 @@ function navigate() {
               },
               "Светлая тема",
             ),
-      telegram ?? undefined,
+      telegram && { ...telegram, onLoadAuthFailure: showTelegramRetry },
       {
         bind: (outbox) => {
           demoOutbox = outbox;
@@ -226,48 +227,84 @@ async function loadDisplayFonts() {
   }
 }
 
-async function start() {
+function showTelegramLaunch(
+  launch: Exclude<TelegramLaunch, { kind: "session" }>,
+) {
+  const button = (label: string, click: (event: MouseEvent) => void) =>
+    h(
+      "button.telegram-launch-retry",
+      { attrs: { type: "button" }, on: { click } },
+      label,
+    );
+  let message: string;
+  let action: VNode | undefined;
+  switch (launch.kind) {
+    case "not_admitted":
+      message = "Чтобы открыть демо, отправьте боту код приглашения.";
+      action = button("Вернуться в чат", launch.returnToChat);
+      break;
+    case "outside_telegram":
+      message = "Откройте Cynosure из чата с ботом в Telegram.";
+      break;
+    case "retry":
+      message = "Cynosure пока не открылся";
+      action = button("Попробовать ещё раз", (event) => {
+        const element = event.currentTarget as HTMLButtonElement;
+        element.disabled = true;
+        void start().finally(() => {
+          element.disabled = false;
+        });
+      });
+      break;
+  }
+  node = patch(
+    node,
+    h("div#app", [h("main.telegram-launch", [h("h1", message), action])]),
+  );
+}
+
+function showTelegramRetry() {
+  closeChat?.();
+  closeChat = undefined;
+  telegram?.close();
+  telegram = undefined;
+  showTelegramLaunch({ kind: "retry" });
+}
+
+function navigateIfReady() {
+  if (!inTelegram || telegram) navigate();
+}
+
+async function start(firstOpen = false) {
   const fonts = loadDisplayFonts();
   if (inTelegram) {
-    telegram = await openTelegram();
-    if (!telegram) {
+    const launch = await openTelegram(firstOpen);
+    if (launch.kind !== "session") {
       await fonts;
-      node = patch(
-        node,
-        h("div#app", [
-          h("main.telegram-launch", [
-            h("h1", "Cynosure пока не открылся"),
-            h(
-              "button.telegram-launch-retry",
-              {
-                attrs: { type: "button" },
-                on: { click: () => location.reload() },
-              },
-              "Попробовать ещё раз",
-            ),
-          ]),
-        ]),
-      );
+      showTelegramLaunch(launch);
       return;
     }
-    window.addEventListener(
-      "pagehide",
-      () => {
-        closeChat?.();
-        telegram?.close();
-      },
-      { once: true },
-    );
-    window.addEventListener("pageshow", (event) => {
-      if (event.persisted) location.reload();
-    });
+    telegram = launch;
   }
   await fonts;
-  window.addEventListener("hashchange", navigate);
+  window.addEventListener("hashchange", navigateIfReady);
   navigate();
   if (!inTelegram) for (const action of demoActions) action.discover();
 }
-void start();
+if (inTelegram) {
+  window.addEventListener(
+    "pagehide",
+    () => {
+      closeChat?.();
+      telegram?.close();
+    },
+    { once: true },
+  );
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) location.reload();
+  });
+}
+void start(true);
 
 // Best effort: registration failure must not prevent online use.
 if (!inTelegram && "serviceWorker" in navigator)

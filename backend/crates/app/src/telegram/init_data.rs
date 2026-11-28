@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use ring::hmac;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub(crate) const MAX_INIT_DATA: usize = 8192;
 pub(crate) const MAX_AGE: u64 = 300;
@@ -14,6 +14,27 @@ pub(crate) struct Verified {
     pub(crate) start_param: Option<String>,
 }
 
+#[derive(Serialize)]
+#[serde(tag = "stage", rename_all = "snake_case")]
+pub(crate) enum Rejection {
+    InvalidProof,
+    HashInvalid {
+        claimed_telegram_id: Option<u64>,
+    },
+    InvalidUser,
+    InvalidAuthDate {
+        telegram_id: u64,
+    },
+    AuthDateTooOld {
+        telegram_id: u64,
+        skew_seconds: i128,
+    },
+    AuthDateFuture {
+        telegram_id: u64,
+        skew_seconds: i128,
+    },
+}
+
 pub(crate) fn key(token: &str) -> hmac::Key {
     let label = hmac::Key::new(hmac::HMAC_SHA256, b"WebAppData");
     hmac::Key::new(
@@ -22,7 +43,54 @@ pub(crate) fn key(token: &str) -> hmac::Key {
     )
 }
 
-pub(crate) fn verify(key: &hmac::Key, raw: &str, now: u64) -> Option<Verified> {
+pub(crate) fn verify(key: &hmac::Key, raw: &str, now: u64) -> Result<Verified, Rejection> {
+    let mut fields = parse_fields(raw).ok_or(Rejection::InvalidProof)?;
+    let user_id = fields.get("user").and_then(|user| parse_user(user));
+    let hash_invalid = || Rejection::HashInvalid {
+        claimed_telegram_id: user_id,
+    };
+    let hash = fields
+        .remove("hash")
+        .and_then(|hash| parse_hash(&hash))
+        .ok_or_else(hash_invalid)?;
+    // Bot-token verification removes only hash; signature (when present) is
+    // signed as an ordinary field. The third-party Ed25519 algorithm differs.
+    let check = fields
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    hmac::verify(key, check.as_bytes(), &hash).map_err(|_| hash_invalid())?;
+    let telegram_id = user_id.ok_or(Rejection::InvalidUser)?;
+    let auth_date = fields
+        .get("auth_date")
+        .and_then(|date| positive_decimal(date))
+        .ok_or(Rejection::InvalidAuthDate { telegram_id })?;
+    let skew_seconds = i128::from(now) - i128::from(auth_date);
+    if skew_seconds > i128::from(MAX_AGE) {
+        return Err(Rejection::AuthDateTooOld {
+            telegram_id,
+            skew_seconds,
+        });
+    }
+    if skew_seconds < -i128::from(FUTURE_SKEW) {
+        return Err(Rejection::AuthDateFuture {
+            telegram_id,
+            skew_seconds,
+        });
+    }
+    let start_param = fields
+        .remove("start_param")
+        .filter(|s| navigation_target(s));
+    Ok(Verified {
+        telegram_id,
+        auth_date,
+        hash,
+        start_param,
+    })
+}
+
+fn parse_fields(raw: &str) -> Option<BTreeMap<String, String>> {
     if raw.is_empty() || raw.len() > MAX_INIT_DATA {
         return None;
     }
@@ -37,37 +105,16 @@ pub(crate) fn verify(key: &hmac::Key, raw: &str, now: u64) -> Option<Verified> {
             return None;
         }
     }
-    let hash = parse_hash(&fields.remove("hash")?)?;
-    // Bot-token verification removes only hash; signature (when present) is
-    // signed as an ordinary field. The third-party Ed25519 algorithm differs.
-    let check = fields
-        .iter()
-        .map(|(k, v)| format!("{k}={v}"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    hmac::verify(key, check.as_bytes(), &hash).ok()?;
-    let date = fields.get("auth_date")?;
-    let auth_date = positive_decimal(date)?;
-    if now.saturating_sub(auth_date) > MAX_AGE || auth_date.saturating_sub(now) > FUTURE_SKEW {
-        return None;
-    }
+    Some(fields)
+}
+
+fn parse_user(raw: &str) -> Option<u64> {
     #[derive(Deserialize)]
     struct User {
         id: u64,
     }
-    let User { id: telegram_id } = serde_json::from_str(fields.get("user")?).ok()?;
-    if telegram_id == 0 || telegram_id > i64::MAX as u64 {
-        return None;
-    }
-    let start_param = fields
-        .remove("start_param")
-        .filter(|s| navigation_target(s));
-    Some(Verified {
-        telegram_id,
-        auth_date,
-        hash,
-        start_param,
-    })
+    let User { id } = serde_json::from_str(raw).ok()?;
+    (id > 0 && id <= i64::MAX as u64).then_some(id)
 }
 
 pub(crate) fn positive_decimal(raw: &str) -> Option<u64> {

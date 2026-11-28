@@ -56,6 +56,8 @@ struct Fixture {
     _dir: tempfile::TempDir,
     server: tokio::task::JoinHandle<()>,
     now: Arc<AtomicU64>,
+    diagnostics: Arc<Mutex<Vec<String>>>,
+    sessions: Arc<Mutex<Store>>,
     client: Client,
     url: String,
 }
@@ -103,6 +105,12 @@ impl Fixture {
             let now = now.clone();
             move || now.load(Ordering::Relaxed)
         });
+        let diagnostics = Arc::new(Mutex::new(Vec::new()));
+        app.diagnostic = Arc::new({
+            let diagnostics = diagnostics.clone();
+            move |line| diagnostics.lock().unwrap().push(line.to_owned())
+        });
+        let sessions = app.store.clone();
         let web = super::super::build_router(
             alice.clone(),
             assets,
@@ -126,6 +134,8 @@ impl Fixture {
             _dir: dir,
             server,
             now,
+            diagnostics,
+            sessions,
             client,
             url,
         }
@@ -147,6 +157,11 @@ impl Fixture {
     fn exchange(&self, raw: &str) -> RequestBuilder {
         self.post("/telegram/session")
             .json(&json!({"init_data":raw}))
+    }
+
+    fn keyed_exchange(&self, raw: &str, key: &str) -> RequestBuilder {
+        self.post("/telegram/session")
+            .json(&json!({"init_data": raw, "launch_key": key}))
     }
 
     async fn login(&self, raw: &str, expected_target: Option<&str>) -> String {
@@ -171,6 +186,116 @@ impl Fixture {
         );
         cookie
     }
+}
+
+#[tokio::test]
+async fn lost_session_cookie_is_reissued_only_to_the_original_launch() {
+    let fixture = Fixture::new().await;
+    let raw = proof(1, None);
+    let key = "0123456789abcdef".repeat(4);
+    let issued = fixture.keyed_exchange(&raw, &key).send().await.unwrap();
+    assert_eq!(issued.status(), StatusCode::OK);
+    let original = issued.headers()[header::SET_COOKIE].to_str().unwrap();
+    let cookie = original.split(';').next().unwrap();
+    fixture.now.store(NOW + 30, Ordering::Relaxed);
+
+    let replay = fixture.keyed_exchange(&raw, &key).send().await.unwrap();
+    assert_eq!(replay.status(), StatusCode::OK);
+    assert_eq!(
+        replay.headers()[header::SET_COOKIE].to_str().unwrap(),
+        original.replace("Max-Age=3600", "Max-Age=3570")
+    );
+    let competing_cookie = fixture.login(&proof(2, None), None).await;
+    for attempt in [
+        fixture.exchange(&raw),
+        fixture.keyed_exchange(&raw, &"f".repeat(64)),
+        fixture
+            .keyed_exchange(&raw, &key)
+            .header(header::COOKIE, format!("{COOKIE}=invalid")),
+        fixture
+            .keyed_exchange(&raw, &key)
+            .header(header::COOKIE, competing_cookie),
+    ] {
+        let rejected = attempt.send().await.unwrap();
+        assert_eq!(rejected.status(), StatusCode::UNAUTHORIZED);
+        assert!(!rejected.headers().contains_key(header::SET_COOKIE));
+        assert_eq!(
+            rejected.json::<serde_json::Value>().await.unwrap(),
+            json!({"code":"session_rejected"})
+        );
+    }
+
+    let bad_key = fixture
+        .keyed_exchange(&raw, "malformed_key_fixture")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_key.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        bad_key.json::<serde_json::Value>().await.unwrap(),
+        json!({"code":"invalid_init_data"})
+    );
+
+    let cookie_retry = fixture
+        .exchange(&raw)
+        .header(header::COOKIE, cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cookie_retry.status(), StatusCode::OK);
+    assert!(!cookie_retry.headers().contains_key(header::SET_COOKIE));
+
+    // A workspace switch changes the current account scope while the stored
+    // session still carries the original generation's scope.
+    let retired_scope = HeaderValue::from_static("retired-generation");
+    let (_, id) = cookie.split_once('=').unwrap();
+    fixture
+        .sessions
+        .lock()
+        .unwrap()
+        .sessions
+        .get_mut(id)
+        .unwrap()
+        .scope = retired_scope.clone();
+    let retired_launch = fixture.keyed_exchange(&raw, &key).send().await.unwrap();
+    assert_eq!(retired_launch.status(), StatusCode::UNAUTHORIZED);
+    assert!(!retired_launch.headers().contains_key(header::SET_COOKIE));
+
+    let rotated_proof = proof(1, Some(TARGET));
+    let rotated = fixture
+        .keyed_exchange(&rotated_proof, &key)
+        .header(header::COOKIE, cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rotated.status(), StatusCode::OK);
+    assert_eq!(rotated.headers()[RETIRED_SCOPE], retired_scope);
+    let retry_with_retired_cookie = fixture
+        .keyed_exchange(&rotated_proof, &key)
+        .header(header::COOKIE, cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(retry_with_retired_cookie.status(), StatusCode::OK);
+    assert_eq!(
+        retry_with_retired_cookie.headers()[header::SET_COOKIE],
+        rotated.headers()[header::SET_COOKIE]
+    );
+    assert_eq!(
+        retry_with_retired_cookie.headers()[RETIRED_SCOPE],
+        retired_scope
+    );
+    let rejected = fixture.keyed_exchange(&raw, &key).send().await.unwrap();
+    assert_eq!(rejected.status(), StatusCode::UNAUTHORIZED);
+    assert!(!rejected.headers().contains_key(header::SET_COOKIE));
+    assert!(
+        fixture
+            .diagnostics
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|entry| !entry.contains(&key) && !entry.contains("malformed_key_fixture"))
+    );
 }
 
 #[tokio::test]
@@ -239,12 +364,166 @@ async fn http_rejects_invalid_init_data_and_unmapped_users() {
             !response.headers().contains_key(header::SET_COOKIE),
             "{label}"
         );
+        let code = match label {
+            "stale" => "stale_init_data",
+            "unprovisioned" => "session_unavailable",
+            "unallowed" => "not_admitted",
+            _ => "invalid_init_data",
+        };
         assert_eq!(
             response.json::<serde_json::Value>().await.unwrap(),
-            json!({"error":"Telegram authentication required"}),
+            json!({"code":code}),
             "{label}"
         );
     }
+}
+
+#[tokio::test]
+async fn session_rejections_log_only_stage_and_bounded_diagnostics() {
+    let fixture = Fixture::new().await;
+    let user = r#"{"id":1,"first_name":"private_fixture"}"#;
+    let wrong_hash = signed("other_bot", Some(&NOW.to_string()), Some(user), None);
+    let old = signed(
+        TOKEN,
+        Some(&(NOW - MAX_AGE - 1).to_string()),
+        Some(user),
+        None,
+    );
+    let future = signed(TOKEN, Some(&(NOW + 31).to_string()), Some(user), None);
+    let fresh = proof(1, None);
+    fixture.login(&fresh, None).await;
+    for (raw, code) in [
+        (wrong_hash, "invalid_init_data"),
+        (old, "stale_init_data"),
+        (future, "invalid_init_data"),
+        (proof(3, None), "session_unavailable"),
+        (proof(4, None), "not_admitted"),
+        (fresh, "session_rejected"),
+    ] {
+        let response = fixture.exchange(&raw).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            response.json::<serde_json::Value>().await.unwrap(),
+            json!({"code":code})
+        );
+    }
+    let wrong_origin = fixture
+        .client
+        .post(format!("{}/telegram/session", fixture.url))
+        .header(header::HOST, HOST)
+        .header(header::ORIGIN, "https://other.example.test")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong_origin.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        wrong_origin.json::<serde_json::Value>().await.unwrap(),
+        json!({"code":"session_rejected"})
+    );
+    let response = fixture
+        .post("/telegram/session")
+        .json(&json!({"private_fixture": "must never reach the log"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        response.json::<serde_json::Value>().await.unwrap(),
+        json!({"code":"invalid_init_data"})
+    );
+    let wrong_method = fixture.get("/telegram/session").send().await.unwrap();
+    assert_eq!(wrong_method.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(wrong_method.headers()[header::ALLOW], "POST");
+    assert_eq!(
+        wrong_method.json::<serde_json::Value>().await.unwrap(),
+        json!({"code":"session_rejected"})
+    );
+
+    let logs = fixture.diagnostics.lock().unwrap();
+    assert_eq!(
+        logs.as_slice(),
+        [
+            r#"telegram_session_rejected status=401 {"stage":"hash_invalid","claimed_telegram_id":1}"#,
+            r#"telegram_session_rejected status=401 {"stage":"auth_date_too_old","telegram_id":1,"skew_seconds":301}"#,
+            r#"telegram_session_rejected status=401 {"stage":"auth_date_future","telegram_id":1,"skew_seconds":-31}"#,
+            r#"telegram_session_rejected status=401 {"stage":"workspace_lookup_failed","telegram_id":3}"#,
+            r#"telegram_session_rejected status=401 {"stage":"user_not_admitted","telegram_id":4}"#,
+            r#"telegram_session_rejected status=401 {"stage":"replay_cookie","telegram_id":1}"#,
+            r#"telegram_session_rejected status=403 {"stage":"origin"}"#,
+            r#"telegram_session_rejected status=422 {"stage":"invalid_body"}"#,
+            r#"telegram_session_rejected status=405 {"stage":"method"}"#,
+        ]
+    );
+}
+
+#[tokio::test]
+async fn launch_failure_beacon_requires_same_origin_and_allowlisted_fields() {
+    let fixture = Fixture::new().await;
+    let path = "/telegram/launch-failure";
+    let report = json!({
+        "stage": "session_http", "platform": "android", "version": "9.1",
+        "attempt": 2, "status": 401
+    });
+    let response = fixture.post(path).json(&report).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    assert!(!response.headers().contains_key(header::SET_COOKIE));
+    let response = fixture
+        .post(path)
+        .json(&json!({"stage":"no_telegram","attempt":1}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    for invalid in [
+        json!({"stage":"unknown","attempt":1}),
+        json!({"stage":"network_error","attempt":1,"init_data":"private_fixture"}),
+        json!({"stage":"network_error","attempt":1,"platform":"line\nbreak"}),
+        json!({"stage":"network_error","attempt":1,"version":"a".repeat(33)}),
+        json!({"stage":"network_error","attempt":0}),
+        json!({"stage":"network_error","attempt":7}),
+        json!({"stage":"network_error","attempt":1,"status":401}),
+        json!({"stage":"session_http","attempt":1}),
+        json!({"stage":"session_http","attempt":1,"status":200}),
+    ] {
+        let status = fixture
+            .post(path)
+            .json(&invalid)
+            .send()
+            .await
+            .unwrap()
+            .status();
+        assert!(matches!(
+            status,
+            StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
+        ));
+    }
+    let status = fixture
+        .post(path)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(" ".repeat(513))
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    let response = fixture
+        .client
+        .post(format!("{}{path}", fixture.url))
+        .header(header::HOST, HOST)
+        .json(&report)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        fixture.diagnostics.lock().unwrap().as_slice(),
+        [
+            r#"telegram_launch_failure {"stage":"session_http","platform":"android","version":"9.1","attempt":2,"status":401}"#,
+            r#"telegram_launch_failure {"stage":"no_telegram","attempt":1}"#,
+        ]
+    );
 }
 
 #[tokio::test]

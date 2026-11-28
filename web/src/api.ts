@@ -37,12 +37,20 @@ export async function request<T>(
       }),
     });
     if (!r.ok) {
-      const error: Partial<ApiError> | null = await r.json().catch(() => null);
+      const error: Partial<ApiError> | null = inTelegram
+        ? null
+        : await r.json().catch(() => null);
+      const message = inTelegram
+        ? r.status === 401 || r.status === 403
+          ? "Не удалось подтвердить доступ к приложению."
+          : "Не удалось выполнить запрос. Попробуйте ещё раз."
+        : typeof error?.error === "string"
+          ? error.error
+          : `HTTP ${r.status}`;
       return {
         ok: false,
         status: r.status,
-        message:
-          typeof error?.error === "string" ? error.error : `HTTP ${r.status}`,
+        message,
         headers: r.headers,
       };
     }
