@@ -180,3 +180,10 @@ CREATE TABLE IF NOT EXISTS chat_missed_action (
     line_index INTEGER,
     PRIMARY KEY (page, revision)
 ) STRICT, WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS chat_missed_action_detail (
+    notice TEXT NOT NULL,
+    line_index INTEGER NOT NULL,
+    detail TEXT NOT NULL,
+    PRIMARY KEY (notice, line_index)
+) STRICT, WITHOUT ROWID;

@@ -3,6 +3,8 @@ mod authoring;
 mod bridge;
 pub(crate) mod mail_notice;
 mod memory_edit;
+mod missed_notice;
+pub(crate) use missed_notice::{MissedNotice, SERVICE_RETRY, SERVICE_WAIT};
 mod replies;
 mod reply_widget;
 mod store;

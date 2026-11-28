@@ -12,7 +12,7 @@ use cynosure_memory_store::QuestionAnswer;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::widget;
+use super::{MissedNotice, SERVICE_RETRY, SERVICE_WAIT, widget};
 use crate::{Result, UserHost, api, web::inbox, web_ask};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -233,7 +233,7 @@ async fn execution_delay(
     invocation: &InvocationRef,
     result: Option<&ApprovalResult>,
     receipt: &mut Option<DecisionReceipt>,
-) -> Result<Option<(ChatPageRevision, String)>> {
+) -> Result<Option<(ChatPageRevision, MissedNotice)>> {
     let Some((revision, due)) = host
         .chat
         .execution_plan(&Authority::Approval(invocation.clone()))?
@@ -285,11 +285,7 @@ async fn execution_delay(
                 {
                     None
                 } else {
-                    Some((
-                        "ещё жду ответа сервиса",
-                        "Сделаю, как только он ответит.",
-                        Miss::Waiting,
-                    ))
+                    Some((SERVICE_WAIT, SERVICE_RETRY, Miss::Waiting))
                 }
             }
             Ok(Status::Failed { .. }) => Some((
@@ -330,41 +326,17 @@ async fn execution_delay(
         .find(|p| p.id == page)
         .ok_or("missing approval page")?
         .card;
-    let mut action = card
-        .question
-        .iter()
-        .map(|part| match part {
-            TextPart::Text { text } => text.as_str(),
-            TextPart::Entity { label, .. } | TextPart::Mail { label, .. } => label.as_str(),
-        })
-        .collect::<String>();
-    action.truncate(action.trim_end().trim_end_matches('?').len());
-    // A generic notification title does not distinguish two scheduled publications.
-    if let Some(draft) = &card.draft
-        && draft
-            .caption
-            .iter()
-            .all(|part| matches!(part, TextPart::Text { text } if text.is_empty()))
-        && let Some(subject) = subline(&draft.text)
-    {
-        action.push_str(" · ");
-        action.push_str(&subject);
-    }
     if mark_failed {
         *receipt = Some(DecisionReceipt::Failed {
-            action: action.clone(),
+            action: MissedNotice::action_label(card),
         });
     }
-    let lead = card
-        .yes_not_done
-        .clone()
-        .unwrap_or_else(|| format!("Ещё не выполнил действие «{action}»"));
-    let text = format!("{lead}: {reason}. {next}");
+    let notice = MissedNotice::new(card, reason, next);
     if reported {
-        host.chat.update_missed_action(target, &text)?;
+        host.chat.update_missed_action(target, &notice)?;
         return Ok(None);
     }
-    Ok(Some((target, text)))
+    Ok(Some((target, notice)))
 }
 
 enum Miss {
@@ -925,12 +897,8 @@ mod delay_tests {
             unreachable!()
         };
         let wire = serde_json::to_string(text)?;
-        assert!(
-            wire.contains("Ещё не выполнил действие")
-                && wire.contains(
-                    "delayed-success»: ещё жду ответа сервиса. Сделаю, как только он ответит."
-                )
-        );
+        assert!(wire.contains("Ещё не выполнил два действия"));
+        assert!(wire.contains("delayed-success — сервис пока не отвечает"));
         assert!(wire.contains("delayed-failure") && wire.contains("сервис сообщил, что не смог"));
         assert!(!wire.contains("finished-before-projection"));
         assert!(!wire.contains("Симулировать рассылку протокола"));

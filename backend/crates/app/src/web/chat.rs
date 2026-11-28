@@ -286,37 +286,23 @@ pub(super) async fn action_delays(
 }
 
 impl DeliveryDelay {
-    fn notice(self, card: &DecisionCard) -> String {
+    fn notice(self, card: &DecisionCard) -> chat::MissedNotice {
         let (reason, next) = match self {
-            Self::Reach => (
-                "не удалось связаться с сервисом",
-                "Сделаю, как только он ответит.",
-            ),
+            Self::Reach => ("не удалось связаться с сервисом", chat::SERVICE_RETRY),
             Self::Service => (
                 "сервис не подтвердил сохранение",
                 "Повторю, как только сервис ответит.",
             ),
-            Self::Unconfirmed => ("ещё жду ответа сервиса", "Сделаю, как только он ответит."),
+            Self::Unconfirmed => (chat::SERVICE_WAIT, chat::SERVICE_RETRY),
         };
-        // Only an overdue affirmative answer is reported by the outbox.
-        if let Some(action) = &card.yes_not_done {
-            return format!("{action}: {reason}. {next}");
-        }
-        let title = approval_caption(card);
-        let mut chars = reason.chars();
-        let first = chars.next().expect("delay reason is nonempty");
-        format!(
-            "Ещё не выполнил решение: «{title}». {}{}. {next}",
-            first.to_uppercase(),
-            chars.as_str(),
-        )
+        chat::MissedNotice::new(card, reason, next)
     }
 }
 
-pub(super) fn decision_caption(
+pub(super) fn decision_card(
     store: &crate::chat::ChatStore,
     target: ChatPageRevision,
-) -> WebResult<Option<String>> {
+) -> WebResult<Option<DecisionCard>> {
     let link = ChatLink {
         message: target.message,
         page: Some(target.page),
@@ -330,20 +316,8 @@ pub(super) fn decision_caption(
                 .pages()
                 .iter()
                 .find(|page| page.id == target.page)
-                .map(|page| approval_caption(&page.card))
+                .map(|page| page.card.clone())
         }))
-}
-
-fn approval_caption(card: &DecisionCard) -> String {
-    let title: String = card
-        .question
-        .iter()
-        .map(|part| match part {
-            TextPart::Text { text } => text.as_str(),
-            TextPart::Entity { label, .. } | TextPart::Mail { label, .. } => label.as_str(),
-        })
-        .collect();
-    title.trim().trim_end_matches('?').to_owned()
 }
 
 pub(super) async fn decide(
@@ -674,10 +648,10 @@ mod delay_tests {
             ),
             (
                 DeliveryDelay::Unconfirmed,
-                "Ещё не перенёс 600 тыс. ₽: ещё жду ответа сервиса. Сделаю, как только он ответит.",
+                "Ещё не перенёс 600 тыс. ₽: сервис пока не отвечает. Сделаю, как только он ответит.",
             ),
         ] {
-            assert_eq!(cause.notice(&card), expected);
+            assert_eq!(cause.notice(&card).single(), expected);
         }
     }
 }

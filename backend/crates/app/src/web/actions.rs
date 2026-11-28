@@ -143,9 +143,8 @@ async fn identified(request: Request, next: Next) -> Result<Response, WebError> 
                 {
                     return Ok(false);
                 }
-                let title = super::chat::decision_caption(store, revision)?;
-                let updated =
-                    title.map_or_else(|| text.to_owned(), |title| format!("«{title}». {text}"));
+                let card = super::chat::decision_card(store, revision)?;
+                let updated = crate::chat::MissedNotice::rejected(card.as_ref(), text);
                 store
                     .update_missed_action(revision, &updated)
                     .map_err(WebError::internal)

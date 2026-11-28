@@ -10,7 +10,7 @@ use cynosure_contract::chat::*;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior::Immediate, params};
 use uuid::Uuid;
 
-use super::Authority;
+use super::{Authority, MissedNotice, missed_notice};
 use crate::{Result, assistant_work::AssistantWork};
 
 /// One journal per provisioned user database. The latest version of each
@@ -75,7 +75,7 @@ impl ChatStore {
     pub(crate) fn publish_missed_actions(
         &self,
         at: i64,
-        notices: &[(ChatPageRevision, String)],
+        notices: &[(ChatPageRevision, MissedNotice)],
     ) -> Result<Option<ChatMessage>> {
         if notices.is_empty() {
             return Ok(None);
@@ -88,7 +88,7 @@ impl ChatStore {
                     params![target.page.0.to_string(), target.revision],
                 )? == 1
                 {
-                    fresh.push((target, text.as_str()));
+                    fresh.push((target, text));
                 }
             }
             if fresh.is_empty() {
@@ -101,14 +101,9 @@ impl ChatStore {
                 }),
                 _ => None,
             };
-            let text = fresh
-                .iter()
-                .map(|(_, text)| one_line(text))
-                .collect::<Vec<_>>()
-                .join("\n");
-            // A minute can be reconciled several times as individual action
-            // deadlines pass. Every caller appends to the same durable notice.
-            let key = format!("missed-actions/{}", at.div_euclid(60_000));
+            // Keep historical text-only minutes readable. New notices can
+            // be rendered again from their individual actions after a restart.
+            let key = format!("missed-actions-v2/{}", at.div_euclid(60_000));
             let existing: Option<String> = db
                 .query_row(
                     "SELECT message FROM chat_publication WHERE source=?1",
@@ -116,34 +111,43 @@ impl ChatStore {
                     |row| row.get(0),
                 )
                 .optional()?;
-            let (message, offset) = if let Some(id) = existing {
+            let (mut message, existing, offset) = if let Some(id) = existing {
                 let link = ChatLink {
                     message: MessageId(Uuid::parse_str(&id)?),
                     page: None,
                 };
-                let mut message = lookup(db, link)?.ok_or("missing delay notice")?;
-                let joined = delay_notice_text(&mut message)?;
-                let offset = joined.split('\n').count();
-                joined.push('\n');
-                joined.push_str(&text);
-                message.reply_to = None;
-                message.read_by_user = false;
-                append(db, &message, None)?;
-                (message, offset)
+                let message = lookup(db, link)?.ok_or("missing delay notice")?;
+                let offset: i64 = db.query_row(
+                    "SELECT count(*) FROM chat_missed_action_detail WHERE notice=?1",
+                    [&id],
+                    |row| row.get(0),
+                )?;
+                (message, true, offset)
             } else {
-                let message = self.insert(db, at, ChatBody::Service { text: plain(text) }, reply_to, None)?;
+                let notices = fresh.iter().map(|(_, notice)| *notice).collect::<Vec<_>>();
+                let message = self.insert(db, at, ChatBody::Service { text: plain(missed_notice::render(&notices)) }, reply_to, None)?;
                 db.execute(
                     "INSERT INTO chat_publication VALUES (?1,?2)",
                     params![key, message.id.0.to_string()],
                 )?;
-                (message, 0)
+                (message, false, 0)
             };
             let notice = message.id.0.to_string();
-            for (index, (target, _)) in (offset..).zip(&fresh) {
+            for (index, (target, detail)) in (offset..).zip(&fresh) {
                 db.execute(
                     "UPDATE chat_missed_action SET notice=?3, line_index=?4 WHERE page=?1 AND revision=?2",
-                    params![target.page.0.to_string(), target.revision, notice, i64::try_from(index)?],
+                    params![target.page.0.to_string(), target.revision, notice, index],
                 )?;
+                db.execute(
+                    "INSERT INTO chat_missed_action_detail VALUES (?1,?2,?3)",
+                    params![notice, index, serde_json::to_string(detail)?],
+                )?;
+            }
+            if existing {
+                message.reply_to = None;
+                message.read_by_user = false;
+                message.body = ChatBody::Service { text: plain(render_missed(db, &notice)?) };
+                append(db, &message, None)?;
             }
             Ok(Some(message))
         })
@@ -152,7 +156,7 @@ impl ChatStore {
     pub(crate) fn update_missed_action(
         &self,
         target: ChatPageRevision,
-        text: &str,
+        detail: &MissedNotice,
     ) -> Result<bool> {
         self.write(|db| {
             let row = db.query_row(
@@ -168,14 +172,30 @@ impl ChatStore {
                 page: None,
             };
             let mut message = lookup(db, link)?.ok_or("missing delay notice")?;
+            let updated = db.execute(
+                "UPDATE chat_missed_action_detail SET detail=?3 WHERE notice=?1 AND line_index=?2",
+                params![notice, index, serde_json::to_string(detail)?],
+            )?;
+            if updated != 0 {
+                let body = ChatBody::Service {
+                    text: plain(render_missed(db, &notice)?),
+                };
+                if body != message.body {
+                    message.body = body;
+                    message.read_by_user = false;
+                    append(db, &message, None)?;
+                }
+                return Ok(true);
+            }
+
             let joined = delay_notice_text(&mut message)?;
             let mut lines: Vec<_> = joined.split('\n').collect();
-            let replacement = one_line(text);
+            let replacement = detail.single();
             let line = lines
                 .get_mut(usize::try_from(index)?)
                 .ok_or("missing delay notice line")?;
             if *line != replacement {
-                *line = &replacement;
+                *line = replacement;
                 *joined = lines.join("\n");
                 message.read_by_user = false;
                 append(db, &message, None)?;
@@ -959,8 +979,15 @@ fn delay_notice_text(message: &mut ChatMessage) -> Result<&mut String> {
     }
 }
 
-fn one_line(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+fn render_missed(db: &Connection, notice: &str) -> Result<String> {
+    let mut stmt = db.prepare(
+        "SELECT detail FROM chat_missed_action_detail WHERE notice=?1 ORDER BY line_index",
+    )?;
+    let rows = stmt.query_map([notice], |row| row.get::<_, String>(0))?;
+    let details = rows
+        .map(|row| Ok(serde_json::from_str::<MissedNotice>(&row?)?))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(missed_notice::render(&details.iter().collect::<Vec<_>>()))
 }
 
 fn collect_pending(
@@ -1206,50 +1233,84 @@ mod tests {
             page: PageId(Uuid::new_v4()),
             revision: 0,
         };
-        let (first, second, third) = (target(), target(), target());
+        let (first, second, third, later) = (target(), target(), target(), target());
+        let notice = |action: &str, reason: &str| {
+            MissedNotice::new(
+                &DecisionCard {
+                    question: plain("Опубликовать уведомление в чате?"),
+                    draft: Some(ChatDraft {
+                        caption: plain(""),
+                        text: action.into(),
+                        scenario: None,
+                    }),
+                    extra: None,
+                    yes_label: "Да".into(),
+                    no_label: "Нет".into(),
+                    yes_outcome: None,
+                    no_outcome: None,
+                    yes_not_done: None,
+                    no_not_done: None,
+                },
+                reason,
+                super::super::SERVICE_RETRY,
+            )
+        };
+        let waiting = super::super::SERVICE_WAIT;
         let store = ChatStore::open(&path)?;
         let one = store
-            .publish_missed_actions(60_025, &[(first, "Первое действие".into())])?
+            .publish_missed_actions(
+                60_025,
+                &[(first, notice("Обновить срок поручения", waiting))],
+            )?
             .expect("first notice");
         assert_eq!(one.reply_to.unwrap().page, Some(first.page));
         store.read(one.id)?;
         drop(store);
 
         let store = ChatStore::open(&path)?;
-        let two = store
+        let grouped = store
             .publish_missed_actions(
                 62_200,
                 &[
-                    (first, "Повторный отчёт".into()),
-                    (second, "Второе действие".into()),
+                    (first, notice("Повторный отчёт", waiting)),
+                    (second, notice("Опубликовать отчёт команды", waiting)),
+                    (third, notice("Отправить протокол встречи", waiting)),
                 ],
             )?
-            .expect("second line");
-        assert_eq!(two.id, one.id);
-        assert_eq!(two.position, one.position);
-        assert!(two.reply_to.is_none());
-        assert!(!two.read_by_user);
+            .expect("grouped notice");
+        assert_eq!(grouped.id, one.id);
+        assert_eq!(grouped.position, one.position);
+        assert!(grouped.reply_to.is_none());
+        assert!(!grouped.read_by_user);
         assert_eq!(
-            two.body,
+            grouped.body,
             ChatBody::Service {
-                text: plain("Первое действие\nВторое действие")
+                text: plain(
+                    "Ещё не выполнил три действия: обновить срок поручения, опубликовать отчёт команды, отправить протокол встречи — сервис пока не отвечает. Сделаю, как только он ответит."
+                )
             }
         );
-        assert!(store.update_missed_action(second, "Второе действие не удалось")?);
-        let three = store
-            .publish_missed_actions(120_000, &[(third, "Третье действие".into())])?
+        assert!(store.update_missed_action(
+            second,
+            &notice("Опубликовать отчёт команды", "сервис отклонил запрос")
+        )?);
+        let next_notice = store
+            .publish_missed_actions(120_000, &[(later, notice("Подготовить отчёт", waiting))])?
             .expect("separate notice for next minute");
-        assert_ne!(three.id, two.id);
+        assert_ne!(next_notice.id, grouped.id);
         let history = store.history(None, 20)?.messages;
         assert_eq!(history.len(), 2);
+        let updated = &history
+            .iter()
+            .find(|message| message.id == one.id)
+            .unwrap()
+            .body;
         assert_eq!(
-            history
-                .iter()
-                .find(|message| message.id == one.id)
-                .unwrap()
-                .body,
-            ChatBody::Service {
-                text: plain("Первое действие\nВторое действие не удалось")
+            updated,
+            &ChatBody::Service {
+                text: plain(
+                    "Ещё не выполнил три действия: обновить срок поручения, отправить протокол встречи — сервис пока не отвечает, а опубликовать отчёт команды — сервис отклонил запрос. Сделаю, как только он ответит."
+                )
             }
         );
         Ok(())
