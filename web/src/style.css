@@ -1277,6 +1277,29 @@ a[href^="tel:"] {
   padding-bottom: 32px;
 }
 
+.telegram-launch {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 16px;
+  min-height: calc(var(--tg-height) - var(--tg-top) - var(--tg-bottom));
+  text-align: center;
+}
+.telegram-launch h1 {
+  margin: 0;
+  font: 500 24px / 1.25 var(--display);
+}
+.telegram-launch-retry {
+  padding: 8px 16px;
+  min-height: 44px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+
 .live-morning-toggle {
   white-space: nowrap;
 }

@@ -203,7 +203,9 @@ fn build_router(
         None => browser.layer(middleware::from_fn(local_request)),
     };
     match telegram {
-        Some(tg) => browser.nest(
+        // Mount the whole router so both /telegram and /telegram/ use its
+        // static fallback and response headers.
+        Some(tg) => browser.nest_service(
             "/telegram",
             tg.router(
                 api,
@@ -213,7 +215,8 @@ fn build_router(
                 } else {
                     users
                 }),
-            ),
+            )
+            .into_service(),
         ),
         None => browser,
     }

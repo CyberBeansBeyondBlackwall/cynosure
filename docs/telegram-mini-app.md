@@ -30,6 +30,10 @@ The bootstrap sends raw `Telegram.WebApp.initData` only in the JSON body
 The Telegram shell uses the `same-origin` referrer policy in its HTTP header and
 HTML metadata so the webview sends a valid Origin on this POST and on later
 same-origin writes. Cross-origin resources receive no referrer.
+The bootstrap gives the SDK up to four seconds to provide launch data. It retries
+transient network and upstream failures twice before offering a fresh load.
+Serve the Telegram shell and assets with `Cache-Control: no-store` at the
+proxy and upstream so a fresh open gets the current shell and its asset URLs.
 Ignore the unsigned URL launch hint. Targets do not grant access to resources.
 Everything at `/telegram/api` and `/telegram/api/*`, including streams and
 unknown routes, requires the separate host-only `Secure`, `HttpOnly`,

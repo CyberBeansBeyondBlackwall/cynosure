@@ -53,7 +53,23 @@ function startLink(start: string | null): ChatLink | null {
   };
 }
 
-async function session(initData: string) {
+const launchWaitMs = 4_000;
+const exchangeBackoffMs = [250, 750];
+const pause = (ms: number) =>
+  new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+async function waitFor<T>(read: () => T | undefined, deadline: number) {
+  let value = read();
+  while (value === undefined && performance.now() < deadline) {
+    await pause(Math.min(50, Math.max(0, deadline - performance.now())));
+    value = read();
+  }
+  return value;
+}
+
+async function exchange(
+  initData: string,
+): Promise<{ link: ChatLink | null } | "retry" | null> {
   try {
     const response = await fetch("/telegram/session", {
       method: "POST",
@@ -63,9 +79,12 @@ async function session(initData: string) {
       mode: "same-origin",
       cache: "no-store",
       redirect: "error",
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(3_000),
     });
-    if (!response.ok) return null;
+    if (!response.ok) {
+      const { status } = response;
+      return status === 408 || status === 429 || status >= 500 ? "retry" : null;
+    }
     const data: { start_param?: unknown } | null = await response.json();
     if (
       !data ||
@@ -75,15 +94,26 @@ async function session(initData: string) {
     forgetRetiredScope(response.headers.get(retiredScopeHeader));
     return { link: startLink(data.start_param) };
   } catch {
-    return null;
+    return "retry";
   }
 }
 
+async function session(initData: string) {
+  let result = await exchange(initData);
+  for (const delay of exchangeBackoffMs) {
+    if (result !== "retry") break;
+    await pause(delay);
+    result = await exchange(initData);
+  }
+  return result === "retry" ? null : result;
+}
+
 export async function openTelegram() {
-  const telegram = (window as Window & { Telegram?: Telegram }).Telegram;
-  const bridge = telegram?.WebApp;
+  const deadline = performance.now() + launchWaitMs;
+  const telegramWindow = window as Window & { Telegram?: Telegram };
   const root = document.documentElement;
   root.dataset.telegram = "";
+  const bridge = await waitFor(() => telegramWindow.Telegram?.WebApp, deadline);
   if (!bridge) return null;
 
   const syncTheme = () => {
@@ -110,7 +140,7 @@ export async function openTelegram() {
     // The SDK stops listening for browser resize after the first native
     // viewport report. Ask the client for current dimensions on recovery.
     if (bridge.isActive !== false)
-      telegram.WebView?.postEvent?.("web_app_request_viewport");
+      telegramWindow.Telegram?.WebView?.postEvent?.("web_app_request_viewport");
   };
   const resumes = new Set<() => void>();
   const activate = (initial = false) => {
@@ -147,10 +177,11 @@ export async function openTelegram() {
   };
   activate(true);
   bridge.ready?.();
-  const verified =
-    typeof bridge.initData === "string" && bridge.initData
-      ? await session(bridge.initData)
-      : null;
+  const initData = await waitFor(() => {
+    const data = bridge.initData;
+    return typeof data === "string" && data !== "" ? data : undefined;
+  }, deadline);
+  const verified = initData ? await session(initData) : null;
   if (!verified) {
     stopLayout();
     return null;

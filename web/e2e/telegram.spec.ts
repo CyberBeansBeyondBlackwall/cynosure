@@ -424,7 +424,68 @@ test("Telegram answers update the card and its carousel bar", async ({
   await expect(bar).toHaveAttribute("data-state", "rejected");
 });
 
-test("session denial renders only the safe message, even with unsigned navigation", async ({
+test("waits for late Telegram launch data and recovers from a first exchange failure", async ({
+  page,
+}) => {
+  await page.route("https://telegram.org/js/telegram-web-app.js", (r) =>
+    r.fulfill({
+      contentType: "application/javascript",
+      body: `setTimeout(() => {
+        const app = { initData: "", ready() {
+          setTimeout(() => { app.initData = ${JSON.stringify(init)}; }, 150);
+        } };
+        window.Telegram = { WebApp: app };
+      }, 150);`,
+    }),
+  );
+  await api(page, "/telegram");
+  let attempts = 0;
+  await page.route("**/telegram/session", (r) => {
+    expect(r.request().postDataJSON()).toEqual({ init_data: init });
+    return ++attempts === 1
+      ? r.fulfill({ status: 503 })
+      : r.fulfill({ json: { start_param: start }, headers: cookie });
+  });
+  await page.goto("/telegram/");
+  await expect(
+    page.getByRole("button", { name: "Нужная карточка" }),
+  ).toBeVisible();
+});
+
+test("backs off after transient failures and lets the user retry", async ({
+  page,
+}) => {
+  await bridge(page);
+  await api(page, "/telegram");
+  const attempts: number[] = [];
+  await page.route("**/telegram/session", (r) => {
+    attempts.push(performance.now());
+    return attempts.length <= 3
+      ? r.fulfill({ status: 503 })
+      : r.fulfill({ json: { start_param: start }, headers: cookie });
+  });
+  await page.goto("/telegram/");
+  const heading = page.getByRole("heading", {
+    name: "Cynosure пока не открылся",
+  });
+  await expect(heading).toBeVisible();
+  await expect(heading).toHaveCSS("font-family", /Oswald/);
+  await expect(page.locator("html")).toHaveCSS(
+    "background-color",
+    "rgb(245, 245, 244)",
+  );
+  expect(attempts).toHaveLength(3);
+  const [first = NaN, second = NaN, third = NaN] = attempts;
+  expect(second - first).toBeGreaterThanOrEqual(200);
+  expect(third - second).toBeGreaterThanOrEqual(700);
+  await page.getByRole("button", { name: "Попробовать ещё раз" }).click();
+  await expect(
+    page.getByRole("button", { name: "Нужная карточка" }),
+  ).toBeVisible();
+  expect(attempts).toHaveLength(4);
+});
+
+test("session denial renders a retry action without opening unsigned navigation", async ({
   page,
 }) => {
   await bridge(page);
@@ -436,9 +497,12 @@ test("session denial renders only the safe message, even with unsigned navigatio
     r.fulfill({ status: 403, json: { error: "do not display this" } }),
   );
   await page.goto("/telegram/?chat=untrusted#memory");
-  await expect(page.locator("#app")).toHaveText(
-    "Не удалось открыть Cynosure. Откройте приложение из бота в Telegram.",
-  );
+  await expect(
+    page.getByRole("heading", { name: "Cynosure пока не открылся" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Попробовать ещё раз" }),
+  ).toBeVisible();
   expect(data).toEqual([]);
 });
 

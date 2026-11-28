@@ -210,12 +210,44 @@ function navigate() {
     );
   }
 }
+async function loadDisplayFonts() {
+  // Match every served unicode range before mounting the UI. This keeps label
+  // and chip geometry stable from the first render, including a cold cache.
+  const text = "Cynosure Решения Ł Ґ Ҙ";
+  try {
+    await Promise.all(
+      [500, 600].map((weight) =>
+        document.fonts.load(`${weight} 16px Oswald`, text),
+      ),
+    );
+  } catch {
+    // Keep the fallback consistent when a bundled font cannot be loaded.
+    root.classList.add("display-fallback");
+  }
+}
+
 async function start() {
+  const fonts = loadDisplayFonts();
   if (inTelegram) {
     telegram = await openTelegram();
     if (!telegram) {
-      mount.textContent =
-        "Не удалось открыть Cynosure. Откройте приложение из бота в Telegram.";
+      await fonts;
+      node = patch(
+        node,
+        h("div#app", [
+          h("main.telegram-launch", [
+            h("h1", "Cynosure пока не открылся"),
+            h(
+              "button.telegram-launch-retry",
+              {
+                attrs: { type: "button" },
+                on: { click: () => location.reload() },
+              },
+              "Попробовать ещё раз",
+            ),
+          ]),
+        ]),
+      );
       return;
     }
     window.addEventListener(
@@ -230,19 +262,7 @@ async function start() {
       if (event.persisted) location.reload();
     });
   }
-  // Match every served unicode range before mounting the UI. This keeps label
-  // and chip geometry stable from the first render, including a cold cache.
-  const text = "Cynosure Решения Ł Ґ Ҙ";
-  try {
-    await Promise.all(
-      [500, 600].map((weight) =>
-        document.fonts.load(`${weight} 16px Oswald`, text),
-      ),
-    );
-  } catch {
-    // Keep the fallback consistent when a bundled font cannot be loaded.
-    root.classList.add("display-fallback");
-  }
+  await fonts;
   window.addEventListener("hashchange", navigate);
   navigate();
   if (!inTelegram) for (const action of demoActions) action.discover();

@@ -250,26 +250,28 @@ async fn http_rejects_invalid_init_data_and_unmapped_users() {
 #[tokio::test]
 async fn http_routes_enforce_origin_cookie_and_identity_isolation() {
     let fixture = Fixture::new().await;
-    assert_eq!(
-        fixture
-            .get("/telegram/?tgWebAppStartParam=unsigned")
-            .send()
-            .await
-            .unwrap()
-            .text()
-            .await
-            .unwrap(),
-        "Telegram bootstrap"
-    );
-    assert_eq!(
-        fixture
-            .get("/telegram/static.js")
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::OK
-    );
+    for (path, body) in [
+        ("/telegram", "Telegram bootstrap"),
+        (
+            "/telegram/?tgWebAppStartParam=unsigned",
+            "Telegram bootstrap",
+        ),
+        ("/telegram/index.html", "Telegram bootstrap"),
+        ("/telegram/static.js", "// static fixture"),
+    ] {
+        let response = fixture.get(path).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|value| value.to_str().ok()),
+            Some("no-store"),
+            "{path}"
+        );
+        assert_eq!(response.headers()[header::REFERRER_POLICY], "same-origin");
+        assert_eq!(response.text().await.unwrap(), body);
+    }
     assert_eq!(
         fixture
             .get("/telegram/private.txt")
