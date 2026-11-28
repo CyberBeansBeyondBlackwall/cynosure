@@ -40,7 +40,7 @@ const ids = {
   person: (i: number) => `00000000-0000-4000-8000-00000000010${i}`,
   repeat: (i: number) => `00000000-0000-4000-8000-00000000020${i}`,
 };
-const repeatTitle = "Планёрка направления";
+const repeatTitle = "Планёрка группы";
 const repeatStarts = [
   "2026-12-02T08:00:00Z",
   "2026-12-08T22:30:00Z",

@@ -1,5 +1,4 @@
-//! OAuth, token rotation and account routing adapted from nefor's ChatGPT
-//! provider. See LICENSE-nefor-MIT and README.
+//! OAuth, token rotation and account routing for ChatGPT.
 
 use std::time::{Duration, Instant};
 

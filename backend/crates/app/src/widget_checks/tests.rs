@@ -91,18 +91,18 @@ fn page(question: ChatText, extra: Option<ChatText>, caption: &str, draft: &str)
 fn ask_question() -> ChatText {
     vec![
         text("Спросить "),
-        entity(PERSON, "Морозова"),
-        text(" про срок «Облако Плюс»?"),
+        entity(PERSON, "Макетова"),
+        text(" про срок «Северный Контур»?"),
     ]
 }
 
-const LETTER: &str = "Добрый день! Подскажите, успеваем ли закрыть «Облако Плюс» до пятницы?";
+const LETTER: &str = "Добрый день! Подскажите, успеваем ли закрыть «Северный Контур» до пятницы?";
 
 #[test]
 fn a_caption_that_adds_a_fact_passes() {
     let good = page(
         ask_question(),
-        Some(plain("маржа останется 18%")),
+        Some(plain("маржа останется 21%")),
         "",
         LETTER,
     );
@@ -188,7 +188,7 @@ fn published_cards_allow_missing_outcome_phrases_but_check_present_values() {
 fn caption_repeating_the_heading_or_the_text_is_reported_at_its_field() {
     let bad = page(
         ask_question(),
-        Some(plain("Спросить Морозова про срок")),
+        Some(plain("Спросить Макетова про срок")),
         "успеваем закрыть до пятницы",
         LETTER,
     );
@@ -205,7 +205,7 @@ fn caption_repeating_the_heading_or_the_text_is_reported_at_its_field() {
 fn caption_on_two_lines_is_reported() {
     let bad = page(
         ask_question(),
-        Some(plain("маржа 18%\nскидка 5%")),
+        Some(plain("маржа 21%\nскидка 5%")),
         "",
         LETTER,
     );
@@ -224,8 +224,8 @@ fn result_line_without_an_object_is_reported() {
     });
     let out = decision(&known(), &bad).unwrap();
     expect(&out, &[(WidgetCode::MissingObject, "/receipt/action")]);
-    assert!(out[0].hint.as_deref().unwrap().contains("Морозову не пишу"));
-    for good in ["Морозову не пишу", "Спросил Морозова", "Оффер согласован"]
+    assert!(out[0].hint.as_deref().unwrap().contains("Макетову не пишу"));
+    for good in ["Макетову не пишу", "Спросил Макетова", "Оффер согласован"]
     {
         bad.receipt = Some(DecisionReceipt::Completed {
             action: good.into(),
@@ -243,7 +243,7 @@ fn done_without_you_row_without_an_object_is_reported() {
         pages: vec![],
         done: vec![
             DoneWithoutYou {
-                action: vec![text("Ответил "), entity(PERSON, "Морозову")],
+                action: vec![text("Ответил "), entity(PERSON, "Макетову")],
                 reason: plain("По сценарию переносов"),
                 rule: "Переносы встреч".into(),
             },
@@ -271,7 +271,7 @@ fn receipt(action: ChatText, subject: Option<&str>) -> WorkReceipt {
         mail: subject.map(|subject| WorkMail {
             person: WorkPerson {
                 id: Some(PERSON.to_string()),
-                name: "Морозов".into(),
+                name: "Макетов".into(),
             },
             subject: subject.into(),
             source: "synthetic".into(),
@@ -410,7 +410,7 @@ fn focus(fields: &[ProfileField]) -> ProfileFocus {
         entity: ChatEntityId(PERSON),
         context: ProfileContext::Tasks,
         focus: fields.to_vec(),
-        note: Some("Условий оффера в письме нет — если они важны, спрошу Игоря".into()),
+        note: Some("Условий оффера в письме нет — если они важны, спрошу Дениса".into()),
     }
 }
 
@@ -440,7 +440,7 @@ fn references_to_missing_entities_are_reported_everywhere() {
     let bad = page(
         vec![
             text("Спросить "),
-            entity(MISSING, "Морозова"),
+            entity(MISSING, "Макетова"),
             text(" про срок?"),
         ],
         None,
@@ -453,7 +453,7 @@ fn references_to_missing_entities_are_reported_everywhere() {
     );
     let rows = candidates(serde_json::json!([
         {"source": "s", "why": "Срок сегодня", "date": "2026-12-10",
-         "kind": "hands_only", "title": "Подписать заявку", "entity": "Морозов"},
+         "kind": "hands_only", "title": "Подписать заявку", "entity": "Макетов"},
         {"source": "s", "why": "Ждёт ответа", "date": "2026-12-10",
          "kind": "reply", "person": MISSING.to_string()},
     ]));
@@ -578,7 +578,7 @@ fn morning_message_checks_its_published_day_grouping() {
 
 #[test]
 fn diagnostics_serialize_for_the_agent_with_pointer_and_hint() {
-    let bad = page(ask_question(), Some(plain("Спросить Морозова")), "", LETTER);
+    let bad = page(ask_question(), Some(plain("Спросить Макетова")), "", LETTER);
     let out = decision(&known(), &bad).unwrap();
     let json = serde_json::to_value(&out).unwrap();
     assert_eq!(json[0]["code"], "repeated_caption");
@@ -621,9 +621,9 @@ fn prompt_selects_fields_for_the_opening_context() {
 #[test]
 fn mail_title_asks_about_a_concrete_action() {
     for invalid in [
-        "Согласовать скидку 12%",
+        "Согласовать скидку 9%",
         "Согласовать?",
-        "Скидка 12%?",
+        "Скидка 9%?",
         "Проверить письмо?",
         "Отметить письмо для ручной проверки?",
         "Подтвердить действие?",
@@ -638,10 +638,10 @@ fn mail_title_asks_about_a_concrete_action() {
         &mail_card(&known(), &ask_question(), None, LETTER).unwrap(),
         &[],
     );
-    let discount = plain("Согласовать скидку 12% «Ромашка-Ритейл»?");
+    let discount = plain("Согласовать скидку 9% «Линия-Маркет»?");
     expect(&mail_card(&known(), &discount, None, LETTER).unwrap(), &[]);
     expect(
-        &mail_card(&known(), &discount, Some(&plain("скидка 12%")), LETTER).unwrap(),
+        &mail_card(&known(), &discount, Some(&plain("скидка 9%")), LETTER).unwrap(),
         &[(WidgetCode::RepeatedCaption, "/card/extra")],
     );
     expect(
@@ -666,7 +666,7 @@ fn mail_titles_check_visible_length_clauses_and_repeated_details() {
     );
     for invalid in [
         at_limit.replacen('?', "я?", 1),
-        "Согласовать оффер, чтобы Сергей вышел в июне?".into(),
+        "Согласовать оффер, чтобы Глеб вышел в июне?".into(),
         "Подготовить и согласовать КП для клиента?".into(),
         "Согласовать оффер. Дать доступ к CRM?".into(),
     ] {

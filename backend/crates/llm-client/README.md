@@ -66,7 +66,7 @@ The command prints success only after saving `chatgpt-auth.json` under
 `$XDG_DATA_HOME/cynosure/` (`~/.local/share/cynosure/` by default) on Linux.
 The directory and files must be private (created as `0700` and `0600`);
 credentials are stored on disk, not in a keychain. Do not put the app data
-directory in a Git checkout. Cynosure does not read Codex or nefor sessions.
+directory in a Git checkout. Cynosure does not read Codex sessions.
 On a model HTTP 401, it refreshes from the token endpoint, saves any rotated
 credentials, and retries the original POST at most once. If the token
 endpoint rejects the grant, run the login command again.
@@ -203,23 +203,7 @@ match for `ivan` with reasons and verifies both lookups in the saved audit.
 It does not print model output.
 Ordinary tests simulate this scenario without contacting a real provider.
 
-## Provenance
+## License notice
 
-Selected code was adapted from nefor revision
-`392808432d56dc663ec9722e336e32c67f8dbdf5`. The upstream copyright and MIT
-permission notice are preserved verbatim in [LICENSE-nefor-MIT](LICENSE-nefor-MIT).
-
-- `crates/nefor-provider-http/src/lib.rs`: additive native trust roots.
-- `crates/nefor-sse/src/lib.rs`: frame boundaries and joined data fields.
-- `plugins/openai-provider/src/openai.rs` and `stream.rs`: Chat Completions
-  request and chunk handling, including content, refusals, finish markers,
-  and standard Bearer authorization. The upstream `wire.rs` is for tracing raw
-  messages; it was not copied.
-
-- `plugins/chatgpt-provider/src/auth/{pkce,oauth,refresh,store}.rs`: PKCE,
-  loopback callback, token grants, account routing and atomic token replacement.
-- `plugins/chatgpt-provider/src/responses/{headers,request,stream}.rs`:
-  Responses headers, request items, and SSE item and terminal event handling.
-  The nefor dispatcher and its runtime were not copied.
-
-There are no nefor crate dependencies.
+The copyright and MIT permission notice for adapted code are included in
+[LICENSE-MIT](LICENSE-MIT).

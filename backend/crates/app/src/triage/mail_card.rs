@@ -14,19 +14,19 @@ For a mail card, write a question the manager can scan at 390 px in at most two 
 Use at most 60 characters total, including spaces and the final question mark. Start with a Russian infinitive. Name only the action the main button agrees to and its concrete object. Use one clause. Avoid generic review titles like «Проверить письмо?».
 Keep a short date, amount or name in the question only when it identifies the action or its object. Put supporting amounts, dates, deliverables and scope in the visible message. Default to null for caption. Use it only for a decision-relevant fact missing from both the question and the visible message, short enough for one grey line.
 Examples:
-• Согласовать оффер Сергею К.?
-• Подтвердить «Ромашка-Ритейл» запуск до 25 декабря?
-• Поручить Ольге КП для «ТехноСтроя»?
-• Выступить на конференции 18 февраля?
-• Согласовать отпуск Ирины Т. 20–30 декабря?
-• Перенести 600 тыс. ₽ с маркетинга на партнёров?
-• Сдвинуть тезисы к совету директоров на 15 декабря?
-• Разобрать жалобу «ТехноСтроя» на планёрке?
-• Дать Сергею К. доступ к CRM?
+• Согласовать оффер Глебу М.?
+• Подтвердить запуск для «Линия-Маркет» до 22 января?
+• Поручить Вере КП для «Маяк-Систем»?
+• Выступить на форуме 12 марта?
+• Согласовать отпуск Лидии Б. 12–19 января?
+• Перенести 450 тыс. ₽ с выставки на рекламу?
+• Сдвинуть обсуждение плана закупок на 14 января?
+• Разобрать жалобу «Маяк-Систем» на планёрке?
+• Дать Глебу М. доступ к CRM?
 Return question as ordered parts. They concatenate exactly, so preserve spaces and punctuation at part boundaries. Link inflected names of relevant people, meetings or tasks by their exact observed memory IDs. Use null for entity when no matching entity was observed.
-Set requester_plural to the grammatical number of the displayed original sender. Use true for «Организаторы конференции» and false for singular people or «Команда проекта».
-Write yes_outcome and no_outcome in Russian for the two answers. Each is one plain-text phrase, at most 30 characters including spaces. For an action the workflow will actually carry out, use the assistant's first-person future tense, for example «Выдам доступ» for granting access or «Откажу Сергею» if the workflow will send a refusal. Give neither a time nor punctuation at the end. Use «Принято» or «Отклонено» if the answer only records a decision or the workflow does not establish an action for that answer. A request in a letter does not establish what the workflow will do. Leave out wording already in the question, including its infinitive, and any operational boilerplate.
-For each outcome that promises an action, write its matching yes_not_done or no_not_done phrase for a standalone delay notice. Use the assistant's first-person negative past tense and name the action and its object, e.g. «Ещё не выдал доступ» or «Ещё не перенёс 600 тыс. ₽». Use at most 60 characters, without the reason, timing, or final punctuation. Set the field to null when the outcome is «Принято» or «Отклонено».
+Set requester_plural to the grammatical number of the displayed original sender. Use true for «Редакторы рассылки» and false for singular people or «Команда проекта».
+Write yes_outcome and no_outcome in Russian for the two answers. Each is one plain-text phrase, at most 30 characters including spaces. For an action the workflow will actually carry out, use the assistant's first-person future tense, for example «Выдам доступ» for granting access or «Откажу Глебу» if the workflow will send a refusal. Give neither a time nor punctuation at the end. Use «Принято» or «Отклонено» if the answer only records a decision or the workflow does not establish an action for that answer. A request in a letter does not establish what the workflow will do. Leave out wording already in the question, including its infinitive, and any operational boilerplate.
+For each outcome that promises an action, write its matching yes_not_done or no_not_done phrase for a standalone delay notice. Use the assistant's first-person negative past tense and name the action and its object, e.g. «Ещё не выдал доступ» or «Ещё не перенёс 450 тыс. ₽». Use at most 60 characters, without the reason, timing, or final punctuation. Set the field to null when the outcome is «Принято» or «Отклонено».
 Before returning, count the characters in each joined question and shorten any over 60. Check that each question contains one clause and any caption adds a new fact.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

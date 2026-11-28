@@ -1,5 +1,4 @@
-//! Chat Completions request and SSE choice handling adapted from nefor's
-//! OpenAI provider. See LICENSE-nefor-MIT and README.
+//! Chat Completions requests and streaming choice handling.
 
 use cynosure_contract::think::{ThinkRequest, ThinkUsage};
 use serde::Deserialize;

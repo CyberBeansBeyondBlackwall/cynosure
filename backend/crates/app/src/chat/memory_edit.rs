@@ -213,7 +213,7 @@ mod tests {
     }
 
     const NEW_ROLE: &str = "Руководит e-commerce";
-    const ANNA: &str = "Анна Волкова";
+    const LIDIA: &str = "Лидия Макетова";
 
     fn seed(host: &UserHost, name: &str) -> Result<EntityId> {
         let entity = host.memory.reserve_entity("test", name)?;
@@ -288,10 +288,10 @@ mod tests {
     async fn chat_updates_existing_person_and_confirms_the_committed_delta() -> Result<()> {
         let db = tempfile::tempdir()?;
         let host = host(&db)?;
-        let entity = seed(&host, ANNA)?;
-        let text = "Анна Волкова теперь руководит e-commerce";
+        let entity = seed(&host, LIDIA)?;
+        let text = "Лидия Макетова теперь руководит e-commerce";
         let message = send(&host, text)?;
-        let model = model(&host, edit(ANNA))?;
+        let model = model(&host, edit(LIDIA))?;
         assert!(super::super::replies::step(&host, &model).await?);
 
         let reader = host.memory.reader();
@@ -323,7 +323,7 @@ mod tests {
                     },
                     TextPart::Entity {
                         id: ChatEntityId(entity.0.parse()?),
-                        label: ANNA.into()
+                        label: LIDIA.into()
                     },
                     TextPart::Text {
                         text: format!(" · person.position — {NEW_ROLE}")
@@ -339,10 +339,10 @@ mod tests {
     async fn ambiguous_chat_subject_asks_without_writing() -> Result<()> {
         let db = tempfile::tempdir()?;
         let host = host(&db)?;
-        let first = seed(&host, "Иван Петров")?;
-        let second = seed(&host, "Иван Соколов")?;
-        let message = send(&host, "Иван теперь руководит e-commerce")?;
-        let model = model(&host, edit("Иван"))?;
+        let first = seed(&host, "Роман Примеров")?;
+        let second = seed(&host, "Роман Чернов")?;
+        let message = send(&host, "Роман теперь руководит e-commerce")?;
+        let model = model(&host, edit("Роман"))?;
         assert!(super::super::replies::step(&host, &model).await?);
         let reader = host.memory.reader();
         assert!(reader.chat_events(message)?.is_empty());
@@ -360,18 +360,17 @@ mod tests {
     async fn batch_reuses_tag_rules_and_replays_without_writing_again() -> Result<()> {
         let db = tempfile::tempdir()?;
         let host = host(&db)?;
-        let anna = seed(&host, ANNA)?;
-        let ivan = seed(&host, "Иван Петров")?;
-        let text =
-            "Анна Волкова теперь руководит e-commerce, работает с Иваном Петровым, тег e-commerce";
+        let lidia = seed(&host, LIDIA)?;
+        let roman = seed(&host, "Роман Примеров")?;
+        let text = "Лидия Макетова теперь руководит e-commerce, работает с Романом Примеровым, тег e-commerce";
         let message = send(&host, text)?;
-        let mut plan = edit(ANNA);
-        plan.label = Some(ANNA.into());
+        let mut plan = edit(LIDIA);
+        plan.label = Some(LIDIA.into());
         plan.slots.push(SlotEdit {
             name: "colleague".try_into()?,
             type_id: "EntityRef".into(),
             field: None,
-            value: Value::EntityRef(ivan.clone()),
+            value: Value::EntityRef(roman.clone()),
         });
         plan.tags.push("e-commerce".into());
         let reader = host.memory.reader();
@@ -406,9 +405,9 @@ mod tests {
         assert_eq!(events.len(), 5);
         assert_eq!(
             reader
-                .slot_links(&anna, 10)?
+                .slot_links(&lidia, 10)?
                 .iter()
-                .filter(|link| link.target == ivan)
+                .filter(|link| link.target == roman)
                 .count(),
             1
         );

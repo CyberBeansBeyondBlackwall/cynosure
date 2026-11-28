@@ -1,4 +1,4 @@
-//! Adapted from nefor-sse; see LICENSE-nefor-MIT and README.
+//! Server-sent event framing and multiline data handling.
 
 /// Find the next SSE frame boundary. The caller advances its slice rather
 /// than shifting the buffer, and handles an unfinished frame at EOF.

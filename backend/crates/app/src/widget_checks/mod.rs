@@ -243,7 +243,7 @@ impl<'a, E: Entities + ?Sized> Checker<'a, E> {
                 WidgetCode::MissingObject,
                 pointer,
                 "The action has no object.",
-                Some("Name the action and what it applies to: «Спросил Морозова», «Морозову не пишу», «Оффер согласован»."),
+                Some("Name the action and what it applies to: «Спросил Макетова», «Макетову не пишу», «Оффер согласован»."),
             );
         }
     }
@@ -268,7 +268,7 @@ impl<'a, E: Entities + ?Sized> Checker<'a, E> {
                 WidgetCode::RepeatedCaption,
                 pointer.into(),
                 "The caption repeats the heading or the message text.",
-                Some("Omit the caption, or keep only a fact that is missing from the text and changes the decision, e.g. «маржа останется 18%»."),
+                Some("Omit the caption, or keep only a fact that is missing from the text and changes the decision, e.g. «маржа останется 21%»."),
             );
         }
         if shown.contains(['\n', '\r', '\u{2028}', '\u{2029}']) {
@@ -532,9 +532,7 @@ pub fn mail_card(
             WidgetCode::DecisionQuestion,
             "/card/question".into(),
             "The title must ask a concrete action with its object.",
-            Some(
-                "Write «Согласовать скидку 12% «Ромашка-Ритейл»?» instead of «Проверить письмо?».",
-            ),
+            Some("Write «Согласовать скидку 9% «Линия-Маркет»?» instead of «Проверить письмо?»."),
         );
     }
     let length = title.chars().count();

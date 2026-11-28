@@ -65,12 +65,12 @@ test("a repeated request names who waits, without a counter", () => {
   );
   expect(
     waitLine(
-      { ...repeats, requester: "Организаторы конференции" },
+      { ...repeats, requester: "Редакторы рассылки" },
       morning,
       zone,
       true,
     ),
-  ).toBe("Организаторы конференции ждут ответа с понедельника");
+  ).toBe("Редакторы рассылки ждут ответа с понедельника");
   expect(
     waitLine(
       { ...repeats, requester: "Команда проекта" },
@@ -123,7 +123,7 @@ test("decision outcomes report state without repeating the question or receipt a
     revision: 1,
     kind: "exact_approval",
     card: {
-      question: [{ kind: "text", text: "Дать Сергею К. доступ к CRM?" }],
+      question: [{ kind: "text", text: "Дать Глебу М. доступ к CRM?" }],
       draft: null,
       extra: null,
       yes_label: "Подтвердить действие",

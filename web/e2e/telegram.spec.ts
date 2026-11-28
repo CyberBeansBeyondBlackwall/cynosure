@@ -205,19 +205,19 @@ test("decision approval is immediate and a missed deadline keeps the footer fixe
   context,
 }) => {
   await page.clock.install();
-  const question = "Перенести 600 тыс. ₽ с маркетинга на партнёров?";
+  const question = "Перенести 450 тыс. ₽ с выставки на рекламу?";
   const notice =
-    "Ещё не перенёс 600 тыс. ₽: не удалось связаться с сервисом. Сделаю, как только он ответит.";
+    "Ещё не перенёс 450 тыс. ₽: не удалось связаться с сервисом. Сделаю, как только он ответит.";
   const exact = makeCard(card, question);
   exact.kind = "exact_approval";
   exact.card.question = [{ kind: "text", text: question }];
   exact.card.draft = null;
-  exact.card.yes_outcome = "Перенесу 600 тыс. ₽";
-  exact.card.yes_not_done = "Ещё не перенёс 600 тыс. ₽";
+  exact.card.yes_outcome = "Перенесу 450 тыс. ₽";
+  exact.card.yes_not_done = "Ещё не перенёс 450 тыс. ₽";
   exact.repeats = {
     count: 1,
     latest_received_at: Number(message.at_ms),
-    requester: "Павел Егоров",
+    requester: "Глеб Макетов",
     since: Date.parse("2026-12-08T09:00:00Z"),
   };
   exact.respond_by = Date.now() + 60_000;
@@ -239,7 +239,7 @@ test("decision approval is immediate and a missed deadline keeps the footer fixe
   const delay = page.locator(".chat-service").filter({ hasText: notice });
   await expect(yes).toBeVisible();
   await expect(waiting).toBeVisible();
-  await expect(waiting).toHaveText("Павел Егоров ждёт ответа со вторника");
+  await expect(waiting).toHaveText("Глеб Макетов ждёт ответа со вторника");
   const geometry = () =>
     panel.evaluate((element) => {
       const heading = element.querySelector("h3");
@@ -317,7 +317,7 @@ test("decision approval is immediate and a missed deadline keeps the footer fixe
   await expect(waiting).toBeHidden();
   await expect(footer.getByRole("button", { name: "изменить" })).toBeEnabled();
   await expect(footer).toContainText(
-    /Перенесу 600 тыс\. ₽ в \d{2}:\d{2} · изменить/,
+    /Перенесу 450 тыс\. ₽ в \d{2}:\d{2} · изменить/,
   );
   await expect(footer.getByRole("status")).toHaveCount(0);
   await expect(yes).toHaveCount(0);
@@ -329,7 +329,7 @@ test("decision approval is immediate and a missed deadline keeps the footer fixe
     window.dispatchEvent(new Event("test-release-outbox")),
   );
   await expect(footer).toContainText(
-    /Перенесу 600 тыс\. ₽ в \d{2}:\d{2} · изменить/,
+    /Перенесу 450 тыс\. ₽ в \d{2}:\d{2} · изменить/,
   );
   await expect(footer.getByRole("status")).toHaveCount(0);
   expect(await geometry()).toEqual(initial);

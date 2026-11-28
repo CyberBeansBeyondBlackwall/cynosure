@@ -110,13 +110,13 @@ async fn synthetic_morning_summary_has_no_widget_check_errors() {
     host.memory
         .put_source("synthetic:fixture", "Синтетические люди и встречи")
         .unwrap();
-    let person = host.memory.reserve_entity("synthetic", "morozov").unwrap();
+    let person = host.memory.reserve_entity("synthetic", "maketov").unwrap();
     set(
         &host,
         &person,
         "corporate",
         "Contact",
-        &[("email", Value::Text("morozov@example.invalid".into()))],
+        &[("email", Value::Text("maketov@example.invalid".into()))],
     );
     for (key, title, start, end) in [
         (
@@ -127,7 +127,7 @@ async fn synthetic_morning_summary_has_no_widget_check_errors() {
         ),
         (
             "budget",
-            "Бюджет и прогноз",
+            "Бюджет квартала",
             "2026-12-10T15:00:00+03:00",
             "2026-12-10T16:00:00+03:00",
         ),
@@ -150,8 +150,8 @@ async fn synthetic_morning_summary_has_no_widget_check_errors() {
         .put_source(
             inbox,
             &serde_json::json!({
-                "from_name": "Игорь Морозов",
-                "from_email": "morozov@example.invalid",
+                "from_name": "Денис Макетов",
+                "from_email": "maketov@example.invalid",
                 "subject": "Перенос встречи по e-commerce",
                 "body": "Синтетическое письмо: давайте перенесём встречу на четверг.",
                 "received": "2026-12-10 07:40",
@@ -181,9 +181,9 @@ async fn synthetic_morning_summary_has_no_widget_check_errors() {
     host.admit_todos(task("Отправить цифры генеральному"), zone)
         .unwrap();
 
-    let morozov = WorkPerson {
+    let maketov = WorkPerson {
         id: Some(person.0.clone()),
-        name: "Игорь Морозов".into(),
+        name: "Денис Макетов".into(),
     };
     for (key, action, evidence) in [
         (
@@ -194,21 +194,21 @@ async fn synthetic_morning_summary_has_no_widget_check_errors() {
                 },
                 TextPart::Entity {
                     id: ChatEntityId(uuid(&person)),
-                    label: "Морозовым".into(),
+                    label: "Макетовым".into(),
                 },
                 TextPart::Text {
                     text: " на четверг".into(),
                 },
             ],
             WorkEvidence::Mail {
-                person: morozov.clone(),
+                person: maketov.clone(),
                 source: inbox.into(),
             },
         ),
         (
             "status",
             plain("Принял статус по релизу"),
-            WorkEvidence::Status { person: morozov },
+            WorkEvidence::Status { person: maketov },
         ),
         (
             "archive",
@@ -245,8 +245,8 @@ async fn synthetic_morning_summary_has_no_widget_check_errors() {
             [(
                 "draft".into(),
                 web_ask::draft_value(api::MessageDraft {
-                    recipient: "Игорь Морозов".into(),
-                    text: "Добрый день! Успеваем закрыть «Облако Плюс» до пятницы?".into(),
+                    recipient: "Денис Макетов".into(),
+                    text: "Добрый день! Успеваем закрыть «Северный Контур» до пятницы?".into(),
                 }),
             )]
             .into(),

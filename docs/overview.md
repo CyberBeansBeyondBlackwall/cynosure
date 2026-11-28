@@ -40,7 +40,6 @@ Cynosure — ИИ-помощник руководителя. Он разбира
 
 - **Сервер.** Axum, Tokio, tower-http и futures для HTTP и потоков событий, reqwest и rustls для сетевых клиентов, rusqlite и SQLite для хранения, Serde и ts-rs для схем и типов, chrono, chrono-tz, time и croner для времени и расписаний, csv и zip для импорта, uuid, ring и sha2 для идентификаторов и криптографии.
 - **Интерфейс и стенд.** TypeScript, Snabbdom, Bun, Biome и Playwright. На стенде используются Caddy и Authelia, Telegram Bot API и Mini Apps, а для модели — OpenRouter. Для локальных прогонов также есть адаптер ChatGPT.
-- **Nefor.** Из более раннего агентного фреймворка команды адаптированы части HTTP- и SSE-клиентов, OpenAI-совместимого адаптера и провайдера ChatGPT, включая авторизацию и обработку потоков. Обмен сообщениями между плагинами опирается на опыт nefor. Cynosure собирается без зависимости от крейтов nefor. [Происхождение кода и лицензия](../backend/crates/llm-client/README.md#provenance)
 
 ## Запуск и комплект сдачи
 

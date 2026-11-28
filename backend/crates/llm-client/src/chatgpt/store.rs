@@ -1,4 +1,4 @@
-//! App-owned storage; atomic replacement adapted from nefor's auth store.
+//! App-owned storage with atomic token replacement.
 
 use super::auth::Tokens;
 use crate::ThinkError;

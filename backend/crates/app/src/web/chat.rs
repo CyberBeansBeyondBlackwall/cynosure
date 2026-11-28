@@ -627,28 +627,28 @@ mod delay_tests {
     #[test]
     fn notice_names_the_authored_action_and_explains_when_it_will_run() {
         let card = DecisionCard {
-            question: plain("Перенести 600 тыс. ₽ с маркетинга на партнёров?"),
+            question: plain("Перенести 450 тыс. ₽ с выставки на рекламу?"),
             extra: None,
             draft: None,
             yes_label: "Да".into(),
             no_label: "Нет".into(),
-            yes_outcome: Some("Перенесу 600 тыс. ₽".into()),
-            no_outcome: Some("Откажу Павлу".into()),
-            yes_not_done: Some("Ещё не перенёс 600 тыс. ₽".into()),
-            no_not_done: Some("Ещё не отказал Павлу".into()),
+            yes_outcome: Some("Перенесу 450 тыс. ₽".into()),
+            no_outcome: Some("Откажу Глебу".into()),
+            yes_not_done: Some("Ещё не перенёс 450 тыс. ₽".into()),
+            no_not_done: Some("Ещё не отказал Глебу".into()),
         };
         for (cause, expected) in [
             (
                 DeliveryDelay::Reach,
-                "Ещё не перенёс 600 тыс. ₽: не удалось связаться с сервисом. Сделаю, как только он ответит.",
+                "Ещё не перенёс 450 тыс. ₽: не удалось связаться с сервисом. Сделаю, как только он ответит.",
             ),
             (
                 DeliveryDelay::Service,
-                "Ещё не перенёс 600 тыс. ₽: сервис не подтвердил сохранение. Повторю, как только сервис ответит.",
+                "Ещё не перенёс 450 тыс. ₽: сервис не подтвердил сохранение. Повторю, как только сервис ответит.",
             ),
             (
                 DeliveryDelay::Unconfirmed,
-                "Ещё не перенёс 600 тыс. ₽: сервис пока не отвечает. Сделаю, как только он ответит.",
+                "Ещё не перенёс 450 тыс. ₽: сервис пока не отвечает. Сделаю, как только он ответит.",
             ),
         ] {
             assert_eq!(cause.notice(&card).single(), expected);

@@ -1,5 +1,4 @@
-//! Native trust roots adapted from nefor-provider-http; Bearer authentication
-//! adapted from the nefor OpenAI provider. See LICENSE-nefor-MIT and README.
+//! HTTP transport with native trust roots and Bearer authentication.
 
 use std::time::Duration;
 

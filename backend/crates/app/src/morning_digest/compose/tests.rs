@@ -43,8 +43,8 @@ pub(crate) fn candidates() -> Candidates {
         ],
         tasks: vec![
             task("mail-1", TaskKind::Mail, "Пётр Иванов · Бюджет"),
-            task("mail-2", TaskKind::Mail, "Анна Смирнова · Отпуск"),
-            task("mail-3", TaskKind::Mail, "Олег Орлов · Доступы"),
+            task("mail-2", TaskKind::Mail, "Вера Образцова · Отпуск"),
+            task("mail-3", TaskKind::Mail, "Глеб Макетов · Доступы"),
             task("act-1", TaskKind::Action, "Подписать заявку на ноутбук"),
             task("act-2", TaskKind::Action, "Подготовить вопросы к бюджету"),
             task("act-3", TaskKind::Action, "Прочитать черновик регламента"),
@@ -58,7 +58,7 @@ pub(crate) fn candidates() -> Candidates {
             },
             ReceiptCandidate {
                 id: "r-2".into(),
-                person: "Анна Смирнова".into(),
+                person: "Вера Образцова".into(),
                 topic: "Статус проекта".into(),
                 action: "Переслал статус в архив".into(),
             },
@@ -66,7 +66,7 @@ pub(crate) fn candidates() -> Candidates {
         meetings: (0..3)
             .map(|i| MeetingCandidate {
                 index: i,
-                title: ["Планёрка", "Маркетинг: кампании", "Синк с ИТ"][i as usize].into(),
+                title: ["Планёрка", "Разбор кампании", "Синк с поддержкой"][i as usize].into(),
                 start: format!("2026-12-10T1{i}:00:00+03:00"),
                 end: format!("2026-12-10T1{i}:30:00+03:00"),
             })

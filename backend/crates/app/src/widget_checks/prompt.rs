@@ -33,7 +33,7 @@ impl Widget {
     fn guidance(self) -> &'static str {
         match self {
             Self::Decision => {
-                "Decision card: the question is the main button's action with its object, e.g. «Спросить Морозова про срок «Облако Плюс»?», linking the entities it names. The message text is shown in full. Add a caption only for a fact that is not in the text and changes the decision, e.g. «маржа останется 18%». Give the case kind for the automation question and the category for the delay; the widget owns buttons, delay, result line and height."
+                "Decision card: the question is the main button's action with its object, e.g. «Спросить Макетова про срок «Северный Контур»?», linking the entities it names. The message text is shown in full. Add a caption only for a fact that is not in the text and changes the decision, e.g. «маржа останется 21%». Give the case kind for the automation question and the category for the delay; the widget owns buttons, delay, result line and height."
             }
             Self::Task => {
                 "Task: an imperative action with its object, a one-line why, its source and at most one entity; the whole text opens the task, people and meetings go inside it. A mail task carries the person and the subject instead. The widget owns subsections, carry-over, marks and the limit."

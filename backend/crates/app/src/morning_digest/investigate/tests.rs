@@ -76,7 +76,7 @@ fn fixture() -> Fixture {
         letters.insert(key, id.0);
     }
     let mut people = BTreeMap::new();
-    for (key, name) in [("pavel", "Олег Синтетов"), ("sergey", "Борис Примеров")]
+    for (key, name) in [("oleg", "Олег Синтетов"), ("boris", "Борис Примеров")]
     {
         let id = memory.reserve_entity("synthetic-person", key).unwrap();
         set(
@@ -86,7 +86,7 @@ fn fixture() -> Fixture {
             record(&[
                 ("name", name),
                 ("position", "Синтетика"),
-                ("reports_to", "p01"),
+                ("reports_to", "fixture-lead"),
                 ("role_for_leader", "подчинённый"),
             ]),
         );
@@ -165,7 +165,7 @@ fn draft(f: &Fixture) -> Draft {
             finding("conference", vec![], &[]),
             finding(
                 "crm",
-                vec![outcome("Отвечу Олегу", &f.people["pavel"])],
+                vec![outcome("Отвечу Олегу", &f.people["oleg"])],
                 &["offer"],
             ),
             finding("vacation", vec![], &[]),
@@ -173,14 +173,14 @@ fn draft(f: &Fixture) -> Draft {
                 "budget",
                 vec![outcome(
                     "Борис запустит партнёрскую кампанию",
-                    &f.people["sergey"],
+                    &f.people["boris"],
                 )],
                 &[],
             ),
             finding(
                 "offer",
                 vec![
-                    outcome("Олег заведёт доступ к CRM", &f.people["pavel"]),
+                    outcome("Олег заведёт доступ к CRM", &f.people["oleg"]),
                     outcome("Анна начнёт онбординг", &f.onboarding),
                 ],
                 &[],
@@ -237,7 +237,7 @@ fn a_draft_must_name_every_decision_and_only_openable_entities() {
     assert_eq!(check(&c, &letter, &reader), Err(Problem::UnknownEntity));
 
     let mut long = draft(&f);
-    long.decisions[0].outcomes = vec![outcome(&"очень ".repeat(40), &f.people["pavel"])];
+    long.decisions[0].outcomes = vec![outcome(&"очень ".repeat(40), &f.people["oleg"])];
     assert_eq!(check(&c, &long, &reader), Err(Problem::Outcome));
 
     let mut cycle = draft(&f);
@@ -354,7 +354,7 @@ async fn research_reads_memory_stores_the_draft_and_links_and_orders_the_summary
         .filter(|l| l.name.as_str().starts_with(MOVES))
         .map(|l| l.target.0.clone())
         .collect();
-    assert_eq!(targets, [f.people["pavel"].clone(), f.onboarding.clone()]);
+    assert_eq!(targets, [f.people["oleg"].clone(), f.onboarding.clone()]);
     let crm = reader
         .slot_links(&EntityId(f.letters["crm"].clone()), 20)
         .unwrap();

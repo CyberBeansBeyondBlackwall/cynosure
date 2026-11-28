@@ -1,5 +1,4 @@
-//! Request items and SSE event names adapted from nefor's ChatGPT Responses
-//! provider. See LICENSE-nefor-MIT and README.
+//! Request items and SSE event handling for ChatGPT Responses.
 
 use cynosure_contract::{
     think::{ThinkRequest, ThinkUsage},

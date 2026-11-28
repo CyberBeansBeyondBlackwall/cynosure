@@ -4,7 +4,7 @@ import type { ChatHistory, ChatMessage, EntityProfile } from "../generated/api";
 const targetId = "00000000-0000-4000-8000-000000000011";
 const noticeId = "00000000-0000-4000-8000-000000000012";
 const personId = "00000000-0000-4000-8000-000000000013";
-const question = "Выступить на конференции 18 февраля?";
+const question = "Выступить на форуме 12 марта?";
 const person = "Анна Тестова";
 const serverText = "HTTP 502 Synthetic gateway details";
 const target: ChatMessage = {
