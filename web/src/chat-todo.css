@@ -85,9 +85,6 @@ button.todo-person {
   font-size: 13px;
   margin-block: 6px 0;
 }
-.chat-todo-chip {
-  align-self: flex-start;
-}
 .todo-letter {
   white-space: pre-wrap;
   overflow-wrap: anywhere;

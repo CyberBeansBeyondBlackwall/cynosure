@@ -175,7 +175,7 @@ export function workView(
                   h("div", [
                     h("div", past ? run.done_label : run.label),
                     h("div.work-note", [
-                      ...(mark === "missed" ? ["не выполнено · "] : []),
+                      ...(mark === "missed" ? ["Запуск пропущен · "] : []),
                       link(run.scenario.title, () =>
                         show({ kind: "work-scenario", scenario: run.scenario }),
                       ),
@@ -220,9 +220,11 @@ export function workSheet(
                     : h("p.muted", { attrs: { role: "status" } }, "Загрузка…"),
                 ]
               : []),
-          h("aside.work-silent-note.muted", rich(row.note, profile)),
-          h("details.work-disclosure", [
-            h("summary", row.scenario.title),
+          ...(row.note.length
+            ? [h("aside.work-silent-note.muted", rich(row.note, profile))]
+            : []),
+          h("details.work-disclosure.work-scenario-disclosure", [
+            h("summary", ["Сценарий", chatIcon("right")]),
             link("Открыть сценарий", () =>
               show({ kind: "work-scenario", scenario: row.scenario }),
             ),

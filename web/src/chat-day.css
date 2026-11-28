@@ -45,6 +45,11 @@
   border-radius: 0;
   color: var(--ink);
 }
+.chat-day-entry .chat-day-label span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .chat-day-entry .chat-day-label time {
   flex: none;
   font-size: 12px;

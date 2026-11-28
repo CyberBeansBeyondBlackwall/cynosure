@@ -205,7 +205,7 @@ export function morningTodos(
 }
 
 export const hiddenNote = (count: number) =>
-  h("p.todo-why", `Ещё дел вне сводки: ${count} — в /задачи.`);
+  h("p.todo-why", `Ещё ${count} подождут — /задачи.`);
 
 export const overflowNote = (count: number) =>
   h("p.todo-why", `Не добавлено дел из-за лимита: ${count}.`);

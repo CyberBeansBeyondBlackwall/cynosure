@@ -27,6 +27,14 @@ export type ScenarioSheet = {
   mode: "change" | "flow";
 };
 
+const starterTitles: ReadonlyMap<string, string> = new Map([
+  ["mail-triage", "Разбор почты"],
+  ["internal-meeting-moves", "Перенос внутренних встреч"],
+  ["morning-digest", "Утренняя сводка"],
+  ["deadline-control", "Контроль сроков"],
+]);
+export const scenarioTitle = (name: string) => starterTitles.get(name) ?? name;
+
 export const scenarioStatus = (enabled: boolean) =>
   enabled ? "Включён" : "Выключен";
 const day = new Intl.DateTimeFormat("ru", { day: "numeric", month: "long" });
@@ -43,7 +51,7 @@ const changedAt = (change: ScenarioChange, now: number) => {
 // Every change, a revert included, reads the same. Only the latest line per
 // scenario opens the sheet, so a tap never asks "which state will this undo".
 export function scenarioLine(change: ScenarioChange, open: () => void) {
-  const name = `«${change.name}»`;
+  const name = `«${scenarioTitle(change.name)}»`;
   return [
     "Изменён сценарий ",
     change.latest
@@ -89,7 +97,7 @@ export function scenarioList(
             h(
               "button.scenario-link",
               { attrs: { type: "button" }, on: { click: () => open(c.name) } },
-              c.name,
+              scenarioTitle(c.name),
             ),
             h("small.muted", [
               scenarioStatus(c.enabled),

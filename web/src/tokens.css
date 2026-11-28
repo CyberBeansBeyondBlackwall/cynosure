@@ -30,7 +30,10 @@
   --calendar-teal-fill: #18343a;
   --calendar-gray: #9a9a95;
   --calendar-gray-fill: #242424;
-  --scrim: rgb(0 0 0 / 60%);
+  --scrim: rgb(0 0 0 / 35%);
+  --sheet-face: rgb(49 49 49 / 80%);
+  --sheet-tint: rgb(30 30 30 / 86%);
+  --sheet-edge: rgb(255 255 255 / 12%);
   --draft-accent: var(--strong-line);
   --decision-yes: #c6c6c1;
   --decision-yes-hover: #f7f7f5;
@@ -64,6 +67,9 @@
   --calendar-teal-fill: #e3f2f4;
   --calendar-gray: #8a8a84;
   --calendar-gray-fill: #f1f1ef;
+  --sheet-face: rgb(255 255 255 / 92%);
+  --sheet-tint: rgb(232 232 230 / 58%);
+  --sheet-edge: rgb(24 24 23 / 13%);
   --decision-yes: #252524;
   --decision-yes-hover: #444442;
   --on-decision-yes: #fff;
@@ -80,7 +86,7 @@
   --slant: polygon(9px 0, 100% 0, calc(100% - 9px) 100%, 0 100%);
   --slant-mark: polygon(5px 0, 100% 0, calc(100% - 5px) 100%, 0 100%);
   --app-width: 440px;
-  --gutter: 14px;
+  --gutter: clamp(8px, 3.6vw, 14px);
 }
 
 :root.display-fallback {

@@ -370,20 +370,39 @@ async fn new_pages(
                 let invocation = request.invocation.clone();
                 let editable = approval_text_port(&request).is_some();
                 let is_mail = request.node.plugin == crate::triage::STUB;
+                let sends_mail =
+                    is_mail && matches!(request.node.name.as_str(), "reply" | "forward");
+                let is_review = is_mail && request.node.name.as_str() == "review";
                 let approval = inbox::present_approval(request)?;
+                let title = if is_review {
+                    "Подтвердить запрос по письму"
+                } else {
+                    &approval.title
+                };
+                let question = match (is_mail, approval.subject.as_deref()) {
+                    (true, Some(subject)) if !subject.trim().is_empty() => {
+                        format!("{title} «{subject}»?")
+                    }
+                    _ => format!("{title}?"),
+                };
                 let caption = [approval.recipient, approval.subject]
                     .into_iter()
                     .flatten()
                     .collect::<Vec<_>>()
                     .join(" · ");
                 let card = DecisionCard {
-                    question: plain(format!("{}?", approval.title)),
-                    extra: Some(plain(approval.reason)),
+                    question: plain(question),
+                    extra: (!is_mail).then(|| plain(approval.reason)),
                     draft: Some(ChatDraft {
                         caption: plain(caption),
                         text: approval.text,
                     }),
-                    yes_label: "Подтвердить действие".into(),
+                    yes_label: if sends_mail {
+                        "Отправить"
+                    } else {
+                        "Подтвердить действие"
+                    }
+                    .into(),
                     no_label: "Отказать".into(),
                 };
                 let mut page = page(DecisionKind::ExactApproval, card);

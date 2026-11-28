@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import type { DecisionCard } from "../generated/api";
+import { decisionQuestion, plain } from "../src/chat-cards";
 import { movesLabel, sinceLabel, waitLine } from "../src/decision-words";
 
 test("the moves link agrees in number with its count", () => {
@@ -81,4 +83,36 @@ test("a repeated request names who waits, without a counter", () => {
   expect(
     waitLine({ count: 1, latest_received_at: repeats.since }, morning, zone),
   ).toBeUndefined();
+});
+
+test("saved mail titles keep their links and use an action in the infinitive", () => {
+  const linked = { kind: "entity", id: "p1", label: "Синтетов" } as const;
+  const card: DecisionCard = {
+    question: [
+      { kind: "text", text: "Подтверждаем ли запрос от " },
+      linked,
+      { kind: "text", text: "?" },
+    ],
+    draft: null,
+    extra: null,
+    yes_label: "Подтвердить действие",
+    no_label: "Отказать",
+  };
+  const question = decisionQuestion(card);
+  expect(plain(question)).toBe("Подтвердить запрос от Синтетов?");
+  expect(question[1]).toBe(linked);
+  expect(
+    plain(
+      decisionQuestion({
+        ...card,
+        question: [
+          { kind: "text", text: "Отметить письмо для ручной проверки?" },
+        ],
+        draft: {
+          caption: [{ kind: "text", text: "Отчёт за неделю" }],
+          text: "Текст письма",
+        },
+      }),
+    ),
+  ).toBe("Подтвердить запрос по письму «Отчёт за неделю»?");
 });

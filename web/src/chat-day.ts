@@ -68,7 +68,6 @@ export function dayView(
     );
     if (t >= last) break;
   }
-  const columns = Math.max(1, ...blocks.map((b) => b.lanes));
   const height = Math.max(
     px(last - origin),
     ...blocks.map((b) => b.top + b.height),
@@ -102,7 +101,6 @@ export function dayView(
         "div.chat-day",
         {
           style: {
-            minWidth: `${34 + columns * 74}px`,
             height: `${height}px`,
           },
         },
@@ -162,8 +160,7 @@ export function dayView(
                         { attrs: { datetime: meeting.start } },
                         clock.format(start),
                       ),
-                      " ",
-                      meeting.title,
+                      h("span", meeting.title),
                     ],
                   ),
                 ],

@@ -85,3 +85,23 @@
 .work-statuses li {
   padding: 4px 0;
 }
+
+.work-scenario-disclosure {
+  margin-top: 16px;
+}
+.work-scenario-disclosure > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  list-style: none;
+  color: var(--muted);
+  font: 500 13px var(--display);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.work-scenario-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+.work-scenario-disclosure[open] > summary .chat-icon {
+  transform: rotate(90deg);
+}

@@ -14,8 +14,8 @@ use cynosure_llm_client::{ChatGptThink, MemoryThink, ModelStep};
 use cynosure_memory_store::MemoryReader;
 
 use crate::{
-    MockUser, Result, UserHost, UserStorage, assignment_followup, demo_import, meeting_protocol,
-    morning_digest, scheduler, triage,
+    MockUser, NoModel, Result, UserHost, UserStorage, assignment_followup, demo_import,
+    meeting_protocol, morning_digest, scheduler, triage,
 };
 
 const ZONE: &str = "Europe/Moscow";
@@ -426,7 +426,7 @@ impl cynosure_llm_client::ModelStep for SettledMail {
     }
 }
 
-fn check_checkpoint(db: &Path) -> Result<()> {
+fn check_checkpoint(db: &Path, published: bool) -> Result<()> {
     if !crate::triage::replay::is_replay_db(db)? {
         return Err("expected a replay checkpoint copy".into());
     }
@@ -436,13 +436,18 @@ fn check_checkpoint(db: &Path) -> Result<()> {
         "SELECT released > 0 AND released = (SELECT count(*) FROM mail_ingestion_v1)
             AND NOT EXISTS (SELECT 1 FROM mail_ingestion_v1 WHERE status <> 'applied')
             AND NOT EXISTS (SELECT 1 FROM mail_ingestion_recovery_v1 WHERE settled = 0)
-            AND NOT EXISTS (SELECT 1 FROM morning_usage)
+            AND (?1 OR NOT EXISTS (SELECT 1 FROM morning_usage))
            FROM demo_mail_replay_v1 WHERE singleton = 1",
-        [],
+        [published],
         |row| row.get(0),
     )?;
     if !settled {
-        return Err("checkpoint must have settled mail and no previous morning model calls".into());
+        return Err(if published {
+            "checkpoint must have settled mail"
+        } else {
+            "checkpoint must have settled mail and no previous morning model calls"
+        }
+        .into());
     }
     Ok(())
 }
@@ -456,13 +461,45 @@ pub async fn run_checkpoint(db: &Path, port: u16, meeting: Option<MeetingTake>) 
     serve(demo, assets, port).await
 }
 
+/// Review a published regular-day snapshot using its original effect adapters
+/// and a disposable database copy. There is no model or morning trigger.
+pub async fn serve_published(db: &Path, port: u16) -> Result<()> {
+    check_checkpoint(db, true)?;
+    if !crate::demo_starters::is_regular_day(db)? {
+        return Err("expected a regular-day replay checkpoint copy".into());
+    }
+    let assets = web_assets()?;
+    let clock = morning_clock(false)?;
+    clock.pause_at(ChronoDuration::minutes(30).num_milliseconds());
+    clock.resume();
+    let storage = morning_storage(db, &clock, Arc::new(NoModel), None)?;
+    let storage = crate::demo_starters::configure(storage)?;
+    let host = UserHost::open_ingestion(&storage, Arc::new(SettledMail), 1)?;
+    let history = host.chat.history(None, 50)?;
+    if !history
+        .messages
+        .iter()
+        .any(|message| matches!(&message.body, ChatBody::Morning { date, .. } if date == DATE))
+    {
+        return Err("checkpoint has no published December 10 morning".into());
+    }
+    let user = MockUser::new(crate::demo_starters::ACTOR.into(), host.clone())
+        .with_time_zone(ZONE.into())?;
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
+    eprintln!("Published morning: http://{}", listener.local_addr()?);
+    let worker = tokio::spawn(async move { host.drive().await });
+    let result = axum::serve(listener, crate::router(user, assets)).await;
+    worker.abort();
+    Ok(result?)
+}
+
 async fn checkpoint(
     db: &Path,
     model: Arc<dyn Think>,
     research: Option<Arc<dyn ModelStep>>,
     meeting: Option<MeetingTake>,
 ) -> Result<Arc<Demo>> {
-    check_checkpoint(db)?;
+    check_checkpoint(db, false)?;
     let clock = morning_clock(meeting.is_some())?;
     let storage = morning_storage(db, &clock, model.clone(), research)?;
     let regular_day = crate::demo_starters::is_regular_day(db)?;

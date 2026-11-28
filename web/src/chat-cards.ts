@@ -28,6 +28,33 @@ export const rich = (parts: TextPart[], open: OpenProfile) =>
         ),
   );
 
+// Saved cards can predate the stricter question and caption checks.
+export function decisionQuestion(card: DecisionPage["card"]): TextPart[] {
+  const [first, ...rest] = card.question;
+  if (first?.kind !== "text") return card.question;
+  if (first.text.startsWith("Отметить письмо для ручной проверки")) {
+    const topic = card.draft && plain(card.draft.caption).split(" · ").at(-1);
+    return [
+      {
+        kind: "text",
+        text: topic
+          ? `Подтвердить запрос по письму «${topic}»?`
+          : "Подтвердить запрос по письму?",
+      },
+    ];
+  }
+  const text = first.text.replace(
+    /^Подтверждаем(?:\s+ли)?(?=\s|[?…]|$)/iu,
+    "Подтвердить",
+  );
+  return text === first.text
+    ? card.question
+    : [{ kind: "text", text }, ...rest];
+}
+
+const legacyPolicy =
+  "Политика почты требует вашего подтверждения этого действия.";
+
 const outcomes = {
   approved: "Одобрено",
   rejected: "Отклонено",
@@ -70,18 +97,26 @@ function decisionOutcome(page: DecisionPage, when: CardActions["when"]) {
     state === "closed"
   )
     return outcomes[state];
-  const action = plain(card.question).replace(/[?]$/, "");
+  const action = plain(decisionQuestion(card)).replace(/[?]$/, "");
   if (receipt?.kind === "failed") return `Не удалось: ${receipt.action}`;
   if (receipt?.kind === "completed")
     return `${receipt.action} · ${when(receipt.at_ms)}`;
-  if (state === "rejected") return `Не выполняю: ${action}`;
+  if (state === "rejected")
+    return `Не буду ${action.charAt(0).toLocaleLowerCase("ru")}${action.slice(1)}`;
   return due !== undefined
-    ? `Выполню в ${when(due)} · ${action}`
+    ? card.yes_label === "Отправить"
+      ? `Отправлю в ${when(due)}`
+      : `Выполню в ${when(due)} · ${action}`
     : `Подтверждено, результата пока нет: ${action}`;
 }
 function decision(page: DecisionPage, active: boolean, a: CardActions) {
   const { card, state, change_until: due } = page;
-  const editing = page.editable && (state === "pending" || due !== undefined);
+  const editing = page.editable && state === "pending";
+  const question = decisionQuestion(card);
+  const extra =
+    card.extra?.length && plain(card.extra).trim() !== legacyPolicy
+      ? card.extra
+      : undefined;
   const waiting = a.waiting(page);
   const moves = state === "pending" ? a.moves(page) : [];
   return h(
@@ -98,11 +133,9 @@ function decision(page: DecisionPage, active: boolean, a: CardActions) {
     },
     [
       h("div.chat-question", [
-        h("h3", rich(card.question, a.profile)),
+        h("h3", rich(question, a.profile)),
         ...(waiting ? [h("p.muted.chat-waiting", waiting)] : []),
-        ...(card.extra?.length
-          ? [h("p.muted", rich(card.extra, a.profile))]
-          : []),
+        ...(extra ? [h("p.muted", rich(extra, a.profile))] : []),
         ...(moves.length
           ? [
               h(
@@ -251,18 +284,21 @@ export function decisionDeck(
             arrow("Предыдущее", "left", index - 1),
             h(
               "span.chat-dots",
-              pages.map((p, i) =>
-                h("span", {
+              pages.map((p, i) => {
+                const question = plain(decisionQuestion(p.card));
+                const state =
+                  p.receipt?.kind === "failed" ? "rejected" : p.state;
+                return h("span", {
                   key: p.id,
                   attrs: {
-                    "data-state": p.state,
+                    "data-state": state,
                     "aria-current": i === index ? "true" : false,
                     role: "img",
-                    "aria-label": `${plain(p.card.question)} · ${p.state === "pending" ? "Ждёт ответа" : outcomes[p.state]}`,
-                    title: plain(p.card.question),
+                    "aria-label": `${question} · ${p.receipt?.kind === "failed" ? "Не выполнено" : state === "pending" ? "Ждёт ответа" : outcomes[state]}`,
+                    title: question,
                   },
-                }),
-              ),
+                });
+              }),
             ),
             arrow("Следующее", "right", index + 1),
           ]),

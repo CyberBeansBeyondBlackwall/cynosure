@@ -98,6 +98,10 @@ live-morning archive port="0": build-web
 live-morning-checkpoint db port="0" meeting="": build-web
     cargo run --manifest-path backend/Cargo.toml --locked -p cynosure-app --example live_morning -- --checkpoint {{quote(db)}} {{quote(port)}} {{ if meeting == "" { "" } else { quote(meeting) } }}
 
+# Reopen a published regular-day checkpoint on loopback without a model.
+serve-published-morning db port="0": build-web
+    cargo run --manifest-path backend/Cargo.toml --locked -p cynosure-app --example live_morning -- --published {{quote(db)}} {{quote(port)}}
+
 # Serve a complete meeting package in local web chat using the configured model.
 ingest-meeting meeting port="0": build-web
     cargo run --manifest-path backend/Cargo.toml --locked -p cynosure-app --example ingest_meeting -- {{quote(meeting)}} {{quote(port)}}

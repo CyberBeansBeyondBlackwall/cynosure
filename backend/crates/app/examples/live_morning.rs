@@ -13,6 +13,9 @@ async fn main() -> Result<()> {
         [flag, db, port] if flag == "--checkpoint" => {
             live_morning::run_checkpoint(Path::new(db), parse_port(port)?, None).await
         }
+        [flag, db, port] if flag == "--published" => {
+            live_morning::serve_published(Path::new(db), parse_port(port)?).await
+        }
         [flag, db, port, package] if flag == "--checkpoint" => {
             let take = MeetingTake::load(Path::new(package))?;
             live_morning::run_checkpoint(Path::new(db), parse_port(port)?, Some(take)).await
@@ -27,7 +30,7 @@ async fn main() -> Result<()> {
             )
             .await
         }
-        _ => Err("use just live-morning, just live-morning-checkpoint, or just demo-shoot".into()),
+        _ => Err("use just live-morning, just live-morning-checkpoint, just serve-published-morning, or just demo-shoot".into()),
     }
 }
 

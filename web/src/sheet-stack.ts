@@ -96,7 +96,7 @@ export function sheetHandle(dismiss: () => void) {
               .closest("dialog")
               ?.style.setProperty(
                 "--sheet-drag",
-                `${Math.max(0, event.clientY - drag.y)}px`,
+                `translateY(${Math.max(0, event.clientY - drag.y)}px)`,
               );
           },
           pointerup: (event: PointerEvent) => finish(event, true),

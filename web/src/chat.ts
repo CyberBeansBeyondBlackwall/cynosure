@@ -44,6 +44,7 @@ import {
   type Contact,
   contactView,
   decisionDeck,
+  decisionQuestion,
   plain,
   rich,
   sectionTitle,
@@ -100,6 +101,7 @@ import {
   scenarioDetails,
   scenarioLine,
   scenarioList,
+  scenarioTitle,
 } from "./scenario-views";
 import { sheetHandle, sheetStack } from "./sheet-stack";
 import { slashComposer } from "./slash-menu";
@@ -330,6 +332,8 @@ export function mountChat(
   function jumpTodo() {
     const widgets = thread?.querySelectorAll<HTMLElement>("[data-todo=tasks]");
     const latest = widgets?.[widgets.length - 1];
+    seenTasks = todos;
+    render();
     if (latest) latest.scrollIntoView({ block: "start" });
     else void submit("/задачи");
   }
@@ -409,25 +413,57 @@ export function mountChat(
     }
     return null;
   }
+  let seenDecision: string | null = null;
+  let seenTasks: TodoView | undefined;
   function jumpPending() {
     const link = firstPending();
-    if (link) jump(link);
+    if (link) {
+      seenDecision = link.page;
+      jump(link);
+      anchor(link.message)
+        ?.querySelector("[data-section=decision]")
+        ?.scrollIntoView({ block: "start" });
+    }
   }
   function watch() {
     observer?.disconnect();
     if (!ready || !thread || offline) return;
+    const decision = firstPending();
+    const decisionTitle =
+      decision &&
+      anchor(decision.message)?.querySelector(
+        ".chat-section-title[data-section=decision], .chat-card:not([inert]) h3",
+      );
+    const taskTitles = thread.querySelectorAll(
+      ".chat-section-title[data-section=task]",
+    );
+    const taskTitle = taskTitles[taskTitles.length - 1];
     observer = new IntersectionObserver(
       (entries) => {
         if (document.visibilityState !== "visible" || sheet) return;
+        let chipsChanged = false;
         for (const entry of entries) {
           if (!entry.isIntersecting || entry.intersectionRect.height < 1)
             continue;
+          if (
+            decision &&
+            entry.target === decisionTitle &&
+            seenDecision !== decision.page
+          ) {
+            seenDecision = decision.page;
+            chipsChanged = true;
+          }
+          if (entry.target === taskTitle && seenTasks !== todos) {
+            seenTasks = todos;
+            chipsChanged = true;
+          }
           const { message: id, scenarioUnseen } = (entry.target as HTMLElement)
             .dataset;
           if (scenarioUnseen) void viewScenario(scenarioUnseen);
           const message = id && log.get(id);
           if (message && unread(message)) void markRead(message.id);
         }
+        if (chipsChanged) render();
       },
       { root: thread, threshold: 0.01 },
     );
@@ -435,6 +471,9 @@ export function mountChat(
       "[data-unread], [data-scenario-unseen]",
     ))
       observer.observe(element);
+    if (decisionTitle && seenDecision !== decision?.page)
+      observer.observe(decisionTitle);
+    if (taskTitle && seenTasks !== todos) observer.observe(taskTitle);
   }
   async function markRead(id: string) {
     if (reading.has(id)) return;
@@ -1170,7 +1209,7 @@ export function mountChat(
         break;
       }
       case "scenario": {
-        title = open.name;
+        title = scenarioTitle(open.name);
         const change = latestScenario(open.name);
         content = change
           ? scenarioDetails(
@@ -1260,7 +1299,7 @@ export function mountChat(
     const m = log.get(link.message);
     const page =
       link.page && m && pages(m.body).find((p) => p.id === link.page);
-    if (page) return plain(page.card.question);
+    if (page) return plain(decisionQuestion(page.card));
     if (link.page || !m) return "сообщение";
     const body = m.body as typeof m.body | Contact;
     if (body.kind === "user") return body.text;
@@ -1645,6 +1684,7 @@ export function mountChat(
     }
     const unseen = ready ? unseenScenario() : undefined;
     const count = log.pendingCount;
+    const pending = ready && count ? firstPending() : null;
     paint(
       h("main.chat", [
         h(
@@ -1700,36 +1740,40 @@ export function mountChat(
           },
           [
             ...(error ? [alert(error)] : []),
-            ...(ready && count
-              ? [
-                  h(
-                    "div.chat-pending",
-                    { attrs: { "data-section": "decision" } },
-                    [
-                      button(
-                        [h("span", pendingLabel(count)), chatIcon("up")],
-                        jumpPending,
-                        !firstPending(),
-                      ),
-                    ],
-                  ),
-                ]
-              : []),
-            ...(unseen ? [scenarioChip(() => jumpScenario(unseen))] : []),
-            ...(ready && todos?.active
-              ? [
-                  h(
-                    "div.chat-pending.chat-todo-chip",
-                    { attrs: { "data-section": "task" } },
-                    [
-                      button(
-                        [h("span", activeLabel(todos.active)), chatIcon("up")],
-                        jumpTodo,
-                      ),
-                    ],
-                  ),
-                ]
-              : []),
+            h("div.chat-chips", [
+              ...(pending && pending.page !== seenDecision
+                ? [
+                    h(
+                      "div.chat-pending",
+                      { attrs: { "data-section": "decision" } },
+                      [
+                        button(
+                          [h("span", pendingLabel(count)), chatIcon("up")],
+                          jumpPending,
+                        ),
+                      ],
+                    ),
+                  ]
+                : []),
+              ...(ready && todos?.active && todos !== seenTasks
+                ? [
+                    h(
+                      "div.chat-pending",
+                      { attrs: { "data-section": "task" } },
+                      [
+                        button(
+                          [
+                            h("span", activeLabel(todos.active)),
+                            chatIcon("up"),
+                          ],
+                          jumpTodo,
+                        ),
+                      ],
+                    ),
+                  ]
+                : []),
+              ...(unseen ? [scenarioChip(() => jumpScenario(unseen))] : []),
+            ]),
             ...(reply
               ? [
                   h("div.chat-reply", [

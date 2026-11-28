@@ -1,7 +1,6 @@
 .chat-sheet[data-fixed][open] {
-  height: min(76dvh, calc(100dvh - env(safe-area-inset-top) - 24px));
+  height: min(80dvh, calc(100dvh - env(safe-area-inset-top) - 24px));
   overflow: hidden;
-  transform: translateY(var(--sheet-drag, 0px));
 }
 @media (prefers-reduced-motion: no-preference) {
   .chat-sheet[data-enter][open] {

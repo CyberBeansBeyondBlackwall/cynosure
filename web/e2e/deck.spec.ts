@@ -282,6 +282,7 @@ test("phone carousel retains its maximum height and selected page; older unread 
   expect(await height()).toBe(max);
   await visible().getByRole("button", { name: "Нет", exact: true }).click();
   await expect(visible()).toHaveAttribute("data-state", "rejected");
+  await expect(marker).toHaveCSS("background-color", "rgb(255, 172, 180)");
   await expect(visible()).toHaveAttribute("data-page", "p2");
   expect(await height()).toBe(max);
   await deck.getByRole("button", { name: "Предыдущее" }).click();
@@ -376,7 +377,13 @@ test("dark morning digest is one surface and the day grid places typed calendar 
   await expect(page.locator("html")).toHaveCSS("color-scheme", "dark");
   await expect(widget).toHaveCSS("background-color", "rgb(23, 23, 23)");
   const form = page.locator(".chat-compose");
-  await form.getByRole("button", { name: "2 решения" }).click();
+  const chip = form.getByRole("button", { name: "2 решения" });
+  await expect(chip).toHaveCSS("background-color", "rgb(246, 173, 130)");
+  await toggleTheme(page);
+  await expect(chip).toHaveCSS("background-color", "rgb(167, 68, 18)");
+  await toggleTheme(page);
+  await chip.click();
+  await expect(chip).toHaveCount(0);
   await expect(
     widget.getByRole("heading", { name: "Решения" }),
   ).toBeInViewport();
@@ -413,11 +420,9 @@ test("dark morning digest is one surface and the day grid places typed calendar 
   if (screenshot) await page.screenshot({ path: screenshot });
   const lightScreenshot = process.env.CYNOSURE_MORNING_LIGHT_SCREENSHOT;
   const decision = widget.getByRole("heading", { name: "Решения" });
-  const chip = form.getByRole("button", { name: "2 решения" });
   await expect(decision).toHaveAttribute("data-section", "decision");
   await expect(decision).toHaveAttribute("data-attention", "");
   await expect(decision).toHaveCSS("color", "rgb(246, 173, 130)");
-  await expect(chip).toHaveCSS("background-color", "rgb(246, 173, 130)");
   await expect(widget.getByRole("button", { name: "Ольге" })).toHaveCSS(
     "text-decoration-style",
     "dotted",
@@ -429,15 +434,16 @@ test("dark morning digest is one surface and the day grid places typed calendar 
   await toggleTheme(page);
   await expect(widget).toHaveCSS("background-color", "rgb(255, 255, 255)");
   await expect(decision).toHaveCSS("color", "rgb(167, 68, 18)");
-  await expect(chip).toHaveCSS("background-color", "rgb(167, 68, 18)");
   if (lightScreenshot) await page.screenshot({ path: lightScreenshot });
   await page.setViewportSize({ width: 320, height: 700 });
   expect(
     await page.locator(".chat-thread").evaluate((el) => el.scrollWidth),
   ).toBe(320);
-  expect(await entry.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(
-    true,
-  );
+  expect(
+    await entry
+      .locator("span")
+      .evaluate((el) => el.scrollWidth > el.clientWidth),
+  ).toBe(true);
   await grid.getByRole("button", { name: /Синхронизация команды/ }).focus();
   await page.keyboard.press("Tab");
   await expect(entry).toBeFocused();
