@@ -5,6 +5,7 @@ mod audit;
 mod chatgpt;
 mod model;
 mod observed;
+mod openrouter;
 mod provider;
 mod tools;
 
@@ -18,6 +19,7 @@ pub use observed::{
     MailDecisionQuery, ObservedIssue, ObservedOptions, ObservedResult, OpenMailDecision,
     PriorMailEvidence, ResearchStage, ToolEvidence, TurnMetrics,
 };
+pub use openrouter::{OpenRouterKeyUsage, ProviderUsage};
 pub use provider::ConfiguredThink;
 
 pub use tools::{Attribute, FieldMatch, MemoryTool, SlotMatch};
@@ -143,7 +145,8 @@ impl ThinkError {
 
 /// Host policy for each actual provider request, including tool turns.
 pub trait CallObserver: Send + Sync {
-    fn start(&self, invocation: &InvocationRef, model: &str) -> Result<(), ThinkError>;
+    fn start(&self, invocation: &InvocationRef, model: &str) -> Result<i64, ThinkError>;
+    fn finish(&self, call: i64, usage: ProviderUsage) -> Result<(), ThinkError>;
 }
 
 /// Reusable provider adapter. Construct only from trusted host configuration,
@@ -207,16 +210,24 @@ impl OpenAiThink {
     async fn send(
         &self,
         invocation: &InvocationRef,
-        body: serde_json::Value,
+        mut body: serde_json::Value,
     ) -> Result<(bool, Vec<u8>), ThinkError> {
+        let call = if let Some(observer) = &self.observer {
+            // Complete JSON replies carry OpenRouter's billed usage in one place.
+            body["stream"] = serde_json::json!(false);
+            Some((observer, observer.start(invocation, &self.model)?))
+        } else {
+            None
+        };
         let mut post = self.http.post(self.endpoint.clone()).json(&body);
         if let Some(auth) = &self.authorization {
             post = post.header(reqwest::header::AUTHORIZATION, auth.clone());
         }
-        if let Some(observer) = &self.observer {
-            observer.start(invocation, &self.model)?;
+        let response = transport::read(post).await?;
+        if let Some((observer, call)) = call {
+            observer.finish(call, ProviderUsage::from_json(&response.1))?;
         }
-        transport::read(post).await
+        Ok(response)
     }
 }
 

@@ -156,6 +156,10 @@ impl MeetingPackage {
         Ok(package)
     }
 
+    pub(crate) fn is_complete(&self) -> bool {
+        self.status == Status::Complete
+    }
+
     pub fn meeting_id(&self) -> &str {
         &self.meeting_id
     }

@@ -71,9 +71,9 @@ mode on one app process per bot with the following private runtime settings.
 | `CYNOSURE_JURY_SNAPSHOT` | Absolute path to the prepared read-only snapshot. |
 | `CYNOSURE_JURY_CODE` | Secret URL-safe invitation (8–64 ASCII letters, digits, underscores or hyphens). |
 | `CYNOSURE_JURY_EXPIRES` | RFC3339 timestamp, at the latest `2026-12-16T00:00:00+03:00` (end of 15 December Moscow time). |
-| `CYNOSURE_JURY_CALLS_PER_HOUR` | Positive maximum number of OpenRouter requests per reviewer in any rolling hour. |
+| `CYNOSURE_JURY_CALLS_PER_HOUR` | Positive maximum number of OpenRouter requests per account in any rolling hour. |
 | `CYNOSURE_JURY_GIT` | Absolute executable path for private per-reviewer workflow history. |
-| `CYNOSURE_JURY_MEETING_ARCHIVE`, `CYNOSURE_JURY_MEETING_INDEX` | Absolute path to the private archive with the five transcripts, and a zero-based index in archive order for «Протокол встречи». |
+| `CYNOSURE_JURY_MEETING_PACKAGE` | Absolute path to the private complete Meeting Packet JSON used when a reviewer sends «Протокол встречи». |
 | `CYNOSURE_LLM_MODEL`, `CYNOSURE_LLM_API_KEY` | An OpenRouter model that supports structured output and tools, and a capped OpenRouter API key. The stand uses that OpenRouter key for team and jury model calls. |
 
 Share the code privately as a message or the payload in
@@ -91,3 +91,23 @@ App after reset. The service removes retired copies at its next start. The
 bot menu and command registration require no writes for this flow. The
 Telegram path continues to use signed Mini App sessions and the regular
 browser entry point continues through the existing stand proxy.
+
+### OpenRouter spend
+
+Set `CYNOSURE_USAGE_THRESHOLDS` to comma-separated remaining-key amounts in
+USD, such as `5,2,1`. Cynosure polls the [OpenRouter key endpoint](https://openrouter.ai/docs/api/api-reference/api-keys/get-current-api-key)
+every five minutes. A low-balance alert goes to the stand
+administrator (Telegram ID `462192004`) once per key and threshold, including
+after restart. The administrator must have an open private chat with the bot.
+A short report for the previous Moscow day goes out on the first successful
+poll at or after 09:00 Moscow time. The bot handles `/usage` in the admin's
+private chat. It lists the last OpenRouter balance and key spend, local totals,
+spend by user and step, and the five most expensive calls today.
+
+The registry records each HTTP attempt before it leaves the server and
+fills in token counts and billed cost from the completion response. Failed
+or interrupted calls with missing billing data still count towards the
+reviewer's rate limit and appear separately in the summary. Keep the registry
+persistent across deploys. Alerts are claimed before sending because Telegram
+cannot deduplicate a lost response. A failed delivery is logged and stays
+claimed.

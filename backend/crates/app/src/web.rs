@@ -43,13 +43,22 @@ pub struct MockUser {
 
 impl MockUser {
     pub fn new(id: String, host: Arc<UserHost>) -> Self {
-        let scope = Sha256::digest(format!("cynosure-outbox:{id}"));
         Self {
-            outbox_scope: HeaderValue::from_str(&format!("{scope:x}")).expect("hex header"),
+            outbox_scope: Self::outbox_scope(&id),
             id,
             host,
             time_zone: "UTC".into(),
         }
+    }
+
+    pub(crate) fn with_outbox_scope(mut self, scope: &str) -> Self {
+        self.outbox_scope = Self::outbox_scope(scope);
+        self
+    }
+
+    fn outbox_scope(id: &str) -> HeaderValue {
+        let scope = Sha256::digest(format!("cynosure-outbox:{id}"));
+        HeaderValue::from_str(&format!("{scope:x}")).expect("hex header")
     }
 
     /// User provisioning, never a parameter on the memory endpoint.

@@ -193,6 +193,11 @@ pub(crate) fn configure_jury(storage: UserStorage, git: &Path) -> Result<UserSto
     Ok(storage.with_authored_workflows(workflows.with_chat_repo(repo)))
 }
 
+#[cfg(not(unix))]
+pub(crate) fn configure_jury(_: UserStorage, _: &Path) -> Result<UserStorage> {
+    Err("jury demo requires Unix for its private workflow store".into())
+}
+
 pub(crate) async fn accept(host: &UserHost) -> Result<()> {
     for snapshot in versions()?.0.values() {
         host.accept_onboarding_workflow(&snapshot.version).await?;

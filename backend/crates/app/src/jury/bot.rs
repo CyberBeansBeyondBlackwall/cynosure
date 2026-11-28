@@ -4,7 +4,10 @@ use reqwest::{Client, Url};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Admission, State, now};
+use super::{
+    Admission, State, now,
+    usage::{ADMIN, Usage, wall_time},
+};
 use crate::{Result, meeting_protocol};
 
 const RESET: &str = "Сбросить демо";
@@ -71,7 +74,7 @@ impl Bot {
         )
     }
 
-    fn new(endpoint: Url, origin: &str) -> Result<Self> {
+    pub(super) fn new(endpoint: Url, origin: &str) -> Result<Self> {
         let client = Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -120,7 +123,7 @@ impl Bot {
         })
     }
 
-    async fn send(&self, id: i64, text: &str, keyboard: bool) -> Result<()> {
+    pub(super) async fn send(&self, id: i64, text: &str, keyboard: bool) -> Result<()> {
         let mut message = json!({"chat_id":id, "text":text});
         if keyboard {
             message["reply_markup"] = self.keyboard();
@@ -129,7 +132,7 @@ impl Bot {
         Ok(())
     }
 
-    async fn accept_update(&self, state: &State, update: Update) -> Result<()> {
+    async fn accept_update(&self, state: &State, usage: &Usage, update: Update) -> Result<()> {
         let Some(message) = update.message else {
             return Ok(());
         };
@@ -147,6 +150,23 @@ impl Bot {
             return Ok(());
         };
         let id = sender.id;
+        if matches!(
+            text.split_once('@').map_or(text, |(command, _)| command),
+            "/usage"
+        ) {
+            if id == ADMIN {
+                let report = usage
+                    .report(wall_time())
+                    .unwrap_or_else(|_| vec!["Сводка расхода временно недоступна.".into()]);
+                for part in report {
+                    if self.send(id, &part, false).await.is_err() {
+                        eprintln!("usage Telegram reply could not be delivered");
+                        break;
+                    }
+                }
+            }
+            return Ok(());
+        }
         let answer = match self.handle(state, id, text).await {
             Ok(answer) => answer,
             Err(_) => {
@@ -191,7 +211,7 @@ impl Bot {
                 let Some(host) = state.resolve(id, |reviewer| reviewer.host.clone())? else {
                     return Ok(Some(Answer::Refusal));
                 };
-                meeting_protocol::meeting_ended(&host, &state.transcript).await?;
+                meeting_protocol::ingest_package(&host, state.meeting.clone()).await?;
                 return Ok(Some(Answer::Protocol));
             }
             _ => (),
@@ -204,16 +224,16 @@ impl Bot {
         })
     }
 
-    pub(super) async fn run(&self, state: &State) {
+    pub(super) async fn run(&self, state: &State, usage: &Usage) {
         loop {
-            if self.poll(state).await.is_err() {
+            if self.poll(state, usage).await.is_err() {
                 eprintln!("jury Telegram polling failed");
                 tokio::time::sleep(Duration::from_secs(5)).await;
             }
         }
     }
 
-    async fn poll(&self, state: &State) -> Result<()> {
+    async fn poll(&self, state: &State, usage: &Usage) -> Result<()> {
         let offset = state.offset()?;
         let updates: Vec<Update> = self
             .request(
@@ -231,12 +251,12 @@ impl Bot {
                 .update_id
                 .checked_add(1)
                 .ok_or("invalid Telegram update ID")?;
-            self.accept_update(state, update).await?;
+            self.accept_update(state, usage, update).await?;
             state.advance(next)?;
         }
         Ok(())
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

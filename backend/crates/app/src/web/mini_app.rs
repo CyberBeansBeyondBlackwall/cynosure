@@ -42,7 +42,6 @@ pub(super) struct MiniApp {
 type Users = Arc<HashMap<String, MockUser>>;
 
 struct Account {
-    name: String,
     user: MockUser,
     live: Option<tokio::sync::watch::Receiver<()>>,
 }
@@ -55,7 +54,7 @@ struct Store {
 
 struct Session {
     telegram_id: u64,
-    user: String,
+    scope: HeaderValue,
     expires: u64,
     proof: [u8; 32],
 }
@@ -82,11 +81,10 @@ impl MiniApp {
 
     fn account(&self, id: u64, users: &Users) -> WebResult<Option<Account>> {
         if let Some(mapped) = self.mapping.get(&id) {
-            return Ok(users.get(mapped).cloned().map(|user| Account {
-                name: mapped.clone(),
-                user,
-                live: None,
-            }));
+            return Ok(users
+                .get(mapped)
+                .cloned()
+                .map(|user| Account { user, live: None }));
         }
         let Some(jury) = &self.jury else {
             return Ok(None);
@@ -95,7 +93,6 @@ impl MiniApp {
             .user(id)
             .map_err(|_| unavailable())?
             .map(|(user, live)| Account {
-                name: format!("jury:{id}"),
                 user,
                 live: Some(live),
             }))
@@ -196,7 +193,7 @@ async fn exchange(
             .and_then(|id| store.sessions.get(id))
             .ok_or_else(denied)?;
         if session.proof != proof.hash
-            || session.user != account.name
+            || session.scope != account.user.outbox_scope
             || session.telegram_id != proof.telegram_id
         {
             return Err(denied());
@@ -233,7 +230,7 @@ async fn exchange(
         id,
         Session {
             telegram_id: proof.telegram_id,
-            user: account.name,
+            scope: account.user.outbox_scope,
             expires: now.saturating_add(SESSION_TTL),
             proof: proof.hash,
         },
@@ -251,19 +248,19 @@ async fn authenticate(
     next: Next,
 ) -> Response {
     let now = (app.wall_time)();
-    let Some((id, name, remaining)) = cookie(request.headers()).and_then(|id| {
+    let Some((id, scope, remaining)) = cookie(request.headers()).and_then(|id| {
         let store = app.store.lock().ok()?;
         let session = store.sessions.get(id)?;
         let remaining = session
             .expires
             .checked_sub(now)
             .filter(|remaining| *remaining > 0)?;
-        Some((session.telegram_id, session.user.clone(), remaining))
+        Some((session.telegram_id, session.scope.clone(), remaining))
     }) else {
         return denied().into_response();
     };
     let account = match app.account(id, &users) {
-        Ok(Some(account)) if account.name == name => account,
+        Ok(Some(account)) if account.user.outbox_scope == scope => account,
         Ok(_) => return denied().into_response(),
         Err(err) => return err.into_response(),
     };
