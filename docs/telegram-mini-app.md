@@ -27,6 +27,9 @@ URL to `CYNOSURE_PUBLIC_ORIGIN` followed by `/telegram/` on the same bot.
 The bootstrap sends raw `Telegram.WebApp.initData` only in the JSON body
 `{"init_data":"…"}` of a same-origin `POST /telegram/session`. The response is
 `{"start_param":null}` or a signed `m_<32hex>[_p_<32hex>]` navigation target.
+The Telegram shell uses the `same-origin` referrer policy in its HTTP header and
+HTML metadata so the webview sends a valid Origin on this POST and on later
+same-origin writes. Cross-origin resources receive no referrer.
 Ignore the unsigned URL launch hint. Targets do not grant access to resources.
 Everything at `/telegram/api` and `/telegram/api/*`, including streams and
 unknown routes, requires the separate host-only `Secure`, `HttpOnly`,

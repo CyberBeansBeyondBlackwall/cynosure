@@ -151,6 +151,7 @@ impl Fixture {
     async fn login(&self, raw: &str, expected_target: Option<&str>) -> String {
         let response = self.exchange(raw).send().await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::REFERRER_POLICY], "same-origin");
         let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
         for attr in [
             "Max-Age=3600",

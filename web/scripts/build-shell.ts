@@ -21,7 +21,7 @@ const html = (await Bun.file("dist/index.html").text())
   .replaceAll('="./', '="/telegram/')
   .replace(
     "</title>",
-    '</title>\n    <meta name="referrer" content="no-referrer">\n    <script src="https://telegram.org/js/telegram-web-app.js"></script>',
+    '</title>\n    <meta name="referrer" content="same-origin">\n    <script src="https://telegram.org/js/telegram-web-app.js"></script>',
   );
 await Bun.write("dist/telegram/index.html", html);
 for (const file of files) {
