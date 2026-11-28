@@ -18,10 +18,42 @@ use tokio::net::TcpListener;
 use super::*;
 use crate::{
     DemoClock, UserStorage, demo_starters,
-    jury::{Invitation, State, usage},
+    jury::{Invitation, State, invitations, usage},
 };
 
-const CODE: &str = "synthetic_invitation";
+const CODE: &str = "synthetic_jury";
+const TEAM: &str = "synthetic_team";
+const FRIENDS: &str = "synthetic_friends";
+
+fn codes(expires: i64) -> Result<Vec<Invitation>> {
+    [("jury", CODE), ("team", TEAM), ("friends", FRIENDS)]
+        .into_iter()
+        .map(|(label, code)| Invitation::new(label, code, expires))
+        .collect()
+}
+
+#[test]
+fn invitation_list_rejects_ambiguous_codes_and_enforces_moscow_cutoff() -> Result<()> {
+    use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
+
+    let cutoff = OffsetDateTime::parse("2026-12-16T00:00:00+03:00", &Rfc3339)?;
+    let json = r#"[{"label":"jury","code":"synthetic_jury"}]"#;
+    let configured = invitations(json, cutoff)?;
+    assert!(configured[0].accepts(CODE, cutoff.unix_timestamp() - 1));
+    assert!(!configured[0].accepts(CODE, cutoff.unix_timestamp()));
+    assert!(invitations(json, cutoff + Duration::seconds(1)).is_err());
+    assert!(invitations(
+        r#"[{"label":"jury","code":"synthetic_jury"},{"label":"friends","code":"synthetic_jury"}]"#,
+        cutoff,
+    ).is_err());
+    assert!(invitations(
+        r#"[{"label":"jury","code":"synthetic_jury"},{"label":"jury","code":"synthetic_other"}]"#,
+        cutoff,
+    ).is_err());
+    assert!(invitations("[]", cutoff)?.is_empty());
+    Ok(())
+}
+
 const ORIGIN: &str = "https://example.test";
 
 fn fixture(root: &std::path::Path) -> Result<State> {
@@ -47,7 +79,7 @@ fn fixture(root: &std::path::Path) -> Result<State> {
         PathBuf::from("/usr/bin/git"),
         OpenAiThink::new("http://127.0.0.1:1", "fixture", None)?,
         2,
-        Some(Invitation::new(CODE, now() + 600)?),
+        codes(now() + 600)?,
         meeting_protocol::MeetingPackage::parse(include_str!(
             "../../../tests/fixtures/meeting.json"
         ))?,
@@ -71,13 +103,16 @@ async fn mock(
         json!([
             update(1, 10, "wrong"),
             update(2, 10, CODE),
-            update(3, 11, &format!("/start {CODE}")),
+            update(3, 11, &format!("/start {TEAM}")),
             update(4, 12, "wrong"),
             update(5, 12, "wrong"),
             update(6, 12, "wrong"),
             update(7, 12, "wrong"),
             update(8, 12, "wrong"),
             update(9, 12, CODE),
+            update(10, 13, "/start"),
+            update(11, 13, FRIENDS),
+            update(12, ADMIN, CODE),
         ])
     } else {
         json!({})
@@ -87,7 +122,7 @@ async fn mock(
 }
 
 #[tokio::test]
-async fn mocked_telegram_admits_two_reviewers_and_only_resets_the_requested_copy() -> Result<()> {
+async fn mocked_telegram_admits_each_label_and_only_resets_the_requested_copy() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let state = fixture(dir.path())?;
     let requests = Requests::default();
@@ -102,15 +137,16 @@ async fn mocked_telegram_admits_two_reviewers_and_only_resets_the_requested_copy
     let server = tokio::spawn(async move { axum::serve(listener, router).await });
     let monitor = Usage::new(state.database.clone(), "fixture-key", "1")?;
     bot.poll(&state, &monitor).await?;
-    assert_eq!(state.offset()?, 10);
+    assert_eq!(state.offset()?, 13);
     assert!(state.user(12)?.is_none());
     assert!(state.user(99)?.is_none());
+    assert!(state.user(ADMIN as u64)?.is_none());
     {
         let requests = requests.lock().unwrap();
         let replies = &requests[1..];
-        assert_eq!(replies.len(), 8);
+        assert_eq!(replies.len(), 11);
         assert_eq!(replies[0].1["text"], "Доступ не предоставлен.");
-        for (_, welcome) in &replies[1..=2] {
+        for (_, welcome) in [&replies[1], &replies[2], &replies[9]] {
             assert_eq!(welcome["text"], GUIDE);
             let keys = &welcome["reply_markup"]["keyboard"];
             assert_eq!(keys[0][0]["text"], "Открыть Cynosure");
@@ -119,10 +155,12 @@ async fn mocked_telegram_admits_two_reviewers_and_only_resets_the_requested_copy
             assert_eq!(keys[1][1]["text"], HELP);
         }
         assert!(
-            replies[3..]
+            replies[3..8]
                 .iter()
                 .all(|(_, r)| r["text"] == replies[0].1["text"])
         );
+        assert_eq!(replies[8].1["text"], GREETING);
+        assert!(replies[8].1.get("reply_markup").is_none());
     }
 
     let host = |id| {
@@ -134,6 +172,7 @@ async fn mocked_telegram_admits_two_reviewers_and_only_resets_the_requested_copy
     let history = |id| host(id).chat.history(None, 10).unwrap().messages;
     let seed = history(10);
     assert_eq!(seed, history(11));
+    assert_eq!(seed, history(13));
     assert_eq!(seed.len(), 2);
     assert!(host(10).workflow_rules(demo_starters::ACTOR).is_ok());
     assert!(host(11).workflow_rules(demo_starters::ACTOR).is_ok());
@@ -165,6 +204,7 @@ async fn mocked_telegram_admits_two_reviewers_and_only_resets_the_requested_copy
     assert!(generation.changed().await.is_err());
     assert_eq!(history(10), seed);
     assert_eq!(history(11), second);
+    assert_eq!(history(13), seed);
     assert_eq!(
         usage.start(&invocation, "fixture"),
         Err(ThinkError::HourlyLimit)
@@ -177,6 +217,14 @@ async fn mocked_telegram_admits_two_reviewers_and_only_resets_the_requested_copy
         ));
     }
     let registry = crate::jury::connect(&state.database)?;
+    for (id, label) in [(10, "jury"), (11, "team"), (13, "friends")] {
+        let stored: String = registry.query_row(
+            "SELECT label FROM reviewer_invitation WHERE telegram=?1",
+            [id],
+            |row| row.get(0),
+        )?;
+        assert_eq!(stored, label);
+    }
     let copy = crate::jury::generation(&registry, 10)?.unwrap();
     let database = crate::jury::connect(&state.generations.join(copy.name).join("demo.sqlite"))?;
     assert_eq!(
@@ -209,14 +257,15 @@ async fn invitation_window_expires_and_revocation_preserves_admissions() -> Resu
         state.admit(1, CODE, now + 600)?,
         Admission::Rejected
     ));
-    state.invitation = Some(Invitation::new(CODE, now + 601)?);
+    state.invitations = codes(now + 601)?;
     assert!(matches!(
         state.admit(1, CODE, now + 600)?,
         Admission::Accepted
     ));
-    state.invitation = None;
+    state.invitations.retain(|invite| invite.label != "jury");
     assert!(matches!(state.admit(2, CODE, now)?, Admission::Rejected));
     assert!(state.user(1)?.is_some());
+    assert!(matches!(state.admit(2, TEAM, now)?, Admission::Accepted));
     Ok(())
 }
 
@@ -226,7 +275,7 @@ async fn mocked_openrouter_records_calls_and_only_admin_receives_usage() -> Resu
     use chrono::{Days, Duration};
     use chrono_tz::Europe::Moscow;
     use cynosure_contract::{
-        think::{Think, ThinkRequest, ThinkSpec},
+        think::{Effort, Think, ThinkRequest, ThinkSpec},
         types::{Type, Value as Typed},
     };
     use cynosure_llm_client::{ModelStep, Step, ToolMode};
@@ -246,7 +295,8 @@ async fn mocked_openrouter_records_calls_and_only_admin_receives_usage() -> Resu
                 let replies = replies.clone();
                 async move {
                     assert_eq!(request["stream"], false);
-                    assert_eq!(request["model"], "fixture/default");
+                    assert_eq!(request["model"], "openai/gpt-6.2-sol");
+                    assert_eq!(request["reasoning"], json!({"effort":"medium"}));
                     if replies.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 2 {
                         return StatusCode::TOO_MANY_REQUESTS.into_response();
                     }
@@ -263,7 +313,8 @@ async fn mocked_openrouter_records_calls_and_only_admin_receives_usage() -> Resu
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     let url = format!("http://{}", listener.local_addr()?);
     let bot = Bot::new(Url::parse(&url)?, ORIGIN)?;
-    let provider = OpenAiThink::new(&format!("{url}/v1"), "fixture/default", Some("mock-key"))?;
+    let provider = OpenAiThink::new(&format!("{url}/v1"), "openai/gpt-6.2-sol", Some("mock-key"))?
+        .with_reasoning_effort(Effort::Medium);
     let server = tokio::spawn(async move { axum::serve(listener, router).await });
     let monitor = Usage::new(state.database.clone(), "mock-key", "2, 1, 1")?;
     let request = ThinkRequest {
@@ -276,10 +327,14 @@ async fn mocked_openrouter_records_calls_and_only_admin_receives_usage() -> Resu
             task: "synthetic prompt".into(),
             inputs: Default::default(),
             response: Type::Text,
-            effort: None,
+            effort: Some(Effort::Low),
         },
         inputs: Default::default(),
     };
+    assert!(matches!(
+        state.admit(123, CODE, now())?,
+        Admission::Accepted
+    ));
     let reviewer =
         provider
             .clone()
@@ -375,6 +430,9 @@ async fn mocked_openrouter_records_calls_and_only_admin_receives_usage() -> Resu
             "123",
             "yesterday-reviewer",
             "Всего по шагам",
+            "Всего по кодам приглашения",
+            "jury · $0.023000",
+            "Без кода · $0.029000",
             "Команда",
             "chat-reply · answer",
             "fixture/actual",
@@ -385,5 +443,102 @@ async fn mocked_openrouter_records_calls_and_only_admin_receives_usage() -> Resu
         }
     }
     server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "stand smoke: use a fresh private state directory and allow one live OpenRouter call"]
+async fn deployed_invites_and_model() -> Result<()> {
+    use cynosure_contract::{
+        think::{Think, ThinkRequest, ThinkSpec},
+        types::Type,
+    };
+
+    let jury = crate::jury::Jury::from_env()?.ok_or("jury mode is required")?;
+    let state = jury.state();
+    let registry = crate::jury::connect(&state.database)?;
+    let existing: i64 =
+        registry.query_row("SELECT count(*) FROM reviewer", [], |row| row.get(0))?;
+    assert_eq!(existing, 0, "use a fresh private state directory");
+
+    let invites: Vec<crate::jury::InvitationConfig> = serde_json::from_slice(&std::fs::read(
+        std::env::var_os("CYNOSURE_JURY_CODES_FILE").ok_or("missing invitation file")?,
+    )?)
+    .map_err(|_| "invalid invitation file")?;
+    assert_eq!(invites.len(), 3);
+    let requests = Requests::default();
+    let router = Router::new()
+        .route("/{method}", post(mock))
+        .with_state(requests.clone());
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+    let bot = Bot::new(
+        Url::parse(&format!("http://{}/", listener.local_addr()?))?,
+        ORIGIN,
+    )?;
+    let _server = tokio::spawn(async move { axum::serve(listener, router).await });
+    for (offset, label) in ["team", "jury", "friends"].into_iter().enumerate() {
+        let id = i64::try_from(offset)? + 100;
+        let invite = invites
+            .iter()
+            .find(|invite| invite.label == label)
+            .ok_or("missing configured label")?;
+        for text in ["/start", invite.code.as_str()] {
+            bot.accept_update(
+                &state,
+                &jury.usage,
+                serde_json::from_value(update(id, id, text))?,
+            )
+            .await?;
+        }
+        assert!(state.user(id.try_into()?)?.is_some());
+        let saved: String = registry.query_row(
+            "SELECT label FROM reviewer_invitation WHERE telegram=?1",
+            [id],
+            |row| row.get(0),
+        )?;
+        assert_eq!(saved, label);
+    }
+    {
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 6);
+        for replies in requests.chunks_exact(2) {
+            assert_eq!(replies[0].1["text"], GREETING);
+            assert_eq!(replies[1].1["text"], GUIDE);
+        }
+    }
+    let copies: i64 = registry.query_row(
+        "SELECT count(DISTINCT generation) FROM reviewer",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(copies, 3);
+    println!(
+        "Bare /start and deployed invites verified through mocked Telegram for team, jury, friends"
+    );
+
+    jury.team_model()
+        .think(ThinkRequest {
+            assistant_name: None,
+            invocation: InvocationRef {
+                run: RunId("stand-smoke".into()),
+                invocation: InvocationId("model-id".into()),
+            },
+            spec: ThinkSpec {
+                task: "Return the text OK.".into(),
+                inputs: Default::default(),
+                response: Type::Text,
+                effort: None,
+            },
+            inputs: Default::default(),
+        })
+        .await?;
+    let (model, billed): (String, bool) = registry.query_row(
+        "SELECT model, cost IS NOT NULL FROM model_call",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    assert_eq!(model, "openai/gpt-6.2-sol");
+    assert!(billed);
+    println!("OpenRouter returned {model} for the stand adapter");
     Ok(())
 }

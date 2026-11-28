@@ -13,6 +13,8 @@ use crate::{Result, meeting_protocol};
 const RESET: &str = "Сбросить демо";
 const HELP: &str = "Как пользоваться";
 const PROTOCOL: &str = "Протокол встречи";
+const GREETING: &str =
+    "Привет! Я Cynosure, помощник руководителя. Вставьте код приглашения в этот чат.";
 const GUIDE: &str = "Cynosure — помощник руководителя. В демо работают настоящие модели на данных организаторов. Вы начинаете утром 10 декабря.
 
 • Ответьте на решение и попробуйте «изменить». Откройте человека, встречу, задачу и «Сдвинет ещё 4 дела».
@@ -60,6 +62,7 @@ struct Sender {
 
 enum Answer {
     Guide,
+    Greeting,
     Reset,
     Refusal,
     Protocol,
@@ -177,6 +180,7 @@ impl Bot {
         let Some(answer) = answer else { return Ok(()) };
         let (text, keyboard) = match answer {
             Answer::Guide => (GUIDE, true),
+            Answer::Greeting => (GREETING, false),
             Answer::Reset => (
                 "Ваше демо сброшено до утра 10 декабря. Откройте Cynosure заново.",
                 true,
@@ -200,12 +204,14 @@ impl Bot {
                     Answer::Refusal
                 }));
             }
-            HELP | "/start" => {
-                return Ok(Some(if state.resolve(id, |_| ())?.is_some() {
-                    Answer::Guide
-                } else {
-                    Answer::Refusal
-                }));
+            HELP => {
+                return Ok(Some(
+                    if id == ADMIN || state.resolve(id, |_| ())?.is_some() {
+                        Answer::Guide
+                    } else {
+                        Answer::Greeting
+                    },
+                ));
             }
             PROTOCOL | "/протокол" => {
                 let Some(host) = state.resolve(id, |reviewer| reviewer.host.clone())? else {
@@ -216,7 +222,23 @@ impl Bot {
             }
             _ => (),
         }
-        let code = text.strip_prefix("/start ").map_or(text, str::trim);
+        let (first, payload) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+        let command = first.split_once('@').map_or(first, |(command, _)| command);
+        let code = if command == "/start" {
+            payload.trim()
+        } else {
+            text
+        };
+        if id == ADMIN {
+            return Ok(Some(Answer::Guide));
+        }
+        if command == "/start" && code.is_empty() {
+            return Ok(Some(if state.resolve(id, |_| ())?.is_some() {
+                Answer::Guide
+            } else {
+                Answer::Greeting
+            }));
+        }
         Ok(match state.admit(id, code, now())? {
             Admission::Accepted => Some(Answer::Guide),
             Admission::Rejected => Some(Answer::Refusal),

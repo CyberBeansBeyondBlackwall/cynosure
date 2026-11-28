@@ -69,16 +69,18 @@ mode on one app process per bot with the following private runtime settings.
 | --- | --- |
 | `CYNOSURE_JURY_STATE` | Persistent absolute directory, mode 0700, writable by the app. |
 | `CYNOSURE_JURY_SNAPSHOT` | Absolute path to the prepared read-only snapshot. |
-| `CYNOSURE_JURY_CODE` | Secret URL-safe invitation (8–64 ASCII letters, digits, underscores or hyphens). |
+| `CYNOSURE_JURY_CODES_FILE` | Absolute path to a private JSON array of objects with unique `label` and `code` strings. Labels use 1–32 lowercase ASCII letters, digits, underscores or hyphens. Codes use 8–64 ASCII letters, digits, underscores or hyphens. |
 | `CYNOSURE_JURY_EXPIRES` | RFC3339 timestamp, at the latest `2026-12-16T00:00:00+03:00` (end of 15 December Moscow time). |
 | `CYNOSURE_JURY_CALLS_PER_HOUR` | Positive maximum number of OpenRouter requests per account in any rolling hour. |
 | `CYNOSURE_JURY_GIT` | Absolute executable path for private per-reviewer workflow history. |
 | `CYNOSURE_JURY_MEETING_PACKAGE` | Absolute path to the private complete Meeting Packet JSON used when a reviewer sends «Протокол встречи». |
-| `CYNOSURE_LLM_MODEL`, `CYNOSURE_LLM_API_KEY` | An OpenRouter model that supports structured output and tools, and a capped OpenRouter API key. The stand uses that OpenRouter key for team and jury model calls. |
+| `CYNOSURE_LLM_MODEL`, `CYNOSURE_LLM_API_KEY` | An OpenRouter model that supports structured output and tools, and a capped OpenRouter API key. The stand uses that OpenRouter key and medium reasoning effort for team and reviewer model calls. |
 
-Share the code privately as a message or the payload in
-`https://t.me/<bot>?start=<code>`. Change or unset the code and restart to
-revoke that invitation for new reviewers. Existing admissions persist. After
+An unadmitted account that sends `/start` receives a prompt to paste a code.
+Share an invitation privately as a message or the payload in
+`https://t.me/<bot>?start=<code>`. Remove or rotate an entry and restart to
+revoke that invitation for new reviewers. An empty array disables all new
+admissions. Existing admissions and their labels persist. After
 five failed attempts per Telegram account in ten minutes, further attempts
 are ignored while that window remains full. Invite verification uses wall
 time, independent of the reviewer's demo clock.
@@ -102,7 +104,7 @@ after restart. The administrator must have an open private chat with the bot.
 A short report for the previous Moscow day goes out on the first successful
 poll at or after 09:00 Moscow time. The bot handles `/usage` in the admin's
 private chat. It lists the last OpenRouter balance and key spend, local totals,
-spend by user and step, and the five most expensive calls today.
+spend by user, invitation label and step, and the five most expensive calls today.
 
 The registry records each HTTP attempt before it leaves the server and
 fills in token counts and billed cost from the completion response. Failed

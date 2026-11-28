@@ -4,13 +4,13 @@ mod snapshot;
 mod usage;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{File, OpenOptions},
     path::PathBuf,
     sync::{Arc, Mutex},
 };
 
-use cynosure_contract::clock::Clock;
+use cynosure_contract::{clock::Clock, think::Effort};
 use cynosure_llm_client::{MemoryThink, OpenAiThink};
 use ring::hmac;
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
@@ -62,20 +62,28 @@ pub(crate) struct State {
     git: PathBuf,
     model: OpenAiThink,
     hourly: u32,
-    invitation: Option<Invitation>,
+    invitations: Vec<Invitation>,
     meeting: meeting_protocol::MeetingPackage,
     active: Mutex<HashMap<i64, Reviewer>>,
     _lock: File,
 }
 
 struct Invitation {
+    label: String,
     expires: i64,
     key: hmac::Key,
     expected: hmac::Tag,
 }
 
 impl Invitation {
-    fn new(code: &str, expires: i64) -> Result<Self> {
+    fn new(label: &str, code: &str, expires: i64) -> Result<Self> {
+        if !(1..=32).contains(&label.len())
+            || !label
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_-".contains(&c))
+        {
+            return Err("invalid jury invitation label".into());
+        }
         if !(8..=64).contains(&code.len())
             || !code
                 .bytes()
@@ -88,6 +96,7 @@ impl Invitation {
         let key = hmac::Key::new(hmac::HMAC_SHA256, code.as_bytes());
         let expected = hmac::sign(&key, code.as_bytes());
         Ok(Self {
+            label: label.into(),
             expires,
             key,
             expected,
@@ -99,6 +108,33 @@ impl Invitation {
             && candidate.len() <= 64
             && hmac::verify(&self.key, candidate.as_bytes(), self.expected.as_ref()).is_ok()
     }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InvitationConfig {
+    label: String,
+    code: String,
+}
+
+fn invitations(json: &str, expires: OffsetDateTime) -> Result<Vec<Invitation>> {
+    let cutoff = OffsetDateTime::parse("2026-12-16T00:00:00+03:00", &Rfc3339)?;
+    if expires > cutoff {
+        return Err("jury invitations must expire by the end of 15 December (Moscow)".into());
+    }
+    let configs: Vec<InvitationConfig> =
+        serde_json::from_str(json).map_err(|_| "invalid jury invitation list")?;
+    let mut labels = HashSet::new();
+    let mut codes = HashSet::new();
+    configs
+        .iter()
+        .map(|config| {
+            if !labels.insert(&config.label) || !codes.insert(&config.code) {
+                return Err("duplicate jury invitation label or code".into());
+            }
+            Invitation::new(&config.label, &config.code, expires.unix_timestamp())
+        })
+        .collect()
 }
 
 struct Reviewer {
@@ -148,30 +184,23 @@ impl Jury {
             return Err("jury requires a complete meeting package".into());
         }
         meeting.in_zone(chrono_tz::Europe::Moscow);
-        let invitation = telegram::env_text("CYNOSURE_JURY_CODE")?
-            .filter(|code| !code.is_empty())
-            .map(|code| -> Result<_> {
-                let expires = OffsetDateTime::parse(&required("CYNOSURE_JURY_EXPIRES")?, &Rfc3339)?;
-                let cutoff = OffsetDateTime::parse("2026-12-16T00:00:00+03:00", &Rfc3339)?;
-                if expires > cutoff {
-                    return Err(
-                        "jury invitation must expire by the end of 15 December (Moscow)".into(),
-                    );
-                }
-                Invitation::new(&code, expires.unix_timestamp())
-            })
-            .transpose()?;
+        let expires = OffsetDateTime::parse(&required("CYNOSURE_JURY_EXPIRES")?, &Rfc3339)?;
+        let invitations = invitations(
+            &std::fs::read_to_string(path("CYNOSURE_JURY_CODES_FILE")?)?,
+            expires,
+        )?;
         let hourly = required("CYNOSURE_JURY_CALLS_PER_HOUR")?.parse()?;
         let key = required("CYNOSURE_LLM_API_KEY")?;
         let model = OpenAiThink::new(
             "https://openrouter.ai/api/v1",
             &required("CYNOSURE_LLM_MODEL")?,
             Some(&key),
-        )?;
+        )?
+        .with_reasoning_effort(Effort::Medium);
         let token =
             telegram::configured_token()?.ok_or("jury demo requires a Telegram token source")?;
         let bot = bot::Bot::production(&token, &required("CYNOSURE_PUBLIC_ORIGIN")?)?;
-        let state = State::open(root, snapshot, git, model, hourly, invitation, meeting)?;
+        let state = State::open(root, snapshot, git, model, hourly, invitations, meeting)?;
         let usage = usage::Usage::new(
             state.database.clone(),
             &key,
@@ -211,7 +240,7 @@ impl State {
         git: PathBuf,
         model: OpenAiThink,
         hourly: u32,
-        invitation: Option<Invitation>,
+        invitations: Vec<Invitation>,
         meeting: meeting_protocol::MeetingPackage,
     ) -> Result<Self> {
         if !root.is_absolute() || hourly == 0 || !git.is_file() {
@@ -246,6 +275,10 @@ impl State {
                 telegram INTEGER PRIMARY KEY,
                 generation TEXT NOT NULL,
                 opened INTEGER NOT NULL
+            ) STRICT;
+            CREATE TABLE IF NOT EXISTS reviewer_invitation (
+                telegram INTEGER PRIMARY KEY REFERENCES reviewer(telegram),
+                label TEXT NOT NULL
             ) STRICT;
             CREATE TABLE IF NOT EXISTS invite_attempt (
                 telegram INTEGER NOT NULL,
@@ -284,7 +317,7 @@ impl State {
             git,
             model,
             hourly,
-            invitation,
+            invitations,
             meeting,
             active: Mutex::default(),
             _lock: lock,
@@ -307,23 +340,27 @@ impl State {
         if count >= INVITE_ATTEMPTS {
             return Ok(Admission::Limited);
         }
-        if !self
-            .invitation
-            .as_ref()
-            .is_some_and(|code_config| code_config.accepts(code, now))
-        {
+        let Some(invitation) = self
+            .invitations
+            .iter()
+            .find(|invite| invite.accepts(code, now))
+        else {
             tx.execute(
                 "INSERT INTO invite_attempt VALUES (?1,?2)",
                 params![id, now],
             )?;
             tx.commit()?;
             return Ok(Admission::Rejected);
-        }
+        };
         if generation(&tx, id)?.is_none() {
             let (generation, reviewer, start) = self.copy(id)?;
             tx.execute(
                 "INSERT INTO reviewer VALUES (?1,?2,?3)",
                 params![id, generation.name, generation.opened],
+            )?;
+            tx.execute(
+                "INSERT INTO reviewer_invitation (telegram,label) VALUES (?1,?2)",
+                params![id, invitation.label],
             )?;
             tx.commit()?;
             active.insert(id, reviewer);

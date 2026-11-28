@@ -32,7 +32,7 @@ mod wire;
 use cynosure_contract::{
     ContractFuture,
     channel::InvocationRef,
-    think::{Think, ThinkRequest},
+    think::{Effort, Think, ThinkRequest},
     types::Value,
 };
 use reqwest::{Url, header::HeaderValue};
@@ -163,6 +163,7 @@ pub struct OpenAiThink {
     endpoint: Url,
     authorization: Option<HeaderValue>,
     model: String,
+    reasoning_effort: Option<Effort>,
     observer: Option<std::sync::Arc<dyn CallObserver>>,
 }
 
@@ -197,8 +198,14 @@ impl OpenAiThink {
             endpoint,
             authorization,
             model: model.to_owned(),
+            reasoning_effort: None,
             observer: None,
         })
+    }
+
+    pub fn with_reasoning_effort(mut self, effort: Effort) -> Self {
+        self.reasoning_effort = Some(effort);
+        self
     }
 
     pub fn with_observer(mut self, observer: std::sync::Arc<dyn CallObserver>) -> Self {
@@ -218,6 +225,9 @@ impl OpenAiThink {
         invocation: &InvocationRef,
         mut body: serde_json::Value,
     ) -> Result<(bool, Vec<u8>), ThinkError> {
+        if let Some(effort) = self.reasoning_effort {
+            body["reasoning"] = serde_json::json!({"effort": effort.as_str()});
+        }
         let call = if let Some(observer) = &self.observer {
             // Complete JSON replies carry OpenRouter's billed usage in one place.
             body["stream"] = serde_json::json!(false);

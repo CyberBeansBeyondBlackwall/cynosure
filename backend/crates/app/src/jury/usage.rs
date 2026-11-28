@@ -221,7 +221,14 @@ impl Usage {
             "Всего по журналу · {}",
             totals(&tx, i64::MIN, i64::MAX)?.line()
         ));
-        for (field, label) in [("actor", "пользователям"), ("step", "шагам")] {
+        // The admission label is immutable, so old and new calls can use the same lookup.
+        let invitation =
+            "(SELECT label FROM reviewer_invitation WHERE telegram=CAST(actor AS INTEGER))";
+        for (field, label) in [
+            ("actor", "пользователям"),
+            (invitation, "кодам приглашения"),
+            ("step", "шагам"),
+        ] {
             lines.push(format!("\nСегодня по {label}"));
             lines.extend(groups(&tx, field, start, end, i64::MAX)?);
             lines.push(format!("\nВсего по {label}"));
@@ -270,7 +277,8 @@ fn groups(conn: &Connection, field: &str, start: i64, end: i64, limit: i64) -> R
     let rows = statement.query_map(params![start, end, limit], |row| {
         Ok(format!(
             "{} · {}",
-            row.get::<_, String>(0)?,
+            row.get::<_, Option<String>>(0)?
+                .unwrap_or_else(|| "Без кода".into()),
             Totals::read(row, 1)?.line()
         ))
     })?;
