@@ -102,6 +102,7 @@ import {
   scenarioDetails,
   scenarioLine,
   scenarioList,
+  scenarioServiceText,
   scenarioTitle,
 } from "./scenario-views";
 import { sheetGestures, sheetStack } from "./sheet-stack";
@@ -1331,8 +1332,8 @@ export function mountChat(
     if (link.page || !m) return "сообщение";
     const body = m.body as typeof m.body | Contact;
     if (body.kind === "user") return body.text;
-    if (body.kind === "assistant" || body.kind === "service")
-      return plain(body.text);
+    if (body.kind === "service") return plain(scenarioServiceText(body.text));
+    if (body.kind === "assistant") return plain(body.text);
     if (body.kind === "contact") return body.name;
     return body.kind === "morning" ? "Утренняя сводка" : "Решения";
   }
@@ -1477,7 +1478,10 @@ export function mountChat(
       case "assistant":
       case "service":
         content = h("div.chat-text", [
-          ...rich(body.text, profile),
+          ...rich(
+            isService ? scenarioServiceText(body.text) : body.text,
+            profile,
+          ),
           ...(preferenceNotice
             ? [
                 " · ",

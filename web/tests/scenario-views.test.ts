@@ -136,3 +136,15 @@ test("every change reads the same, but only the latest opens the sheet", async (
   (target(lines[2] ?? []).data?.on?.click as () => void)();
   expect(opened).toBe(1);
 });
+
+test("saved scenario service lines use the current spelling and agreement", async () => {
+  Object.assign(globalThis, { window: globalThis });
+  const { scenarioServiceText } = await import("../src/scenario-views");
+  expect(
+    scenarioServiceText([
+      { kind: "text", text: "Изменен сценарии «Перенос внутренних встреч»" },
+    ]),
+  ).toEqual([
+    { kind: "text", text: "Изменён сценарий «Перенос внутренних встреч»" },
+  ]);
+});

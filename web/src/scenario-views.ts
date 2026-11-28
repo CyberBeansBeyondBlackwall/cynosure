@@ -4,6 +4,7 @@ import type {
   ScenarioDetail,
   ScenarioGraph,
   ScenarioState,
+  TextPart,
 } from "../generated/api";
 import { type Result, request } from "./api";
 import { chatIcon } from "./chat-icon";
@@ -52,12 +53,22 @@ const changedAt = (
     : `изменён ${calendar.shortDate(at)}`;
 };
 
+const scenarioChanged = "Изменён сценарий ";
+
+// Older service messages can contain the original wording in saved text.
+export function scenarioServiceText(parts: TextPart[]): TextPart[] {
+  const [first, ...rest] = parts;
+  if (first?.kind !== "text") return parts;
+  const text = first.text.replace(/^Изменен сценарии (?=«)/u, scenarioChanged);
+  return text === first.text ? parts : [{ kind: "text", text }, ...rest];
+}
+
 // Every change, a revert included, reads the same. Only the latest line per
 // scenario opens the sheet, so a tap never asks "which state will this undo".
 export function scenarioLine(change: ScenarioChange, open: () => void) {
   const name = `«${scenarioTitle(change.name)}»`;
   return [
-    "Изменён сценарий ",
+    scenarioChanged,
     change.latest
       ? h(
           "button.scenario-link",

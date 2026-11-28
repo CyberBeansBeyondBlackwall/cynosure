@@ -18,6 +18,8 @@ type Bridge = {
   initData?: string;
   colorScheme?: string;
   isActive?: boolean;
+  isExpanded?: boolean;
+  viewportHeight?: number;
   viewportStableHeight?: number;
   safeAreaInset?: Insets;
   contentSafeAreaInset?: Insets;
@@ -28,6 +30,11 @@ type Bridge = {
   expand?: () => void;
   isVersionAtLeast?: (version: string) => boolean;
   disableVerticalSwipes?: () => void;
+};
+
+type Telegram = {
+  WebApp?: Bridge;
+  WebView?: { postEvent?: (event: "web_app_request_viewport") => void };
 };
 
 const toUuid = (hex: string) =>
@@ -71,8 +78,8 @@ async function session(initData: string) {
 }
 
 export async function openTelegram() {
-  const bridge = (window as Window & { Telegram?: { WebApp?: Bridge } })
-    .Telegram?.WebApp;
+  const telegram = (window as Window & { Telegram?: Telegram }).Telegram;
+  const bridge = telegram?.WebApp;
   const root = document.documentElement;
   root.dataset.telegram = "";
   if (!bridge) return null;
@@ -83,9 +90,10 @@ export async function openTelegram() {
   const inset = (n?: number) =>
     typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : 0;
   const syncLayout = () => {
-    const height = inset(bridge.viewportStableHeight);
-    if (height) root.style.setProperty("--tg-stable-height", `${height}px`);
-    else root.style.removeProperty("--tg-stable-height");
+    const height =
+      inset(bridge.viewportHeight) || inset(bridge.viewportStableHeight);
+    if (height) root.style.setProperty("--tg-height-fallback", `${height}px`);
+    else root.style.removeProperty("--tg-height-fallback");
     for (const side of ["top", "bottom", "left", "right"] as const) {
       // Device cutout plus Telegram chrome; CSS uses the browser inset only
       // when it is larger, rather than counting the device cutout twice.
@@ -95,26 +103,25 @@ export async function openTelegram() {
       root.style.setProperty(`--tg-inset-${side}`, `${value}px`);
     }
   };
-  const activate = () => {
-    bridge.expand?.();
-    syncTheme();
+  const refreshViewport = () => {
     syncLayout();
+    // The SDK stops listening for browser resize after the first native
+    // viewport report. Ask the client for current dimensions on recovery.
+    if (bridge.isActive !== false)
+      telegram.WebView?.postEvent?.("web_app_request_viewport");
+  };
+  const activate = () => {
+    if (bridge.isExpanded !== true) bridge.expand?.();
+    if (bridge.isVersionAtLeast?.("7.7") !== false)
+      bridge.disableVerticalSwipes?.();
+    syncTheme();
+    refreshViewport();
   };
   const syncVisibility = () => {
     if (document.visibilityState === "visible" && bridge.isActive !== false)
       activate();
     else syncLayout();
   };
-  if (bridge.isVersionAtLeast?.("7.7") !== false)
-    bridge.disableVerticalSwipes?.();
-  activate();
-  bridge.ready?.();
-  const verified =
-    typeof bridge.initData === "string" && bridge.initData
-      ? await session(bridge.initData)
-      : null;
-  if (!verified) return null;
-
   const events = [
     ["themeChanged", syncTheme],
     ["viewportChanged", syncLayout],
@@ -125,8 +132,24 @@ export async function openTelegram() {
   ] as const;
   for (const [event, sync] of events) bridge.onEvent?.(event, sync);
   document.addEventListener("visibilitychange", syncVisibility);
-  syncTheme();
-  syncLayout();
+  window.addEventListener("resize", refreshViewport);
+  window.addEventListener("focus", syncVisibility);
+  const stopLayout = () => {
+    document.removeEventListener("visibilitychange", syncVisibility);
+    window.removeEventListener("resize", refreshViewport);
+    window.removeEventListener("focus", syncVisibility);
+    for (const [event, sync] of events) bridge.offEvent?.(event, sync);
+  };
+  activate();
+  bridge.ready?.();
+  const verified =
+    typeof bridge.initData === "string" && bridge.initData
+      ? await session(bridge.initData)
+      : null;
+  if (!verified) {
+    stopLayout();
+    return null;
+  }
   const back = bridge.BackButton;
   let onBack: (() => void) | null = null;
   const click = () => onBack?.();
@@ -144,8 +167,7 @@ export async function openTelegram() {
       onBack = handler;
     },
     close() {
-      document.removeEventListener("visibilitychange", syncVisibility);
-      for (const [event, sync] of events) bridge.offEvent?.(event, sync);
+      stopLayout();
       onBack = null;
       if (hasBack) back.offClick?.(click);
       back?.hide?.();

@@ -94,7 +94,7 @@ async function bridge(page: Page, legacy = false) {
       const events = new Map();
       const app = { initData: ${JSON.stringify(init)}, initDataUnsafe: { start_param: 'm_${compact(uuid(99))}', user: { id: 99 } }, colorScheme: 'light', ready() {} };
       window.Telegram = { WebApp: app };
-      window.telegramTest = { call: (name) => events.get(name)?.(), shown: false, count: () => events.size, swipeCalls: 0, expandCalls: 0 };
+      window.telegramTest = { call: (name, data) => events.get(name)?.(data), shown: false, count: () => events.size, swipeCalls: 0, expandCalls: 0 };
       if (!${legacy}) Object.assign(app, {
         disableVerticalSwipes() { window.telegramTest.swipeCalls++; },
         expand() { window.telegramTest.expandCalls++; },
@@ -375,7 +375,7 @@ test("Telegram theme, safe viewport and native back reuse the nested sheet", asy
   expect(await bridgeCall(page, "back")).toEqual({ shown: false, count: 0 });
 });
 
-test("Telegram re-expands on activation and restores an open sheet", async ({
+test("Telegram restores both detents even when the stable height lags", async ({
   page,
 }) => {
   await bridge(page);
@@ -386,6 +386,8 @@ test("Telegram re-expands on activation and restores an open sheet", async ({
   await page.goto("/telegram/");
   const expands = () =>
     page.evaluate(() => Reflect.get(window, "telegramTest").expandCalls);
+  const swipes = () =>
+    page.evaluate(() => Reflect.get(window, "telegramTest").swipeCalls);
   expect(await expands()).toBe(1);
   const app = page.locator("#app");
   const composer = page.locator(".chat-compose");
@@ -403,7 +405,12 @@ test("Telegram re-expands on activation and restores an open sheet", async ({
   await page.evaluate(() => {
     const app = Reflect.get(window, "Telegram").WebApp;
     app.isActive = false;
-    app.viewportStableHeight = 220;
+    app.isExpanded = false;
+    app.viewportHeight = 220;
+    document.documentElement.style.setProperty(
+      "--tg-viewport-stable-height",
+      "220px",
+    );
     Reflect.get(window, "telegramTest").call("deactivated");
   });
   await bridgeCall(page, "viewportChanged");
@@ -413,16 +420,21 @@ test("Telegram re-expands on activation and restores an open sheet", async ({
   expect(await expands()).toBe(1);
 
   await page.evaluate(() => {
-    Reflect.get(window, "Telegram").WebApp.isActive = true;
+    const app = Reflect.get(window, "Telegram").WebApp;
+    app.isActive = true;
     Reflect.get(window, "telegramTest").call("activated");
   });
   expect(await expands()).toBe(2);
+  expect(await swipes()).toBe(2);
   await page.evaluate(() => {
     const app = Reflect.get(window, "Telegram").WebApp;
-    app.viewportStableHeight = 840;
+    app.viewportHeight = 840;
+    app.isExpanded = true;
     app.contentSafeAreaInset.bottom = 17;
+    Reflect.get(window, "telegramTest").call("viewportChanged", {
+      isStateStable: true,
+    });
   });
-  await bridgeCall(page, "viewportChanged");
   await expect(app).toHaveCSS("height", "840px");
   await expect(sheet).toHaveCSS("height", "420px");
   await expect.poll(() => bottom(sheet)).toBe(804);
@@ -430,10 +442,7 @@ test("Telegram re-expands on activation and restores an open sheet", async ({
   expect(await dialog?.evaluate((el) => el.isConnected)).toBe(true);
 
   await page.evaluate(() => {
-    document.documentElement.style.setProperty(
-      "--tg-viewport-stable-height",
-      "800px",
-    );
+    document.documentElement.style.setProperty("--tg-viewport-height", "800px");
   });
   await expect(app).toHaveCSS("height", "800px");
   await expect(sheet).toHaveCSS("height", "400px");
@@ -441,7 +450,8 @@ test("Telegram re-expands on activation and restores an open sheet", async ({
   await page.evaluate(() => {
     document.dispatchEvent(new Event("visibilitychange"));
   });
-  expect(await expands()).toBe(3);
+  expect(await expands()).toBe(2);
+  expect(await swipes()).toBe(3);
 
   const title = await sheet.getByRole("heading").boundingBox();
   if (!title) throw new Error("Missing sheet header");
@@ -452,14 +462,25 @@ test("Telegram re-expands on activation and restores an open sheet", async ({
   await page.mouse.move(x, y - 20);
   await expect(sheet).toHaveCSS("height", "420px");
   await page.evaluate(() => {
-    document.documentElement.style.setProperty(
-      "--tg-viewport-stable-height",
-      "820px",
-    );
+    document.documentElement.style.setProperty("--tg-viewport-height", "820px");
   });
   await expect(sheet).toHaveCSS("height", "430px");
   await page.mouse.up();
   await expect(sheet).toHaveCSS("height", "410px");
+
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y - 100);
+  await page.mouse.up();
+  await expect(sheet).toHaveAttribute("data-large", "");
+  await expect(sheet).toHaveCSS("height", "699px");
+
+  await page.setViewportSize({ width: 390, height: 300 });
+  await expect(sheet).toHaveCSS("height", "179px");
+  await expect(sheet).toHaveAttribute("data-large", "");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(sheet).toHaveCSS("height", "699px");
+  await expect(await dialog?.evaluate((el) => el.isConnected)).toBe(true);
 });
 
 test("Telegram touch sheets share gestures with their native scroller", async ({

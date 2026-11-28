@@ -43,6 +43,11 @@ launch proof or session has expired. Sessions and redemptions are bounded,
 in-memory and local to one process. Use one replica; restart ends sessions and
 clears replay history, so still-fresh proofs can be redeemed again after restart.
 
+The chat and open sheets share Telegram's live viewport height. A sheet's
+detent stays relative to that height through minimize and reopen. The app
+reapplies the swipe setting on activation and requests a fresh viewport report
+when the webview resumes or resizes.
+
 ## Notification links
 
 The standalone notification worker keeps using `CYNOSURE_TELEGRAM_WEB_ORIGIN`
