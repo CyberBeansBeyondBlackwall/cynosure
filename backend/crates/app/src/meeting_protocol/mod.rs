@@ -12,8 +12,8 @@ pub use archive::{Transcript, load_archive};
 pub use model::{Item, Protocol, Task};
 pub use package::MeetingPackage;
 pub(crate) use tasks::register_component;
-pub use worker::WorkerConfig;
 pub(crate) use worker::join_node;
+pub use worker::{DockerWorkerOptions, WorkerConfig};
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -23,14 +23,17 @@ use std::{
 };
 
 use cynosure_contract::{
-    approval::CapabilityApproval::{NotRequired, Required},
+    approval::{
+        ApprovalRequest, ApprovalVerdict,
+        CapabilityApproval::{NotRequired, Required},
+    },
     channel::{Direction, NodeOutcome, Payload, RunId, StreamKey},
     journal::{CursorAdvance, CursorKey, Journal},
     plugin::{NodeKey, NodeRegistration, PluginRegistration},
     think::Think,
     types::{Bindings, Ports, Type, Value},
 };
-use cynosure_flow_executor::Start;
+use cynosure_flow_executor::{ApprovalOutcome, Start};
 use cynosure_plugin_channels::{Channels, PluginEndpoint, ReceivedCommand};
 
 use crate::{Result, UserHost, UserStorage, api::MessageDraft, web_ask};
@@ -289,6 +292,21 @@ pub fn open_with_worker(
             worker: Some(worker),
         },
     )
+}
+
+/// Record explicit operator approval for the prepared join invocation.
+pub async fn approve_join(host: &UserHost, request: &ApprovalRequest) -> Result<()> {
+    if request.node != join_node() {
+        return Err("expected a meeting.join approval".into());
+    }
+    match host
+        .approvals
+        .decide(request, ApprovalVerdict::Approved)
+        .await?
+    {
+        ApprovalOutcome::Applied => Ok(()),
+        _ => Err("meeting.join approval is stale".into()),
+    }
 }
 
 fn open_configured(

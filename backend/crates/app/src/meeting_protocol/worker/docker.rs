@@ -3,20 +3,26 @@ use std::{
     process::Command,
 };
 
-use super::Launcher;
+use super::{DockerWorkerOptions, Launcher};
 use crate::Result;
 
 pub(super) struct Docker {
     seccomp: PathBuf,
+    options: DockerWorkerOptions,
 }
 
 impl Docker {
-    pub(super) fn new(seccomp: &Path) -> Result<Self> {
+    pub(super) fn new(seccomp: &Path, options: DockerWorkerOptions) -> Result<Self> {
         let seccomp = seccomp.canonicalize()?;
         if !seccomp.is_file() {
             return Err("meeting worker needs the Chrome seccomp profile".into());
         }
-        Ok(Self { seccomp })
+        if options.openrouter_transcription
+            && !std::env::var("OPENROUTER_API_KEY").is_ok_and(|key| !key.trim().is_empty())
+        {
+            return Err("OPENROUTER_API_KEY is required for OpenRouter transcription".into());
+        }
+        Ok(Self { seccomp, options })
     }
 
     fn name(id: &str) -> String {
@@ -70,7 +76,8 @@ impl Launcher for Docker {
                 .ok_or("meeting worker paths must be UTF-8 without commas, quotes or newlines")?;
             Ok(format!("type=bind,source={source},target={target}{suffix}"))
         };
-        let output = Command::new("docker")
+        let mut command = Command::new("docker");
+        command
             .args([
                 "run",
                 "--detach",
@@ -78,6 +85,10 @@ impl Launcher for Docker {
                 "--name",
                 &Self::name(id),
                 "--shm-size=512m",
+                "--tmpfs",
+                "/tmp:rw,exec,nosuid,mode=1777",
+                "--tmpfs",
+                "/home/node:rw,exec,nosuid,uid=1000,gid=1000,mode=0700",
                 "--log-driver=none",
                 "--security-opt",
             ])
@@ -87,16 +98,33 @@ impl Launcher for Docker {
                 &bind(job, "/job.json", ",readonly")?,
                 "--mount",
                 &bind(results, "/results", "")?,
+            ]);
+        if self.options.openrouter_transcription {
+            command.args([
+                "--env",
+                "MEETING_TRANSCRIBER=openrouter",
+                "--env",
+                "OPENROUTER_API_KEY",
+            ]);
+        } else {
+            command.args([
                 "--mount",
                 "type=volume,source=cynosure-whisper-models,target=/models",
                 "-e",
                 "HF_HUB_OFFLINE=1",
-                "cynosure-meeting-worker:prototype",
-                "run",
-                "/job.json",
-                "--out",
-                "/results",
-            ])
+            ]);
+        }
+        command.args([
+            "cynosure-meeting-worker:prototype",
+            "run",
+            "/job.json",
+            "--out",
+            "/results",
+        ]);
+        if self.options.keep_audio {
+            command.arg("--keep-audio");
+        }
+        let output = command
             .output()
             .map_err(|_| "could not run Docker for the meeting worker")?;
         // A replay after launch, or another dispatcher racing it, sees the same name.

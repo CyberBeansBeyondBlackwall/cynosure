@@ -5,7 +5,6 @@ use crate::{
 };
 use cynosure_contract::{
     ContractFuture,
-    approval::ApprovalVerdict,
     channel::RunId,
     chat::{ChatHistory, DecisionKind, DecisionState},
     flow::{Flow, Node, Trigger},
@@ -131,9 +130,7 @@ async fn join(
     assert_eq!(card.subject.as_deref(), Some("План наблюдений"));
     assert!(card.text.contains("2026-12-10T09:30:00Z"));
     assert_eq!(launcher.joined.load(SeqCst), prior_launches);
-    host.approvals
-        .decide(&request, ApprovalVerdict::Approved)
-        .await?;
+    meeting_protocol::approve_join(host, &request).await?;
     for _ in 0..20 {
         host.drive_once().await;
         match host.status(&run).await? {

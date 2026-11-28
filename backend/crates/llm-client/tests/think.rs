@@ -195,6 +195,25 @@ async fn json_fixture_errors_fail_closed() {
 }
 
 #[tokio::test]
+async fn sse_accepts_usage_with_a_repeated_empty_stop_choice() {
+    let usage = r#"data: {"choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":"stop"}],"usage":{"completion_tokens":22}}"#;
+    let body = format!(
+        "data: {{\"choices\":[{{\"delta\":{{\"content\":\"{{\\\"result\\\":true}}\"}},\"finish_reason\":\"stop\"}}]}}\n\n{usage}\n\ndata: [DONE]\n\n"
+    );
+    let (client, server) = mock("200 OK", SSE, &body);
+    assert_eq!(
+        client.think(request(Type::Bool)).await.unwrap(),
+        Value::Bool(true)
+    );
+    server.join().unwrap();
+    let extra_text = body.replace(
+        usage,
+        &usage.replace("\"content\":\"\"", "\"content\":\"extra\""),
+    );
+    assert_error("200 OK", SSE, &extra_text, ThinkError::InvalidResponse).await;
+}
+
+#[tokio::test]
 async fn sse_refusal_and_missing_done_fail_closed() {
     assert_error(
         "200 OK",

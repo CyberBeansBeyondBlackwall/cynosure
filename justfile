@@ -110,6 +110,10 @@ serve-published-morning-live db git port="0": build-web
 ingest-meeting meeting port="0": build-web
     cargo run --manifest-path backend/Cargo.toml --locked -p cynosure-app --example ingest_meeting -- {{quote(meeting)}} {{quote(port)}}
 
+# Approve and review a captured meeting in local web chat using OpenRouter transcription.
+join-meeting directory seccomp port="0" approval="": build-web
+    cargo run --manifest-path backend/Cargo.toml --locked -p cynosure-app --example join_meeting -- {{quote(directory)}} {{quote(seccomp)}} {{quote(port)}} {{ if approval == "" { "" } else { quote(approval) } }}
+
 # Freeze a private regular-day database after publishing the 10 December digest.
 jury-snapshot replay output:
     cargo run --manifest-path backend/Cargo.toml --locked -p cynosure-app -- jury-snapshot {{quote(replay)}} {{quote(output)}}

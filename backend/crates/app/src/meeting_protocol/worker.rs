@@ -34,14 +34,34 @@ pub struct WorkerConfig {
     launcher: Arc<dyn Launcher>,
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct DockerWorkerOptions {
+    pub openrouter_transcription: bool,
+    pub keep_audio: bool,
+}
+
 impl WorkerConfig {
-    /// Use a provisioned user-owned directory outside git worktrees and the Chrome
-    /// seccomp profile from the meeting worker. Docker needs the locally built
-    /// prototype image and model volume. On Linux the worker runs as UID 1000.
+    /// Use local faster-whisper and discard the audio after successful transcription.
     pub fn docker(root: &Path, zone: Tz, seccomp: &Path) -> Result<Self> {
+        Self::docker_with_options(root, zone, seccomp, DockerWorkerOptions::default())
+    }
+
+    /// Provision a private directory outside git or under a linked worktree's ignored tmp/.
+    /// On Linux the worker runs as UID 1000 and needs write access to results/.
+    pub fn docker_with_options(
+        root: &Path,
+        zone: Tz,
+        seccomp: &Path,
+        options: DockerWorkerOptions,
+    ) -> Result<Self> {
         let root = root.canonicalize()?;
-        if !root.is_dir() || root.ancestors().any(|dir| dir.join(".git").exists()) {
-            return Err("meeting worker needs a private directory outside the repository".into());
+        let repo = root.ancestors().find(|dir| dir.join(".git").exists());
+        if !root.is_dir()
+            || repo.is_some_and(|dir| {
+                !dir.join(".git").is_file() || !root.starts_with(dir.join("tmp"))
+            })
+        {
+            return Err("meeting worker needs a private directory outside git or under linked worktree tmp/".into());
         }
         #[cfg(unix)]
         {
@@ -55,7 +75,7 @@ impl WorkerConfig {
         Ok(Self {
             root,
             zone,
-            launcher: Arc::new(docker::Docker::new(seccomp)?),
+            launcher: Arc::new(docker::Docker::new(seccomp, options)?),
         })
     }
 }

@@ -365,6 +365,19 @@ To record the meeting card, run
 `CYNOSURE_MODEL_RECORD`. Use a complete Cynosure meeting package with an end
 time before the shoot. A synthetic package in
 `backend/crates/app/tests/fixtures/meeting.json` shows the input format.
+
+For a local live meeting review, provision a fresh owner-only directory
+outside the repository or under a linked worktree's ignored `tmp/`. Save
+`join.json` there with `platform` (`telemost` or `mts-link`), `link`, `title`,
+and RFC 3339 `start` and `end` times. With the prototype meeting worker
+image built locally and OpenRouter's developer key in `OPENROUTER_API_KEY`,
+run `just join-meeting PRIVATE_DIR SECCOMP.json` using the worker's Chrome
+seccomp profile and the configured draft model. Approve the join in the
+loopback chat before the scheduled start, allowing for the five-minute undo
+window. For immediate operator approval, append `0 --approve` to the recipe.
+Have the organizer end the room for everyone. The worker
+sends the captured WAV to OpenRouter and saves it under `PRIVATE_DIR/results`.
+The meeting plugin publishes a complete package to the existing draft card.
 Press **демо: утро**, wait for the summary, then press **демо: протокол**.
 The demo clock shows the morning at 08:00 MSK and the draft at 08:05 MSK.
 

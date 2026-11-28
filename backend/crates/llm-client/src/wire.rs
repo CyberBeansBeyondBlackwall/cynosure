@@ -78,12 +78,11 @@ impl Assistant {
     }
 }
 
-fn choices(payload: &[u8]) -> Result<Vec<Choice>, ThinkError> {
-    let reply: Reply = serde_json::from_slice(payload).map_err(|_| ThinkError::InvalidResponse)?;
-    reply.into_choices()
-}
-
 impl Reply {
+    fn parse(payload: &[u8]) -> Result<Self, ThinkError> {
+        serde_json::from_slice(payload).map_err(|_| ThinkError::InvalidResponse)
+    }
+
     fn into_choices(self) -> Result<Vec<Choice>, ThinkError> {
         if self.error.is_some() {
             return Err(ThinkError::ProviderError);
@@ -96,7 +95,7 @@ pub(crate) fn content(stream: bool, body: &[u8]) -> Result<String, ThinkError> {
     if stream {
         return stream_content(body);
     }
-    let mut choices = choices(body)?;
+    let mut choices = Reply::parse(body)?.into_choices()?;
     let choice = only_choice(&mut choices)?;
     if choice.delta.is_some() {
         return Err(ThinkError::InvalidResponse);
@@ -133,20 +132,28 @@ fn stream_content(mut rest: &[u8]) -> Result<String, ThinkError> {
             done = true;
             continue;
         }
-        let mut choices = choices(payload.as_bytes())?;
+        let reply = Reply::parse(payload.as_bytes())?;
+        let has_usage = reply.usage.is_object();
+        let mut choices = reply.into_choices()?;
         if choices.is_empty() {
             continue; // Usage-only chunks carry no assistant choice.
         }
         let choice = only_choice(&mut choices)?;
-        if stopped
-            || choice.message.is_some()
-            || (choice.delta.is_none() && choice.finish_reason.is_none())
-        {
+        if choice.message.is_some() || (choice.delta.is_none() && choice.finish_reason.is_none()) {
             return Err(ThinkError::InvalidResponse);
         }
-        if let Some(delta) = choice.delta
-            && let Some(chunk) = delta.text()?
-        {
+        let chunk = choice.delta.map(Assistant::text).transpose()?.flatten();
+        if stopped {
+            // OpenRouter can repeat the terminal choice when it attaches usage.
+            if has_usage
+                && choice.finish_reason.as_deref() == Some("stop")
+                && chunk.as_deref().unwrap_or_default().is_empty()
+            {
+                continue;
+            }
+            return Err(ThinkError::InvalidResponse);
+        }
+        if let Some(chunk) = chunk {
             text.push_str(&chunk);
         }
         match choice.finish_reason.as_deref() {
