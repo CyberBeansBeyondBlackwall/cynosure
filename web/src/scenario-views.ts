@@ -18,7 +18,6 @@ const path = (revision: string): `/api/${string}` =>
 export const scenarioApi = {
   changes: () => request<ScenarioChange[]>("/api/workflows/changes"),
   detail: (revision: string) => request<ScenarioDetail>(path(revision)),
-  viewed: (revision: string) => request<void>(path(revision), {}),
 };
 
 // "change" is opened from the latest service line and offers a revert;

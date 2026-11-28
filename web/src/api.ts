@@ -10,7 +10,7 @@ import { apiPath, inTelegram } from "./web-context";
 
 export type Result<T> =
   | { ok: true; value: T; headers?: Headers }
-  | { ok: false; status: number; message: string };
+  | { ok: false; status: number; message: string; headers?: Headers };
 export const failure = (status: number, message: string): Result<never> => ({
   ok: false,
   status,
@@ -38,10 +38,13 @@ export async function request<T>(
     });
     if (!r.ok) {
       const error: Partial<ApiError> | null = await r.json().catch(() => null);
-      return failure(
-        r.status,
-        typeof error?.error === "string" ? error.error : `HTTP ${r.status}`,
-      );
+      return {
+        ok: false,
+        status: r.status,
+        message:
+          typeof error?.error === "string" ? error.error : `HTTP ${r.status}`,
+        headers: r.headers,
+      };
     }
     return {
       ok: true,

@@ -146,3 +146,12 @@ CREATE TABLE IF NOT EXISTS mail_ingestion_recovery_v1 (
     original_owner TEXT NOT NULL, run TEXT NOT NULL UNIQUE,
     settled INTEGER NOT NULL DEFAULT 0 CHECK (settled IN (0,1))
 ) STRICT;
+
+CREATE TABLE IF NOT EXISTS web_action_receipt (
+    id TEXT PRIMARY KEY,
+    fingerprint TEXT NOT NULL,
+    status INTEGER NOT NULL,
+    content_type TEXT,
+    body BLOB NOT NULL,
+    reported INTEGER NOT NULL
+);

@@ -15,8 +15,6 @@ import "./chat-todo.css";
 export const todoApi = {
   view: () => request<TodoView>("/api/todo"),
   letter: (id: string) => get<TodoLetter>("todo/letter", { id }),
-  update: (id: string, from: TodoStatus, to: TodoStatus) =>
-    request<void>("/api/todo", { id, from, to }),
 };
 
 export type TodoSheet =
@@ -35,6 +33,7 @@ type Actions = {
   sender: (row: TodoRow) => void;
   update: (row: TodoRow, to: TodoStatus) => void;
   busy: boolean;
+  status: (id: string) => string | undefined;
 };
 
 export function activeLabel(count: number) {
@@ -59,6 +58,7 @@ export const todoLink = (text: string, click: () => void, person = false) =>
 
 function rowView(row: TodoRow, a: Actions, mutable: boolean) {
   const { content, status } = row;
+  const saving = a.status(row.id);
   const text =
     content.kind === "mail"
       ? [
@@ -105,6 +105,9 @@ function rowView(row: TodoRow, a: Actions, mutable: boolean) {
     h("div.todo-body", [
       h("div.todo-text", text),
       h("small.todo-why", [row.carried, row.why].filter(Boolean).join(" · ")),
+      ...(saving
+        ? [h("small.muted", { attrs: { role: "status" } }, saving)]
+        : []),
     ]),
     // The drop button keeps its place in every state so ticking a row never rewraps it.
     ...(mutable

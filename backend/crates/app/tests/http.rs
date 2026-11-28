@@ -183,6 +183,80 @@ async fn assistant_name_is_validated_and_persists_for_the_selected_user() {
 }
 
 #[tokio::test]
+async fn action_id_replays_the_receipt_without_reapplying_the_write() {
+    let dir = scratch();
+    let db = storage(&dir, "actions.sqlite");
+    let route = "/api/assistant-name";
+    let action = uuid::Uuid::new_v4().to_string();
+    let send = |server: &Server, name: &str| {
+        server
+            .http
+            .post(format!("{}{route}", server.url))
+            .header("x-cynosure-action-id", &action)
+            .json(&json!({ "name": name }))
+            .send()
+    };
+    let server = Server::start(open(&db), dir.path().into()).await;
+    let (first, duplicate) = tokio::join!(send(&server, "Лада"), send(&server, "Лада"));
+    for response in [first.unwrap(), duplicate.unwrap()] {
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.json::<serde_json::Value>().await.unwrap(),
+            json!({ "name": "Лада" })
+        );
+    }
+    assert_eq!(
+        send(&server, "Другое содержимое").await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    assert!(
+        server
+            .post(route, &json!({ "name": "Мира" }))
+            .await
+            .status()
+            .is_success()
+    );
+    drop(server);
+
+    let server = Server::start(open(&db), dir.path().into()).await;
+    let replay = send(&server, "Лада").await.unwrap();
+    assert_eq!(
+        replay.json::<serde_json::Value>().await.unwrap(),
+        json!({ "name": "Лада" })
+    );
+    assert_eq!(
+        server
+            .get(route)
+            .await
+            .json::<serde_json::Value>()
+            .await
+            .unwrap(),
+        json!({ "name": "Мира" })
+    );
+
+    let invalid_id = uuid::Uuid::new_v4().to_string();
+    for _ in 0..2 {
+        let rejected = server
+            .http
+            .post(format!("{}{route}", server.url))
+            .header("x-cynosure-action-id", &invalid_id)
+            .json(&json!({ "name": "" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(rejected.headers()["x-cynosure-action-reported"], "1");
+    }
+    let history = server
+        .get("/api/chat")
+        .await
+        .json::<serde_json::Value>()
+        .await
+        .unwrap();
+    assert_eq!(history["messages"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn chat_send_retry_is_durable_and_outbox_writes_cannot_change_accounts() {
     let dir = scratch();
     let alice_db = storage(&dir, "alice.sqlite");

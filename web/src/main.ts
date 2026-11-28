@@ -10,6 +10,7 @@ import {
 } from "snabbdom";
 import { assistantAvatar } from "./assistant-identity";
 import { mountChat } from "./chat";
+import type { Outbox } from "./chat-outbox";
 import { demoAction } from "./live-morning";
 import { memoryView } from "./memory";
 import { initial, type Message, routeFromHash, update } from "./model";
@@ -33,12 +34,14 @@ let lastView: Parameters<typeof render> | undefined;
 function repaintDemo() {
   if (lastView) render(...lastView);
 }
+let demoOutbox: Outbox | undefined;
 const morningDemo = demoAction(
   "/api/debug/live-morning",
   "демо: утро",
   "собираю сводку…",
   "Не удалось запустить утро. Подробности в журнале сервера.",
   repaintDemo,
+  () => demoOutbox,
 );
 const meetingDemo = demoAction(
   "/api/debug/meeting-protocol",
@@ -46,6 +49,7 @@ const meetingDemo = demoAction(
   "готовлю черновик протокола…",
   "Не удалось подготовить протокол. Подробности в журнале сервера.",
   repaintDemo,
+  () => demoOutbox,
   morningDemo.done,
 );
 const demoActions = [morningDemo, meetingDemo];
@@ -195,6 +199,14 @@ function navigate() {
               "Светлая тема",
             ),
       telegram ?? undefined,
+      {
+        bind: (outbox) => {
+          demoOutbox = outbox;
+        },
+        settled: () => {
+          for (const action of demoActions) action.discover();
+        },
+      },
     );
   }
 }

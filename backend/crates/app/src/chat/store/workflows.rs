@@ -99,6 +99,7 @@ impl ChatStore {
                         state: DecisionState::Pending,
                         undoable: false,
         change_until: None,
+        respond_by: None,
             receipt: None,
         editable: None,
             repeats: None,

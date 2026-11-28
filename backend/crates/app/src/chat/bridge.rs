@@ -380,6 +380,7 @@ async fn new_pages(
                     || crate::host::is_local_notice(&request.node)
                     || request.node == crate::meeting_protocol::join_node()
                     || request.node == crate::meeting_protocol::mail_node();
+                let respond_by = inbox::response_deadline(&request);
                 let approval = inbox::present_approval(request)?;
                 let title = if is_review {
                     "Подтвердить запрос по письму"
@@ -417,6 +418,7 @@ async fn new_pages(
                 };
                 let mut page = page(DecisionKind::ExactApproval, card);
                 page.editable = editable.then_some(true);
+                page.respond_by = respond_by;
                 if is_mail && let Some(card) = host.mail_card(&invocation).await? {
                     card.apply(&mut page);
                 }
@@ -556,6 +558,7 @@ fn page(kind: DecisionKind, card: DecisionCard) -> DecisionPage {
         state: DecisionState::Pending,
         undoable: false,
         change_until: None,
+        respond_by: None,
         receipt: None,
         editable: None,
         repeats: None,

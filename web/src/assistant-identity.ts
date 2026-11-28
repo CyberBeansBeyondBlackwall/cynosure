@@ -1,5 +1,6 @@
 import { h } from "snabbdom";
 import { request } from "./api";
+import { entryStatus, type Outbox } from "./chat-outbox";
 import { alert, muted } from "./ui";
 import { inTelegram } from "./web-context";
 
@@ -22,38 +23,57 @@ type Name = { name: string };
 export function assistantIdentity(
   repaint: () => void,
   headers: () => Record<string, string>,
+  outbox: () => Outbox | undefined,
 ) {
   let name = defaultAssistantName;
   let loaded = false;
-  let pending = false;
+  let loading = false;
   let draft: string | undefined;
   let error: string | undefined;
-
-  async function update(next?: string) {
-    if (pending) return;
-    pending = true;
-    error = undefined;
-    repaint();
-    const result = await request<Name>(
-      endpoint,
-      next === undefined ? undefined : { name: next },
-      { headers: headers(), signal: AbortSignal.timeout(10_000) },
-    );
-    pending = false;
+  let version = 0;
+  const entry = () => outbox()?.latest("name");
+  const shown = () => {
+    const action = entry();
+    return action?.kind === "name" && !action.failed ? action.body.name : name;
+  };
+  async function refresh() {
+    if (loading) return;
+    const read = version;
+    loading = true;
+    const result = await request<Name>(endpoint, undefined, {
+      headers: headers(),
+      signal: AbortSignal.timeout(10_000),
+    });
+    loading = false;
+    if (read !== version) return;
     if (result.ok) {
       name = result.value.name;
       loaded = true;
-      if (next !== undefined || draft?.trim() === name) draft = undefined;
+      error = undefined;
     } else {
       error = result.message;
     }
     repaint();
   }
+  async function save(next: string) {
+    if (await outbox()?.enqueue({ kind: "name", body: { name: next } })) {
+      draft = undefined;
+      repaint();
+    }
+  }
 
   return {
-    name: () => name,
-    refresh: () => update(),
+    name: shown,
+    refresh,
+    saved(next: string) {
+      version++;
+      name = next;
+      loaded = true;
+    },
     editor: () => {
+      const action = entry();
+      const pending = Boolean(action && !action.failed);
+      const status = action && entryStatus(action);
       if (!loaded)
         return error
           ? [
@@ -62,7 +82,7 @@ export function assistantIdentity(
                 "button",
                 {
                   attrs: { type: "button" },
-                  on: { click: () => void update() },
+                  on: { click: () => void refresh() },
                 },
                 "Повторить загрузку имени",
               ),
@@ -74,7 +94,7 @@ export function assistantIdentity(
         !next ||
         [...next].length > 40 ||
         /[\p{Cc}\u2028\u2029]/u.test(next) ||
-        next === name;
+        next === shown();
       return [
         h(
           "form.assistant-name-form",
@@ -82,7 +102,7 @@ export function assistantIdentity(
             on: {
               submit: (event: Event) => {
                 event.preventDefault();
-                if (!pending && !invalid) void update(next);
+                if (!pending && !invalid) void save(next);
               },
             },
           },
@@ -90,7 +110,7 @@ export function assistantIdentity(
             h("label", { attrs: { for: "assistant-name" } }, "Имя ассистента"),
             h("input#assistant-name", {
               attrs: { type: "text", autocomplete: "off", readonly: pending },
-              props: { value: draft ?? name },
+              props: { value: pending ? shown() : (draft ?? shown()) },
               on: {
                 input: (event: Event) => {
                   draft = (event.target as HTMLInputElement).value;
@@ -105,7 +125,9 @@ export function assistantIdentity(
             ),
           ],
         ),
-        ...(error ? [alert(error)] : []),
+        ...(status
+          ? [h("p.muted.action-status", { attrs: { role: "status" } }, status)]
+          : []),
       ];
     },
   };

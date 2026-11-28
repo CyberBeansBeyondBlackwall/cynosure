@@ -13,7 +13,7 @@ test.use({
 // These scenarios share a server. The offline cases must run before the
 // walkthrough approves the seeded card.
 const queued = "Отправится при подключении";
-const conflict = "Ответ не подтверждён: карточка уже изменилась.";
+const conflict = "Карточка уже изменилась. Проверьте её и выберите снова.";
 
 async function history(page: Page): Promise<ChatHistory> {
   const response = await page.request.get("/api/chat");
@@ -66,8 +66,8 @@ for (const theme of ["dark", "light"]) {
     await send(reply);
     await card.getByRole("button", { name: "Да", exact: true }).click();
     await expect(card.getByText(queued)).toBeVisible();
-    await expect(card).toHaveAttribute("data-state", "pending");
-    await expect(card.locator(".chat-outcome")).toHaveCount(0);
+    await expect(card).toHaveAttribute("data-state", "approved");
+    await expect(card.locator(".chat-outcome")).toContainText(/в \d{2}:\d{2}/);
     await card.scrollIntoViewIfNeeded();
     await captureOffline(page, theme, "queued");
 
@@ -105,7 +105,9 @@ for (const theme of ["dark", "light"]) {
     await context.setOffline(false);
     await stale;
     await expect(page.getByText(queued)).toHaveCount(0);
-    expect(writes).toEqual([reply, "decision", messageText]);
+    await expect
+      .poll(() => writes.slice())
+      .toEqual([reply, "decision", messageText]);
     expect(replayed).toEqual({ target, answer: "yes" });
     await expect(card.getByText(conflict)).toBeVisible();
     await expect(card.locator(".chat-draft-text").first()).toHaveText(edited);
@@ -143,6 +145,8 @@ async function capture(page: Page, card: Locator, phase: string) {
 test("chat decisions use the real owners, preserve replies, refresh a stale tab, and keep Memory separate", async ({
   page,
   context,
+  browser,
+  baseURL,
 }) => {
   const initial = async () => {
     const history: ChatHistory = await (
@@ -160,7 +164,12 @@ test("chat decisions use the real owners, preserve replies, refresh a stale tab,
   const approval = links.find((p) => p.kind === "exact_approval");
   if (!tag || !approval) throw new Error("Missing seeded decisions");
   const block = (id: string) => page.locator(`[data-message="${id}"]`);
-  const stale = await context.newPage();
+  // A second device has its own outbox and can still submit a stale version.
+  const staleContext = await browser.newContext({
+    baseURL,
+    viewport: { width: 390, height: 844 },
+  });
+  const stale = await staleContext.newPage();
   await stale.route("**/api/chat/events?*", (r) => r.abort());
   await stale.goto(href(tag));
   await expect(
@@ -184,22 +193,26 @@ test("chat decisions use the real owners, preserve replies, refresh a stale tab,
       .getByRole("img", { name: /^(доставлено|прочитано)$/ }),
   ).toBeVisible();
   await quote.click();
+  const approved = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/chat/decisions") &&
+      response.status() === 204,
+  );
   await block(tag.message)
     .getByRole("button", { name: "Да", exact: true })
     .click();
   await expect(block(tag.message).getByText("Одобрено")).toBeVisible();
+  await approved;
   await stale
     .locator(`[data-page="${tag.page}"]`)
     .getByRole("button", { name: "Нет", exact: true })
     .click();
-  await expect(stale.locator(".chat-queue-status")).toHaveText(
-    "Ответ не подтверждён: карточка уже изменилась.",
-  );
+  await expect(stale.locator(".chat-queue-status")).toHaveText(conflict);
   await expect(stale.getByText("Одобрено")).toBeVisible();
   await expect(
     stale.getByRole("button", { name: "отменить", exact: true }),
   ).toHaveCount(0);
-  await stale.close();
+  await staleContext.close();
 
   const live = await context.newPage();
   await live.goto(href(approval));

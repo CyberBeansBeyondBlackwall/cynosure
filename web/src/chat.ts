@@ -6,7 +6,6 @@ import type {
   ChatAnswer,
   ChatChange,
   ChatDay,
-  ChatDecisionRevision,
   ChatLink,
   ChatMessage,
   DecisionPage,
@@ -20,7 +19,7 @@ import type {
   TodoView,
   WorkflowRuleUpdate,
 } from "../generated/api";
-import type { Result } from "./api";
+import { failure, type Result, request } from "./api";
 import {
   activityLabels,
   assistantAvatar,
@@ -69,9 +68,11 @@ import { openDecisionGroups } from "./chat-decisions";
 import { chatIcon, chatTicks } from "./chat-icon";
 import {
   accountHeaders,
+  actionHeader,
   chatOutbox,
   type Entry,
   entryStatus,
+  type Outbox,
   rememberedScope,
   rememberScope,
   scopeHeader,
@@ -115,8 +116,6 @@ type PreferenceSheet = {
   section: ProfileSection;
   rule?: number;
   draft?: string;
-  error?: string;
-  stale?: boolean;
 };
 type Sheet =
   | PreferenceSheet
@@ -148,6 +147,7 @@ export function mountChat(
     link: ChatLink | null;
     setBack: (handler: (() => void) | null) => void;
   },
+  demo?: { bind: (outbox?: Outbox) => void; settled: () => void },
 ) {
   const log = chatLog();
   let zone: string | undefined;
@@ -193,8 +193,6 @@ export function mountChat(
       }
     }
   }
-  const reading = new Set<string>();
-  const deciding = new Set<string>();
   let openedFrom: HTMLElement | null = null;
   let sheet: Sheet | null = null;
   const stack = sheetStack<Sheet>();
@@ -204,14 +202,11 @@ export function mountChat(
   const titleElement = () =>
     document.querySelector<HTMLElement>("#chat-sheet-title");
   let preferences: Result<AssistantProfile> | undefined;
-  let preferencesBusy = false;
   let preferencesRead = 0;
   const preferenceNotices = new Map<string, ProfileSection | null>();
 
   async function refreshPreferences() {
     const read = ++preferencesRead;
-    preferences = undefined;
-    render();
     const result = await profileApi.get();
     if (!active || read !== preferencesRead) return;
     preferences = result;
@@ -238,54 +233,80 @@ export function mountChat(
     open: PreferenceSheet,
     action: ProfileAction,
   ) {
-    if (preferencesBusy || open.stale || sheet !== open || !preferences?.ok)
-      return;
-    preferencesBusy = true;
-    open.error = undefined;
-    const expected = preferences.value[open.section].revision;
-    render();
-    const result = await profileApi.update(open.section, expected, action);
-    if (!active) return;
-    preferencesBusy = false;
-    if (result.ok) {
-      preferences = result;
-      backSheet();
-    } else {
-      open.stale = result.status === 409;
-      open.error = open.stale
-        ? "Настройки уже изменились. Скопируйте черновик, если хотите его сохранить, затем загрузите текущую версию."
-        : result.message;
-      render();
+    const key = `preference:${open.section}`;
+    if (pending(key) || sheet !== open || !preferences?.ok) return;
+    const base = preferences.value[open.section];
+    const preview =
+      action.action === "save"
+        ? action.text
+        : base.history_text?.[action.commit];
+    if (
+      await outbox?.enqueue({
+        kind: "preference",
+        body: { section: open.section, expected: base.revision, ...action },
+        preview,
+      })
+    ) {
+      open.draft = undefined;
+      if (sheet === open) backSheet();
     }
   }
-  function reloadPreferences() {
-    // A rule's line number may now refer to a different rule.
-    stack.discard((page) => page.kind === "assistant-preference");
-    backSheet();
-    void refreshPreferences();
+  function shownPreferences() {
+    if (!preferences?.ok) return preferences;
+    const value = { ...preferences.value };
+    for (const section of ["instructions", "rules"] as const) {
+      const entry = pending(`preference:${section}`);
+      if (entry?.kind === "preference" && entry.preview !== undefined)
+        value[section] = {
+          ...value[section],
+          text: entry.preview,
+          revision: null,
+        };
+    }
+    return { ok: true as const, value };
+  }
+  function shownPreferencesValue(section: ProfileSection) {
+    const visible = shownPreferences();
+    return visible?.ok ? visible.value[section] : undefined;
   }
   let todos: TodoView | undefined;
   let todoError: string | null = null;
-  let todoBusy = false;
   let todoRead = 0;
-  async function refreshTodos() {
+  async function refreshTodos(quiet = false) {
     const revision = ++todoRead;
     const result = await todoApi.view();
-    if (!active || revision !== todoRead) return;
+    if (!active || revision !== todoRead) return result;
     if (result.ok) todos = result.value;
-    todoError = result.ok ? null : result.message;
+    if (result.ok || !quiet) todoError = result.ok ? null : result.message;
     render();
+    return result;
   }
-  async function updateTodo(row: TodoRow, status: TodoStatus) {
-    if (todoBusy) return;
-    todoBusy = true;
-    render();
-    const result = await todoApi.update(row.id, row.status, status);
-    await refreshTodos();
-    if (!active) return;
-    todoBusy = false;
-    if (!result.ok) todoError = result.message;
-    render();
+  function shownTodos(): TodoView | undefined {
+    if (!todos) return undefined;
+    const show = (row: TodoRow) => {
+      const entry = pending(`todo:${row.id}`);
+      return entry?.kind === "todo" ? { ...row, status: entry.body.to } : row;
+    };
+    const mail = todos.mail.map(show);
+    const actions = todos.actions.map(show);
+    return {
+      ...todos,
+      mail,
+      actions,
+      monday: todos.monday.map(show),
+      active: [...mail, ...actions].filter((row) => row.status === "open")
+        .length,
+    };
+  }
+  function updateTodo(row: TodoRow, status: TodoStatus) {
+    const previous = pending(`todo:${row.id}`);
+    void outbox?.enqueue({
+      kind: "todo",
+      after: previous?.id,
+      body: { id: row.id, from: row.status, to: status },
+      label:
+        row.content.kind === "mail" ? row.content.subject : row.content.title,
+    });
   }
   function pushSheet(next: Sheet) {
     if (sheet) stack.push(sheet, titleElement()?.textContent ?? "Назад");
@@ -300,9 +321,9 @@ export function mountChat(
     return {
       show: (row: TodoRow) => void showTodoDetail(row, message),
       sender: todoSender,
-      update: (row: TodoRow, status: TodoStatus) =>
-        void updateTodo(row, status),
-      busy: todoBusy,
+      update: updateTodo,
+      busy: !outbox,
+      status: (id: string) => actionStatus(`todo:${id}`),
     };
   }
   async function showTodoDetail(row: TodoRow, message: string) {
@@ -326,7 +347,8 @@ export function mountChat(
     if (active && sheet === open) render();
   }
   function taskWidget(id: string, summary?: MorningSummary) {
-    const selected = todos && morningTodos(todos, summary);
+    const visible = shownTodos();
+    const selected = visible && morningTodos(visible, summary);
     const widget = todoWidget(
       selected?.view,
       todoActions(id),
@@ -349,21 +371,17 @@ export function mountChat(
   }
   let rule: AutomationRule | null = null;
   let ruleError: string | null = null;
-  let ruleBusy = false;
   let scenarios: ScenarioChange[] | undefined;
   let scenarioError: string | null = null;
-  const scenarioReading = new Set<string>();
   const scenarioDetailsByRevision = new Map<string, Result<ScenarioDetail>>();
-  const scenarioLoading = new Set<string>();
-  let refreshingScenarios: Promise<void> | undefined;
+  const scenarioLoading = new Map<string, Promise<Result<ScenarioDetail>>>();
+  let refreshingScenarios: ReturnType<typeof scenarioApi.changes> | undefined;
   const latestScenario = (name: string) =>
     scenarios?.find((c) => c.latest && c.name === name);
   const unseenScenario = () =>
     scenarios
-      ?.filter((c) => !c.viewed && !scenarioReading.has(c.revision))
+      ?.filter((c) => !c.viewed && !pending(`viewed:${c.revision}`))
       .at(-1);
-  let workflowError: string | null = null;
-  let workflowBusy = false;
   const ruleLinks = new Map<string, number[]>();
   const loadingLinks = new Set<string>();
   let stream: EventSource | undefined;
@@ -378,10 +396,28 @@ export function mountChat(
   let ready = false;
   let loading = false;
   let scope: string | null = null;
-  const identity = assistantIdentity(render, () =>
-    scope ? accountHeaders(scope) : {},
+  let outbox: Outbox | undefined;
+  const pending = (key: string) => {
+    const entry = outbox?.latest(key);
+    return entry?.failed ? undefined : entry;
+  };
+  const actionStatus = (key: string) => {
+    const entry = outbox?.latest(key);
+    return entry && entryStatus(entry);
+  };
+  const statusLine = (key: string) => {
+    const status = actionStatus(key);
+    return status
+      ? h("p.muted.action-status", { attrs: { role: "status" } }, status)
+      : null;
+  };
+  const identity = assistantIdentity(
+    render,
+    () => (scope ? accountHeaders(scope) : {}),
+    () => outbox,
   );
-  let outbox: ReturnType<typeof chatOutbox> | undefined;
+  const isUnread = (message: ChatMessage) =>
+    unread(message) && !pending(`read:${message.id}`);
   const interactiveOffers = new Set<string>();
   let backlogError: string | null = null;
   let error: string | null = null;
@@ -418,7 +454,9 @@ export function mountChat(
   }
   function firstPending() {
     for (const message of log.ordered()) {
-      const page = pages(message.body).find((p) => p.state === "pending");
+      const page = pages(message.body)
+        .map(shownDecision)
+        .find((p) => p.state === "pending");
       if (page) return { message: message.id, page: page.id };
     }
     return null;
@@ -471,7 +509,7 @@ export function mountChat(
             .dataset;
           if (scenarioUnseen) void viewScenario(scenarioUnseen);
           const message = id && log.get(id);
-          if (message && unread(message)) void markRead(message.id);
+          if (message && isUnread(message)) void markRead(message.id);
         }
         if (chipsChanged) render();
       },
@@ -485,16 +523,9 @@ export function mountChat(
       observer.observe(decisionTitle);
     if (taskTitle && seenTasks !== todos) observer.observe(taskTitle);
   }
-  async function markRead(id: string) {
-    if (reading.has(id)) return;
-    reading.add(id);
-    const through = log.cursor;
-    const r = await chatApi.read(id);
-    reading.delete(id);
-    if (r.ok) {
-      log.put(r.value, through);
-      render();
-    }
+  function markRead(id: string) {
+    if (!outbox?.latest(`read:${id}`))
+      void outbox?.enqueue({ kind: "read", message: id });
   }
   function connect(cursor: string) {
     log.start(cursor);
@@ -548,8 +579,8 @@ export function mountChat(
         error = message ?? "Не удалось сохранить очередь на этом устройстве.";
         render();
       },
-      !telegram,
     );
+    demo?.bind(outbox);
   }
   function accountChanged() {
     outbox?.close();
@@ -557,41 +588,151 @@ export function mountChat(
     // Drop all in-memory views before opening the current account.
     location.reload();
   }
-  async function deliver(entry: Entry) {
+  function syncFailure(read: { status: number; message: string }) {
+    return read.status === 401 || read.status === 412
+      ? failure(read.status, read.message)
+      : failure(0, read.message);
+  }
+  async function deliver(entry: Entry): Promise<Result<unknown>> {
     const through = log.cursor;
     const headers = accountHeaders(scope ?? "");
-    const options = { headers, signal: AbortSignal.timeout(12_000) };
-    if (entry.kind === "message") {
-      const follow = atEnd();
-      const result = await chatApi.send(entry.body, {
-        ...options,
-        headers: { ...headers, "x-cynosure-send-id": entry.id },
+    const post = <T>(
+      path: `/api/${string}`,
+      body: object,
+      extra?: Record<string, string>,
+    ) =>
+      request<T>(path, body, {
+        headers: { ...headers, [actionHeader]: entry.id, ...extra },
+        signal: AbortSignal.timeout(12_000),
       });
-      if (active && result.ok) {
-        log.put(result.value, through);
-        render();
-        if (follow) end();
+    switch (entry.kind) {
+      case "message": {
+        const follow = atEnd();
+        const result = await post<ChatMessage>("/api/chat", entry.body, {
+          "x-cynosure-send-id": entry.id,
+        });
+        if (active && result.ok) {
+          log.put(result.value, through);
+          if (follow) requestAnimationFrame(end);
+        }
+        return result;
       }
-      return result;
+      case "decision":
+      case "revise":
+      case "undo": {
+        const target = entry.kind === "undo" ? entry.body : entry.body.target;
+        const path =
+          entry.kind === "undo"
+            ? "/api/chat/decisions/undo"
+            : entry.kind === "revise"
+              ? "/api/chat/decisions/revise"
+              : "/api/chat/decisions";
+        const link = { message: target.message, page: target.page };
+        const result = await post(path, entry.body);
+        if (!active) return result;
+        if (result.ok || result.status === 409 || result.status === 404) {
+          const cursor = log.cursor;
+          const fresh = await chatApi.message(link, {
+            headers,
+            signal: AbortSignal.timeout(5000),
+          });
+          if (active && fresh.ok) log.put(fresh.value, cursor);
+          if (!fresh.ok && fresh.status !== 404) return syncFailure(fresh);
+        }
+        if (
+          entry.kind === "decision" &&
+          interactiveOffers.delete(target.page) &&
+          result.ok
+        )
+          void showOffer(link);
+        return result;
+      }
+      case "read": {
+        const result = await post<ChatMessage>(
+          `/api/chat/messages/${encodeURIComponent(entry.message)}/read`,
+          {},
+        );
+        if (active && result.ok) log.put(result.value, through);
+        return result;
+      }
+      case "todo": {
+        const result = await post("/api/todo", entry.body);
+        if (result.ok || result.status === 409) {
+          const fresh = await refreshTodos(true);
+          if (!fresh.ok) return syncFailure(fresh);
+        }
+        return result;
+      }
+      case "viewed": {
+        const result = await post(
+          `/api/workflows/changes/${encodeURIComponent(entry.revision)}`,
+          {},
+        );
+        if (active && result.ok)
+          scenarios = scenarios?.map((change) =>
+            change.revision === entry.revision
+              ? { ...change, viewed: true }
+              : change,
+          );
+        return result;
+      }
+      case "workflow": {
+        const result = await post("/api/workflows/rules", entry.body);
+        if (result.ok || result.status === 409) {
+          await refreshingScenarios;
+          const fresh = await refreshScenarios();
+          if (!fresh.ok) return syncFailure(fresh);
+          const revision = latestScenario(entry.body.name)?.revision;
+          if (
+            revision &&
+            sheet?.kind === "scenario" &&
+            sheet.name === entry.body.name
+          ) {
+            const detail = await loadScenarioDetail(revision);
+            if (!detail.ok && detail.status !== 404) return syncFailure(detail);
+          }
+        }
+        return result;
+      }
+      case "automation": {
+        const result = await post<AutomationRule>(
+          "/api/chat/automation",
+          entry.body,
+        );
+        if (active && result.ok) rule = result.value;
+        if (!result.ok && result.status === 409) await refreshRule();
+        return result;
+      }
+      case "name": {
+        const result = await post<{ name: string }>(
+          "/api/assistant-name",
+          entry.body,
+        );
+        if (active && result.ok) identity.saved(result.value.name);
+        return result;
+      }
+      case "preference": {
+        const result = await post<AssistantProfile>(
+          "/api/assistant-profile",
+          entry.body,
+        );
+        if (active && result.ok) {
+          preferencesRead++;
+          preferences = result;
+        }
+        if (!result.ok && result.status === 409) await refreshPreferences();
+        return result;
+      }
+      case "demo": {
+        const result = await post(
+          entry.path,
+          {},
+          { "x-cynosure-live-morning": "start" },
+        );
+        if (result.ok) demo?.settled();
+        return result;
+      }
     }
-    const { target } = entry.body;
-    const link = { message: target.message, page: target.page };
-    const result = await chatApi.decide(entry.body, options);
-    if (!active) return result;
-    if (!result.ok) interactiveOffers.delete(target.page);
-    if (result.ok || result.status === 409) {
-      // Even on conflict, fetch the whole current message. The stable page
-      // may have moved; never substitute its new revision into this write.
-      const cursor = log.cursor;
-      const fresh = await chatApi.message(link, {
-        headers,
-        signal: AbortSignal.timeout(5000),
-      });
-      if (active && fresh.ok) log.put(fresh.value, cursor);
-    }
-    if (result.ok && interactiveOffers.delete(target.page))
-      void showOffer(link);
-    return result;
   }
   async function showOffer(link: ChatLink) {
     const offer = await chatApi.offer(link);
@@ -653,7 +794,7 @@ export function mountChat(
       await refreshScenarios();
       const target = entryLink && (await resolveLink(entryLink));
       if (!active) return;
-      const first = log.ordered().find(unread);
+      const first = log.ordered().find(isUnread);
       ready = true;
       if (target) jump(target);
       else if (first) jump({ message: first.id, page: null });
@@ -678,53 +819,100 @@ export function mountChat(
     render();
     if (!offline) void load();
   }
+  function shownDecision(page: DecisionPage): DecisionPage {
+    const entry = pending(`decision:${page.id}`);
+    if (!entry) return page;
+    if (
+      entry.kind === "decision" &&
+      entry.body.target.revision === page.revision
+    ) {
+      return {
+        ...page,
+        state: entry.body.answer === "yes" ? "approved" : "rejected",
+        change_until: entry.due,
+        // Older cards have no authored phrase. Show the grace estimate while
+        // the answer is in the queue, then let the server's card take over.
+        card:
+          entry.due !== undefined && !page.card.yes_outcome
+            ? {
+                ...page.card,
+                yes_outcome:
+                  page.card.yes_label === "Отправить" ? "Отправлю" : "Выполню",
+              }
+            : page.card,
+      };
+    }
+    if (
+      entry.kind === "revise" &&
+      (entry.body.target.revision === page.revision ||
+        (entry.after && entry.body.target.revision === page.revision + 1))
+    ) {
+      const { body } = entry;
+      const draft = page.card.draft;
+      return {
+        ...page,
+        state: "pending",
+        change_until: undefined,
+        receipt: undefined,
+        ...(body.action === "edit" && draft
+          ? {
+              card: { ...page.card, draft: { ...draft, text: body.text } },
+              previous_drafts: [...page.previous_drafts, draft],
+            }
+          : {}),
+      };
+    }
+    return entry.kind === "undo" && entry.body.revision === page.revision
+      ? { ...page, state: "pending", undoable: false }
+      : page;
+  }
   async function answer(
     message: ChatMessage,
     page: DecisionPage,
     answer: ChatAnswer | "undo" | "reopen" | { text: string },
   ) {
-    if (deciding.has(page.id)) return;
-    deciding.add(page.id);
-    error = null;
-    render();
+    if (!outbox) return;
+    const current = pending(`decision:${page.id}`);
+    const after =
+      answer === "reopen" &&
+      current?.kind === "decision" &&
+      current.due !== undefined
+        ? current
+        : undefined;
+    if (current && !after) return;
+    const open = sheet;
     const target = {
       message: message.id,
       page: page.id,
-      revision: page.revision,
+      revision: after ? after.body.target.revision + 1 : page.revision,
     };
     if (answer === "yes" || answer === "no") {
       if (!offline && navigator.onLine) interactiveOffers.add(page.id);
-      const saved = await outbox?.enqueue({
-        kind: "decision",
-        body: { target, answer },
-      });
-      if (!saved) interactiveOffers.delete(page.id);
-      deciding.delete(page.id);
-      render();
+      const due =
+        page.kind === "exact_approval"
+          ? Math.min(now() + 5 * 60_000, page.respond_by ?? Infinity)
+          : undefined;
+      if (
+        !(await outbox.enqueue({
+          kind: "decision",
+          body: { target, answer },
+          due,
+        }))
+      )
+        interactiveOffers.delete(page.id);
       return;
     }
-    const revision: ChatDecisionRevision | null =
-      answer === "reopen"
-        ? { action: "reopen", target }
-        : typeof answer === "object"
-          ? { action: "edit", target, text: answer.text }
-          : null;
-    const r = revision
-      ? await chatApi.revise(revision)
-      : await chatApi.undo(target);
-    if (!active) return;
-    const through = log.cursor;
-    // Never infer a decision (or an external effect) from the POST. A stale
-    // tab fetches the entire current message, including other pages.
-    const fresh = await chatApi.message({ message: message.id, page: page.id });
-    if (fresh.ok) log.put(fresh.value, through);
-    if (!r.ok)
-      error = r.status === 409 ? "Карточка уже изменилась." : r.message;
-    if (!fresh.ok) error = fresh.message;
-    deciding.delete(page.id);
-    render();
-    if (r.ok && typeof answer === "object" && sheet?.kind === "decision-edit")
-      dismiss();
+    const saved = await (answer === "undo"
+      ? outbox.enqueue({ kind: "undo", body: target })
+      : outbox.enqueue({
+          kind: "revise",
+          after: after?.id,
+          body:
+            answer === "reopen"
+              ? { action: "reopen", target }
+              : { action: "edit", target, text: answer.text },
+        }));
+    if (saved && typeof answer === "object" && sheet === open) dismiss();
   }
   function discuss(link: ChatLink) {
     reply = link;
@@ -779,7 +967,7 @@ export function mountChat(
   const gestures = sheetGestures(requestDismiss);
   function requestDismiss() {
     if (sheet?.kind === "offer") void saveRule("ask");
-    else if (!ruleBusy && !preferencesBusy) dismiss();
+    else dismiss();
   }
   async function refreshRule() {
     const fresh = await chatApi.automation();
@@ -788,17 +976,21 @@ export function mountChat(
     ruleError = fresh.ok ? null : fresh.message;
     render();
   }
-  async function loadScenarioDetail(revision: string) {
-    if (scenarioLoading.has(revision)) return;
-    scenarioLoading.add(revision);
-    const result = await scenarioApi.detail(revision);
-    scenarioLoading.delete(revision);
-    if (!active) return;
-    scenarioDetailsByRevision.set(revision, result);
-    render();
+  function loadScenarioDetail(revision: string) {
+    const loading = scenarioLoading.get(revision);
+    if (loading) return loading;
+    const request = scenarioApi.detail(revision).then((result) => {
+      scenarioLoading.delete(revision);
+      if (active) {
+        scenarioDetailsByRevision.set(revision, result);
+        render();
+      }
+      return result;
+    });
+    scenarioLoading.set(revision, request);
+    return request;
   }
   function openScenario(name: string, mode: ScenarioSheet["mode"] = "flow") {
-    workflowError = null;
     const revision = latestScenario(name)?.revision;
     if (revision) void loadScenarioDetail(revision);
     pushSheet({ kind: "scenario", name, mode });
@@ -806,14 +998,14 @@ export function mountChat(
   function refreshScenarios() {
     refreshingScenarios ??= (async () => {
       const result = await scenarioApi.changes();
-      if (!active) return;
+      if (!active) return result;
       const nextError = result.ok ? null : result.message;
       const changed =
         scenarioError !== nextError ||
         (result.ok &&
           JSON.stringify(result.value) !== JSON.stringify(scenarios));
       scenarioError = nextError;
-      if (!changed) return;
+      if (!changed) return result;
       const wasAtEnd = atEnd();
       if (result.ok) scenarios = result.value;
       if (sheet?.kind === "scenario") {
@@ -823,43 +1015,40 @@ export function mountChat(
       }
       render();
       if (wasAtEnd && !sheet) end();
+      return result;
     })().finally(() => {
       refreshingScenarios = undefined;
     });
     return refreshingScenarios;
   }
-  async function viewScenario(revision: string) {
+  function viewScenario(revision: string) {
     if (
-      scenarioReading.has(revision) ||
-      scenarios?.find((c) => c.revision === revision)?.viewed
+      outbox?.latest(`viewed:${revision}`) ||
+      scenarios?.find((change) => change.revision === revision)?.viewed
     )
       return;
-    scenarioReading.add(revision);
-    const result = await scenarioApi.viewed(revision);
-    scenarioReading.delete(revision);
-    if (!active || !result.ok) return;
-    scenarios = scenarios?.map((c) =>
-      c.revision === revision ? { ...c, viewed: true } : c,
-    );
-    render();
+    void outbox?.enqueue({ kind: "viewed", revision });
   }
   function jumpScenario(change: ScenarioChange) {
     document
       .getElementById(`scenario-${change.revision}`)
       ?.scrollIntoView({ block: "center" });
-    void viewScenario(change.revision);
+    viewScenario(change.revision);
   }
-  async function updateWorkflow(update: WorkflowRuleUpdate) {
-    if (workflowBusy) return;
-    workflowBusy = true;
-    render();
-    const saved = await chatApi.updateWorkflowRule(update);
-    await refreshingScenarios;
-    await refreshScenarios();
-    if (!active) return;
-    workflowBusy = false;
-    if (!saved.ok) workflowError = saved.message;
-    render();
+  function updateWorkflow(body: WorkflowRuleUpdate) {
+    if (pending(`workflow:${body.name}`)) return;
+    const details = scenarioDetailsByRevision.get(body.revision);
+    if (!details?.ok) return;
+    const { current, prior } = details.value;
+    const preview = {
+      ...details.value,
+      current:
+        body.action === "revert"
+          ? (prior ?? { enabled: false, graph: null })
+          : { ...current, enabled: false },
+      prior: current,
+    };
+    void outbox?.enqueue({ kind: "workflow", body, preview });
   }
   function openRule(kind: "assistant" | "edit-rule") {
     ruleError = null;
@@ -872,11 +1061,12 @@ export function mountChat(
     }
   }
   async function saveRule(mode: AutomationMode) {
-    if (ruleBusy) return;
-    const update =
-      sheet?.kind === "offer"
-        ? { kind: "offer" as const, target: sheet.target, mode }
-        : sheet?.kind === "edit-rule" && rule
+    if (pending("automation")) return;
+    const open = sheet;
+    const body =
+      open?.kind === "offer"
+        ? { kind: "offer" as const, target: open.target, mode }
+        : open?.kind === "edit-rule" && rule
           ? {
               kind: "edit" as const,
               case: rule.case,
@@ -884,27 +1074,12 @@ export function mountChat(
               mode,
             }
           : null;
-    if (!update) return;
-    ruleBusy = true;
-    ruleError = null;
-    render();
-    const saved = await chatApi.updateRule(update);
-    if (!active) return;
-    ruleBusy = false;
-    if (saved.ok) {
-      rule = saved.value;
+    if (
+      body &&
+      (await outbox?.enqueue({ kind: "automation", body })) &&
+      sheet === open
+    )
       dismiss();
-    } else if (saved.status === 409) {
-      if (update.kind === "offer") dismiss();
-      else {
-        await refreshRule();
-        ruleError = "Правило уже изменилось. Проверьте текущий выбор.";
-        render();
-      }
-    } else {
-      ruleError = saved.message;
-      render();
-    }
   }
   async function loadRuleLinks(id: string) {
     if (ruleLinks.has(id) || loadingLinks.has(id)) return;
@@ -992,7 +1167,10 @@ export function mountChat(
           ),
           h("textarea#decision-text.chat-decision-text", {
             props: { value: open.text },
-            attrs: { rows: 6, disabled: deciding.has(open.page.id) },
+            attrs: {
+              rows: 6,
+              disabled: Boolean(pending(`decision:${open.page.id}`)),
+            },
             on: {
               input: (ev) => {
                 open.text = (ev.target as HTMLTextAreaElement).value;
@@ -1006,13 +1184,13 @@ export function mountChat(
               if (open.text.trim())
                 void answer(open.message, open.page, { text: open.text });
             },
-            deciding.has(open.page.id),
+            Boolean(pending(`decision:${open.page.id}`)),
           ),
         ];
         break;
       case "todo-lists":
         title = "Списки";
-        content = todoLists(todos, todoActions(open.message));
+        content = todoLists(shownTodos(), todoActions(open.message));
         break;
       case "todo-detail": {
         const item = open.row.content;
@@ -1094,7 +1272,8 @@ export function mountChat(
         ));
         break;
       case "offer":
-      case "edit-rule":
+      case "edit-rule": {
+        const automation = pending("automation");
         title =
           open.kind === "offer"
             ? "Записывать напоминания при расхождении сроков без вопроса?"
@@ -1108,7 +1287,9 @@ export function mountChat(
             ? [
                 h(
                   "p",
-                  rule.mode === "auto"
+                  (automation?.kind === "automation"
+                    ? automation.body.mode
+                    : rule.mode) === "auto"
                     ? "Сейчас: записывать без вопроса"
                     : "Сейчас: сначала спрашивать",
                 ),
@@ -1119,17 +1300,18 @@ export function mountChat(
                 button(
                   "Записывать без вопроса",
                   () => void saveRule("auto"),
-                  ruleBusy,
+                  Boolean(automation),
                 ),
                 button(
                   "Сначала спрашивать",
                   () => void saveRule("ask"),
-                  ruleBusy,
+                  Boolean(automation),
                 ),
               ]
             : [h("p.muted", "Загрузка правила…")]),
         ];
         break;
+      }
       case "assistant-preference": {
         title =
           open.rule === undefined
@@ -1137,13 +1319,15 @@ export function mountChat(
             : "Поправить правило";
         if (!preferences?.ok) {
           content = profileUnavailable(
-            preferences,
+            shownPreferences(),
             () => void refreshPreferences(),
           );
           break;
         }
-        const base = preferences.value[open.section];
-        const locked = preferencesBusy || Boolean(open.stale);
+        const base =
+          shownPreferencesValue(open.section) ??
+          preferences.value[open.section];
+        const locked = Boolean(pending(`preference:${open.section}`));
         const save = (action: ProfileAction) =>
           void updatePreferences(open, action);
         if (open.section === "rules" && open.rule === undefined) {
@@ -1169,9 +1353,8 @@ export function mountChat(
         }
         if (open.rule === undefined)
           content.push(...profileHistory(base, locked, save));
-        if (open.error) content.push(alert(open.error));
-        if (open.stale)
-          content.push(button("Загрузить текущую версию", reloadPreferences));
+        const status = statusLine(`preference:${open.section}`);
+        if (status) content.push(status);
         break;
       }
       case "assistant": {
@@ -1179,34 +1362,59 @@ export function mountChat(
         content = [
           ...identity.editor(),
           ...profileSummary(
-            preferences,
+            shownPreferences(),
             () => void refreshPreferences(),
             () => openPreference("instructions"),
             (index) => openPreference("rules", index),
             () => openPreference("rules"),
           ),
         ];
+        for (const section of ["instructions", "rules"] as const) {
+          const status = statusLine(`preference:${section}`);
+          if (status) content.push(status);
+        }
         const scenarioItems = [sectionTitle("Сценарии")];
-        if (rule) {
-          const at = new Date(Number(rule.changed_at_ms));
+        const automation = pending("automation");
+        const shownRule =
+          rule ??
+          (automation?.kind === "automation"
+            ? {
+                label: "Локальные напоминания при расхождении сроков",
+                mode: automation.body.mode,
+                changed_at_ms: String(now()),
+              }
+            : null);
+        if (shownRule) {
+          const at = new Date(Number(shownRule.changed_at_ms));
           const changed =
             calendar.day(at.getTime()) === calendar.day(now())
               ? "изменено сегодня"
               : `изменено ${calendar.date(at)}`;
           scenarioItems.push(
             h("div", [
-              h("p", rule.label),
+              h("p", shownRule.label),
               h(
                 "p.muted",
-                `${rule.mode === "auto" ? "Без вопроса" : "Сначала спрашивать"} · ${changed}`,
+                `${(automation?.kind === "automation" ? automation.body.mode : shownRule.mode) === "auto" ? "Без вопроса" : "Сначала спрашивать"} · ${changed}`,
               ),
-              button("Изменить правило", () => openRule("edit-rule")),
+              button(
+                "Изменить правило",
+                () => openRule("edit-rule"),
+                Boolean(automation),
+              ),
             ]),
           );
         }
+        const automationStatus = statusLine("automation");
+        if (automationStatus) scenarioItems.push(automationStatus);
         scenarioItems.push(
           ...scenarioList(
-            scenarios,
+            scenarios?.map((change) => {
+              const action = pending(`workflow:${change.name}`);
+              return change.latest && action?.kind === "workflow"
+                ? { ...change, enabled: action.preview.current.enabled }
+                : change;
+            }),
             scenarioError,
             openScenario,
             now(),
@@ -1234,14 +1442,17 @@ export function mountChat(
       case "scenario": {
         title = scenarioTitle(open.name);
         const change = latestScenario(open.name);
+        const entry = pending(`workflow:${open.name}`);
         content = change
           ? scenarioDetails(
               open,
               change,
-              scenarioDetailsByRevision.get(change.revision),
+              entry?.kind === "workflow"
+                ? { ok: true, value: entry.preview }
+                : scenarioDetailsByRevision.get(change.revision),
               now(),
               calendar,
-              workflowBusy,
+              Boolean(entry),
               () =>
                 void updateWorkflow({
                   action: "revert",
@@ -1256,7 +1467,8 @@ export function mountChat(
                 }),
             )
           : [h("p.muted", "Сценарий недоступен.")];
-        if (workflowError) content.push(alert(workflowError));
+        const status = statusLine(`workflow:${open.name}`);
+        if (status) content.push(status);
         break;
       }
     }
@@ -1273,12 +1485,7 @@ export function mountChat(
     const parent = stack.parent();
     const back = backSheet;
     const previous =
-      parent &&
-      button(
-        [chatIcon("left"), h("span", parent.title)],
-        back,
-        preferencesBusy,
-      );
+      parent && button([chatIcon("left"), h("span", parent.title)], back);
     return h(
       "dialog.chat-sheet",
       {
@@ -1378,7 +1585,7 @@ export function mountChat(
       body.kind === "service" &&
       plain(body.text) === "День";
     const deck = (source = message, shown = pages(source.body)) =>
-      decisionDeck(shown, selected.get(source.id), {
+      decisionDeck(shown.map(shownDecision), selected.get(source.id), {
         profile,
         select: (page) => {
           selected.set(source.id, page);
@@ -1386,24 +1593,14 @@ export function mountChat(
         },
         discuss: (page) => discuss({ message: source.id, page: page.id }),
         decide: (page, selection) => void answer(source, page, selection),
-        blocked: (page) =>
-          deciding.has(page.id) ||
-          !!outbox
-            ?.entries()
-            .some(
-              (e) =>
-                !e.failed &&
-                e.kind === "decision" &&
-                e.body.target.page === page.id,
-            ),
-        status: (page) =>
-          outbox
-            ?.entries()
-            .filter(
-              (e) => e.kind === "decision" && e.body.target.page === page.id,
-            )
-            .map(entryStatus)
-            .at(-1),
+        blocked: (page, action) => {
+          if (!outbox) return true;
+          const entry = pending(`decision:${page.id}`);
+          return Boolean(
+            entry && !(action === "reopen" && entry.kind === "decision"),
+          );
+        },
+        status: (page) => actionStatus(`decision:${page.id}`),
         waiting: (page) =>
           page.repeats
             ? waitLine(
@@ -1513,7 +1710,7 @@ export function mountChat(
     if (listCommand)
       content = h("section.chat-section", [
         sectionTitle("Списки", "task"),
-        ...todoLists(todos, todoActions(id)),
+        ...todoLists(shownTodos(), todoActions(id)),
       ]);
     if (dayCommand)
       content = dayCommandView(
@@ -1539,7 +1736,9 @@ export function mountChat(
         ),
       ]);
     if (decisionsCommand) {
-      const pending = openDecisionGroups(log.ordered(), (m) => pages(m.body));
+      const pending = openDecisionGroups(log.ordered(), (m) =>
+        pages(m.body).map(shownDecision),
+      );
       content = h("section.chat-section", [
         sectionTitle("Решения", "decision", pending.length > 0),
         ...pending.map(({ source, pages: shown }) =>
@@ -1572,7 +1771,7 @@ export function mountChat(
         attrs: {
           id: `chat-${id}`,
           "data-message": id,
-          "data-unread": unread(message),
+          "data-unread": isUnread(message),
         },
         class: { "chat-user": isUser, "chat-service": isService && !widget },
         hook: {
@@ -1632,7 +1831,7 @@ export function mountChat(
             },
             calendar.time(Number(message.at_ms)),
           ),
-          ...(unread(message)
+          ...(isUnread(message)
             ? [
                 h("span.chat-unread", {
                   attrs: { "aria-label": "Непрочитано", role: "img" },
@@ -1697,7 +1896,8 @@ export function mountChat(
                 key: `scenario-${change.revision}`,
                 attrs: {
                   id: `scenario-${change.revision}`,
-                  ...(change.viewed
+                  ...(change.viewed ||
+                  outbox?.latest(`viewed:${change.revision}`)
                     ? {}
                     : { "data-scenario-unseen": change.revision }),
                 },
@@ -1710,6 +1910,7 @@ export function mountChat(
                     openScenario(change.name, "change");
                   }),
                 ),
+                statusLine(`viewed:${change.revision}`),
               ],
             ),
         }))
@@ -1724,7 +1925,25 @@ export function mountChat(
       rows.push(item.view());
     }
     const unseen = ready ? unseenScenario() : undefined;
-    const count = log.pendingCount;
+    const visibleTodos = shownTodos();
+    const count = Math.max(
+      0,
+      log.pendingCount +
+        log
+          .ordered()
+          .reduce(
+            (change, message) =>
+              change +
+              pages(message.body).reduce(
+                (delta, page) =>
+                  delta +
+                  Number(shownDecision(page).state === "pending") -
+                  Number(page.state === "pending"),
+                0,
+              ),
+            0,
+          ),
+    );
     const pending = ready && count ? firstPending() : null;
     paint(
       h("main.chat", [
@@ -1764,7 +1983,13 @@ export function mountChat(
             ...rows,
             ...(outbox?.entries() ?? [])
               .filter(
-                (entry) => entry.kind === "message" || entry.failed || !ready,
+                (entry) =>
+                  entry.kind === "message" ||
+                  (entry.failed &&
+                    !entry.reported &&
+                    entry.kind !== "read" &&
+                    entry.kind !== "viewed") ||
+                  (!ready && entry.kind === "decision"),
               )
               .map(queuedRow),
           ],
@@ -1796,7 +2021,7 @@ export function mountChat(
                     ),
                   ]
                 : []),
-              ...(ready && todos?.active && todos !== seenTasks
+              ...(ready && visibleTodos?.active && todos !== seenTasks
                 ? [
                     h(
                       "div.chat-pending",
@@ -1804,7 +2029,7 @@ export function mountChat(
                       [
                         button(
                           [
-                            h("span", activeLabel(todos.active)),
+                            h("span", activeLabel(visibleTodos.active)),
                             chatIcon("up"),
                           ],
                           jumpTodo,
@@ -1880,14 +2105,34 @@ export function mountChat(
   }
   function queuedRow(entry: Entry) {
     const target =
-      entry.kind === "decision" ? entry.body.target : entry.body.reply_to;
+      entry.kind === "decision" || entry.kind === "revise"
+        ? entry.body.target
+        : entry.kind === "undo"
+          ? entry.body
+          : entry.kind === "message"
+            ? entry.body.reply_to
+            : null;
+    const label =
+      entry.kind === "message"
+        ? entry.body.text
+        : entry.kind === "decision"
+          ? `Ответ «${entry.body.answer === "yes" ? "Да" : "Нет"}»`
+          : entry.kind === "todo"
+            ? entry.label || "Задача"
+            : entry.kind === "workflow"
+              ? scenarioTitle(entry.body.name)
+              : entry.kind === "name"
+                ? "Имя ассистента"
+                : entry.kind === "preference"
+                  ? profileTitle[entry.body.section]
+                  : entry.kind === "automation"
+                    ? "Правило сценария"
+                    : entry.kind === "demo"
+                      ? "Запуск демо"
+                      : "Изменение решения";
+    const status = entryStatus(entry);
     return h("div.chat-queued", { key: entry.id, attrs: { role: "status" } }, [
-      h(
-        "div",
-        entry.kind === "message"
-          ? entry.body.text
-          : `Ответ «${entry.body.answer === "yes" ? "Да" : "Нет"}»`,
-      ),
+      h("div", label),
       ...(target
         ? [
             button(
@@ -1903,7 +2148,7 @@ export function mountChat(
             ),
           ]
         : []),
-      h("small", entryStatus(entry)),
+      ...(status ? [h("small", status)] : []),
       ...(entry.failed
         ? [button("Скрыть", () => void outbox?.dismiss(entry.id))]
         : []),
@@ -1922,6 +2167,7 @@ export function mountChat(
     telegram?.setBack(null);
     clearTimeout(retry);
     outbox?.close();
+    demo?.bind();
     window.removeEventListener("online", networkChanged);
     window.removeEventListener("offline", networkChanged);
     stream?.close();

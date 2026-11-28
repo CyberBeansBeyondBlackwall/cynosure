@@ -1,4 +1,5 @@
 mod access;
+mod actions;
 mod assistant_name;
 mod assistant_work;
 mod chat;
@@ -178,6 +179,7 @@ fn build_router(
         .route("/memory/source", get(memory::source))
         .route("/memory/tags", get(memory::tags))
         .fallback(|| async { WebError::missing() })
+        .layer(middleware::from_fn(actions::deduplicate))
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-store"),

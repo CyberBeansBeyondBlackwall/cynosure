@@ -5,7 +5,7 @@ use super::{
     layout,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -60,6 +60,7 @@ pub(crate) struct Document {
     pub text: String,
     pub revision: Option<CommitId>,
     pub history: Vec<CommitId>,
+    pub history_text: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -167,6 +168,7 @@ fn read(
             text: String::new(),
             revision: None,
             history: vec![],
+            history_text: BTreeMap::new(),
         });
     };
     let text = utf8(history.blob(&blob)?)?;
@@ -180,9 +182,20 @@ fn read(
     } else {
         vec![]
     };
+    let history_text = versions
+        .iter()
+        .map(|commit| {
+            let blob = history
+                .tree(Some(commit))?
+                .remove(file)
+                .ok_or(Error::Layout)?;
+            Ok((commit.as_str().to_owned(), utf8(history.blob(&blob)?)?))
+        })
+        .collect::<super::Result<_>>()?;
     Ok(Document {
         text,
         revision,
         history: versions,
+        history_text,
     })
 }

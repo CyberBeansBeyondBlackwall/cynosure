@@ -17,7 +17,52 @@ use crate::{Result, assistant_work::AssistantWork};
 /// message is projected from its journal; nothing restores from process state.
 pub struct ChatStore(Mutex<Connection>, bool);
 
+pub(crate) type ActionReceipt = (String, u16, Option<String>, Vec<u8>, bool);
+
 impl ChatStore {
+    pub(crate) fn action_receipt(&self, id: &str) -> Result<Option<ActionReceipt>> {
+        let db = self.0.lock().expect("chat database lock");
+        Ok(db.query_row(
+            "SELECT fingerprint, status, content_type, body, reported FROM web_action_receipt WHERE id=?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        ).optional()?)
+    }
+
+    pub(crate) fn record_action(
+        &self,
+        id: &str,
+        fingerprint: &str,
+        status: u16,
+        content_type: Option<&str>,
+        body: &[u8],
+        notice: Option<(i64, &'static str, Option<ChatLink>)>,
+    ) -> Result<()> {
+        self.write(|db| {
+            if let Some((at, text, target)) = notice {
+                self.insert(
+                    db,
+                    at,
+                    ChatBody::Service { text: plain(text) },
+                    target,
+                    None,
+                )?;
+            }
+            db.execute(
+                "INSERT INTO web_action_receipt VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    id,
+                    fingerprint,
+                    status,
+                    content_type,
+                    body,
+                    notice.is_some()
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
     pub(crate) fn open(path: &Path) -> Result<Self> {
         Self::open_with_ids(path, false)
     }
@@ -995,6 +1040,7 @@ mod tests {
             state: DecisionState::Approved,
             undoable: false,
             change_until: Some(20),
+            respond_by: None,
             receipt: None,
             editable: None,
             repeats: None,
@@ -1045,6 +1091,7 @@ mod tests {
             state: DecisionState::Pending,
             undoable: false,
             change_until: None,
+            respond_by: None,
             receipt: None,
             editable: None,
             repeats: None,

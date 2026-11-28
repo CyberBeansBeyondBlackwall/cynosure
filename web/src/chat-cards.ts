@@ -68,7 +68,7 @@ export type CardActions = {
   decide: (page: DecisionPage, answer: ChatAnswer | "undo" | "reopen") => void;
   edit: (page: DecisionPage) => void;
   when: (ms: number) => string;
-  blocked: (page: DecisionPage) => boolean;
+  blocked: (page: DecisionPage, action?: "reopen") => boolean;
   status: (page: DecisionPage) => string | undefined;
   /** The wait line of a repeated request, said from the message's time. */
   waiting: (page: DecisionPage) => string | undefined;
@@ -258,7 +258,10 @@ function decision(page: DecisionPage, active: boolean, a: CardActions) {
                           {
                             attrs: {
                               type: "button",
-                              disabled: a.blocked(page),
+                              disabled: a.blocked(
+                                page,
+                                canChange ? "reopen" : undefined,
+                              ),
                             },
                             on: {
                               click: () =>

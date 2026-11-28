@@ -392,7 +392,7 @@ pub(super) fn curation_error(err: MemoryError) -> WebError {
     }
 }
 
-fn response_deadline(request: &ApprovalRequest) -> Option<i64> {
+pub(crate) fn response_deadline(request: &ApprovalRequest) -> Option<i64> {
     // A capability that supplies a typed respond_by input defines the
     // deadline. Do not infer it from the body, subject, or task due date.
     match request.inputs.get("respond_by") {

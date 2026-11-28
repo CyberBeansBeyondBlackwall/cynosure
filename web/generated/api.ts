@@ -47,6 +47,10 @@ export type DecisionPage = { id: PageId, revision: number, kind: DecisionKind, c
  */
 change_until?: number,
 /**
+ * Latest response time for presenting the pending grace estimate.
+ */
+respond_by?: number,
+/**
  * Presentation only; never authorizes a release or supplies delivery evidence.
  */
 receipt?: DecisionReceipt, editable?: boolean,

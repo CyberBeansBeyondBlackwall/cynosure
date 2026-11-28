@@ -156,6 +156,10 @@ pub struct DecisionPage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(type = "number", optional)]
     pub change_until: Option<i64>,
+    /// Latest response time for presenting the pending grace estimate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "number", optional)]
+    pub respond_by: Option<i64>,
     /// Presentation only; never authorizes a release or supplies delivery evidence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

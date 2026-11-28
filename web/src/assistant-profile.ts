@@ -9,6 +9,7 @@ export type ProfileVersion = {
   text: string;
   revision: string | null;
   history: string[];
+  history_text?: Record<string, string>;
 };
 export type AssistantProfile = Record<ProfileSection, ProfileVersion>;
 export type ProfileAction =
@@ -18,11 +19,6 @@ export type ProfileAction =
 const endpoint = "/api/assistant-profile";
 export const profileApi = {
   get: () => request<AssistantProfile>(endpoint),
-  update: (
-    section: ProfileSection,
-    expected: string | null,
-    action: ProfileAction,
-  ) => request<AssistantProfile>(endpoint, { section, expected, ...action }),
   notice: (message: string) =>
     request<ProfileSection | null>(
       `${endpoint}/notices/${encodeURIComponent(message)}`,

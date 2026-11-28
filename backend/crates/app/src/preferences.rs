@@ -164,6 +164,7 @@ mod tests {
             text: text.into(),
             revision: None,
             history: vec![],
+            history_text: Default::default(),
         };
         let mut task = "Trusted task: do not change protected actions".to_string();
         add_context(

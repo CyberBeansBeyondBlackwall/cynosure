@@ -1,18 +1,12 @@
 import type {
   AutomationCase,
   AutomationRule,
-  AutomationUpdate,
   ChatBody,
   ChatChange,
-  ChatDecision,
-  ChatDecisionRevision,
   ChatHistory,
   ChatLink,
   ChatMessage,
-  ChatPageRevision,
-  ChatSend,
   WorkflowRule,
-  WorkflowRuleUpdate,
 } from "../generated/api";
 import { get, request } from "./api";
 import { inTelegram } from "./web-context";
@@ -22,12 +16,8 @@ type RequestOptions = Parameters<typeof request>[2];
 export const chatApi = {
   automation: () => get<AutomationRule | null>("chat/automation", {}),
   workflowRules: () => get<WorkflowRule[]>("workflows/rules", {}),
-  updateWorkflowRule: (input: WorkflowRuleUpdate) =>
-    request<void>("/api/workflows/rules", input),
   offer: (target: ChatLink) =>
     request<AutomationCase | null>("/api/chat/automation/offer", target),
-  updateRule: (input: AutomationUpdate) =>
-    request<AutomationRule>("/api/chat/automation", input),
   ruleLinks: (id: string) =>
     get<number[]>(`chat/automation/links/${encodeURIComponent(id)}`, {}),
   history: (before: string | null, options?: RequestOptions) =>
@@ -40,19 +30,6 @@ export const chatApi = {
       },
       options,
     ),
-  read: (id: string) =>
-    request<ChatMessage>(
-      `/api/chat/messages/${encodeURIComponent(id)}/read`,
-      {},
-    ),
-  send: (input: ChatSend, options?: RequestOptions) =>
-    request<ChatMessage>("/api/chat", input, options),
-  decide: (input: ChatDecision, options?: RequestOptions) =>
-    request<unknown>("/api/chat/decisions", input, options),
-  revise: (input: ChatDecisionRevision) =>
-    request<unknown>("/api/chat/decisions/revise", input),
-  undo: (input: ChatPageRevision) =>
-    request<unknown>("/api/chat/decisions/undo", input),
 };
 
 export const pages = (body: ChatBody) =>
