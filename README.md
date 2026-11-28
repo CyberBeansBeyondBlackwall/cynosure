@@ -392,6 +392,27 @@ scenario disables itself when the scheduler starts it. After capture, the
 gist links to the meeting sheet and its complete transcript. The worker
 uses a one-hour expected duration as a fallback if the room stays open.
 
+### Meeting worker on a separate host
+
+For the primary `cynosure-app` host, set `CYNOSURE_MEETING_WORKER_URL` to the
+worker's private HTTP(S) origin and `CYNOSURE_MEETING_WORKER_TOKEN_FILE` to a
+protected file containing its bearer token. Set `CYNOSURE_USER_TIME_ZONE` to
+the user's IANA zone, or use the default of UTC. To select local Docker for
+the primary host, set `CYNOSURE_MEETING_WORKER_SECCOMP` to the Chrome seccomp
+profile and provide the local worker image and `OPENROUTER_API_KEY`.
+
+On a stand with chat-authored workflows enabled, ask in chat to join a
+specific meeting and send a gist, then approve the one-time proposal.
+To request a join at startup, set `CYNOSURE_MEETING_INVITATION_FILE` to a
+private JSON file with the same fields as `join.json` above. Review the join
+request in the primary user's web chat. Starting with the same invitation
+resumes the same request. The app retries remote submission and status
+checks after approval and resumes pending jobs on restart. A complete
+package creates one draft, and a partial package is retained for diagnosis.
+The app fetches the JSON package only. The worker retains the audio.
+
+### Recording a demo take
+
 For each take, run:
 
 ```sh

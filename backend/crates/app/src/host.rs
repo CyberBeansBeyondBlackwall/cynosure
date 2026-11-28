@@ -87,6 +87,7 @@ pub struct UserStorage {
     timed_notice_fixture: bool,
     pub(crate) authored_workflows: Option<crate::authored_workflows::AuthoredWorkflows>,
     pub(crate) demo_starters: bool,
+    meeting_worker: Option<crate::meeting_protocol::WorkerConfig>,
     demo_replay: bool,
     morning_model: Option<Arc<dyn Think>>,
     morning_research: Option<Arc<dyn cynosure_llm_client::ModelStep>>,
@@ -114,6 +115,7 @@ impl UserStorage {
             timed_notice_fixture: false,
             authored_workflows: None,
             demo_starters: false,
+            meeting_worker: None,
             demo_replay: false,
             morning_model: None,
             morning_research: None,
@@ -140,6 +142,12 @@ impl UserStorage {
 
     pub(crate) fn instructions(&self) -> Option<&str> {
         self.profile.as_ref().map(|p| p.instructions.as_str())
+    }
+
+    /// Read meeting launcher settings for the primary operator's host.
+    pub fn with_meeting_worker_from_env(mut self) -> Result<Self> {
+        self.meeting_worker = crate::meeting_protocol::WorkerConfig::from_env(&self.path)?;
+        Ok(self)
     }
 
     fn check_binding(&self) -> Result<Option<String>> {
@@ -590,6 +598,11 @@ impl UserHost {
         let (memory, catalog) = storage.open_memory_with_catalog()?;
         let reader = memory.reader();
         let think = build_think(reader.clone())?;
+        let think = if install_meeting.is_none() && storage.meeting_worker.is_some() {
+            crate::meeting_protocol::ground_meeting_steps(think)
+        } else {
+            think
+        };
         #[cfg(unix)]
         let think = match &storage.preference_repo {
             Some(repo) => {
@@ -653,6 +666,14 @@ impl UserHost {
             "web/dispatch",
         )?;
         register(&mut channels)?;
+        let install_meeting = match (&storage.meeting_worker, install_meeting) {
+            (Some(worker), None | Some(crate::meeting_protocol::Options { worker: None })) => {
+                Some(crate::meeting_protocol::Options {
+                    worker: Some(worker.clone()),
+                })
+            }
+            (_, options) => options,
+        };
         let meeting_protocol = install_meeting
             .map(|options| {
                 crate::meeting_protocol::Installed::register(&mut channels, &storage.path, options)

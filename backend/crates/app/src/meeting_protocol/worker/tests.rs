@@ -48,8 +48,12 @@ impl Launcher for FakeLauncher {
         Ok(())
     }
 
-    fn finished(&self, _id: &str) -> Result<bool> {
-        Ok(self.exited.load(SeqCst))
+    fn poll(&self, _id: &str, _job: &Path, _result: &Path) -> Result<Poll> {
+        Ok(if self.exited.load(SeqCst) {
+            Poll::Ready
+        } else {
+            Poll::Pending
+        })
     }
 
     fn cleanup(&self, _id: &str) -> Result<()> {
@@ -524,5 +528,184 @@ async fn chat_meeting_proposal_starts_once_and_links_its_transcript() -> Result<
     let stored = serde_json::to_string(&transcript.slot.value)?;
     assert!(stored.contains("Решили проверить телескоп"));
     assert!(stored.contains("meeting.json#2"));
+    Ok(())
+}
+
+#[derive(Default)]
+struct FakeWorkerService {
+    posts: AtomicUsize,
+    polls: AtomicUsize,
+    packages: AtomicUsize,
+    job: Mutex<Option<Json>>,
+}
+
+const REMOTE_ID: &str = "worker-assigned-id";
+const TOKEN: &str = "test-worker-token";
+
+fn assert_bearer(headers: &axum::http::HeaderMap) {
+    assert_eq!(headers["authorization"], format!("Bearer {TOKEN}"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn remote_worker_recovers_submission_and_publishes_one_protocol() -> Result<()> {
+    use axum::{
+        Json as Body, Router,
+        extract::State,
+        http::{HeaderMap, StatusCode},
+        routing::{get, post},
+    };
+    use cynosure_contract::{
+        channel::{Direction, Payload, StreamKey},
+        journal::Journal,
+    };
+
+    let service = Arc::new(FakeWorkerService::default());
+    let router = Router::new()
+        .route(
+            "/jobs",
+            post(|State(service): State<Arc<FakeWorkerService>>, headers: HeaderMap, Body(job): Body<Json>| async move {
+                assert_bearer(&headers);
+                assert_eq!(job["scheduled_start"], "2026-12-10T12:30:00+03:00");
+                assert_eq!(job["expected_end"], "2026-12-10T13:00:00+03:00");
+                let mut saved = service.job.lock().unwrap();
+                let status = match saved.as_ref() {
+                    Some(original) => {
+                        assert_eq!(original, &job);
+                        StatusCode::ACCEPTED
+                    }
+                    None => {
+                        *saved = Some(job);
+                        // Simulate losing the first response after the worker accepted.
+                        StatusCode::SERVICE_UNAVAILABLE
+                    }
+                };
+                service.posts.fetch_add(1, SeqCst);
+                (status, Body(json!({"id": REMOTE_ID})))
+            }),
+        )
+        .route(
+            &format!("/jobs/{REMOTE_ID}"),
+            get(|State(service): State<Arc<FakeWorkerService>>, headers: HeaderMap| async move {
+                assert_bearer(&headers);
+                let active = service.polls.fetch_add(1, SeqCst) == 0;
+                Body(json!({"state": if active { "transcribing" } else { "complete" }, "reason": null}))
+            }),
+        )
+        .route(
+            &format!("/jobs/{REMOTE_ID}/package"),
+            get(|State(service): State<Arc<FakeWorkerService>>, headers: HeaderMap| async move {
+                assert_bearer(&headers);
+                service.packages.fetch_add(1, SeqCst);
+                let saved = service.job.lock().unwrap();
+                let job = saved.as_ref().unwrap();
+                let mut package: Json = serde_json::from_str(PACKAGE).unwrap();
+                package["meeting_id"] = job["meeting_id"].clone();
+                package["meeting"] = json!({
+                    "platform": job["platform"], "link": job["link"], "title": job["title"],
+                    "start": "2026-12-10T09:30:25Z", "end": "2026-12-10T10:04:00Z",
+                });
+                Body(package)
+            }),
+        )
+        .with_state(service.clone());
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(axum::serve(listener, router).into_future());
+
+    let dir = tempfile::tempdir()?;
+    let storage = UserStorage::new(dir.path().join("meeting.db"), Arc::new(DemoClock::System))?;
+    let root = dir.path().join("worker");
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&root)?;
+    let open = || {
+        meeting_protocol::open_with_worker(
+            &storage,
+            Arc::new(FakeModel),
+            WorkerConfig::remote(&root, chrono_tz::Europe::Moscow, &base, TOKEN)?,
+        )
+    };
+    let invitation = json!({
+        "platform": "telemost", "link": "https://telemost.yandex.ru/j/1000000000",
+        "title": "План наблюдений",
+        "start": "2026-12-10T09:30:00Z", "end": "2026-12-10T10:00:00Z",
+    })
+    .to_string();
+    let host = open()?;
+    let run = request_join(&host, invitation.as_bytes()).await?;
+    host.drive_once().await;
+    let RunStatus::AwaitingApproval(request) = host.status(&run).await? else {
+        panic!("join must wait for approval");
+    };
+    crate::chat::sync(&host).await?;
+    let history = host.chat.history(None, 10)?;
+    let draft = history
+        .messages
+        .iter()
+        .flat_map(|entry| entry.body.pages())
+        .find_map(|page| page.card.draft.as_ref())
+        .expect("approval includes meeting details");
+    assert!(draft.text.contains("2026-12-10T09:30:00Z"));
+    assert!(draft.text.contains("telemost.yandex.ru"));
+    assert_eq!(service.posts.load(SeqCst), 0);
+    meeting_protocol::approve_join(&host, &request).await?;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while service.posts.load(SeqCst) == 0 {
+            host.drive_once().await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await?;
+    drop(host);
+
+    let host = open()?;
+    assert_eq!(request_join(&host, invitation.as_bytes()).await?, run);
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while crate::web_ask::pending(&host).await?.is_empty() {
+            host.drive_once().await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Ok::<_, crate::Error>(())
+    })
+    .await??;
+    drop(host);
+
+    let host = open()?;
+    host.drive_once().await;
+    let messages = host
+        .journal
+        .read_after(
+            StreamKey {
+                plugin: "meeting".into(),
+                direction: Direction::Inbound,
+            },
+            0,
+            16,
+        )
+        .await?;
+    let ended = messages
+        .iter()
+        .filter(|row| matches!(&row.payload, Payload::Event { event, .. } if event == "ended"))
+        .count();
+    assert_eq!(ended, 1);
+    assert_eq!(crate::web_ask::pending(&host).await?.len(), 1);
+    assert_eq!(service.posts.load(SeqCst), 2);
+    assert_eq!(service.polls.load(SeqCst), 2);
+    assert_eq!(service.packages.load(SeqCst), 1);
+    let id = service.job.lock().unwrap().as_ref().unwrap()["meeting_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let package: Json = serde_json::from_slice(&fs::read(
+        root.join("results").join(id).join("meeting-scheduled.json"),
+    )?)?;
+    assert_eq!(package["meeting"]["start"], "2026-12-10T12:30:00+03:00");
+    assert_eq!(package["meeting"]["end"], "2026-12-10T13:00:00+03:00");
+    assert_eq!(package["segments"][1]["start"], 10.9);
+    server.abort();
     Ok(())
 }

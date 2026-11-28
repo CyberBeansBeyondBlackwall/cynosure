@@ -14,7 +14,7 @@ pub use model::{Item, Protocol, Task};
 pub use package::MeetingPackage;
 pub(crate) use tasks::register_component;
 pub(crate) use worker::join_node;
-pub use worker::{DockerWorkerOptions, WorkerConfig};
+pub use worker::{DockerWorkerOptions, WorkerConfig, request_join};
 
 use std::{
     collections::{BTreeMap, HashSet},

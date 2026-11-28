@@ -256,7 +256,7 @@ async fn exact_receipt(
         )
     } else if request.node == crate::meeting_protocol::join_node() {
         (
-            format!("Воркер встречи запущен для «{target}»"),
+            format!("Встреча поставлена в очередь: «{target}»"),
             result.observed_at_ms,
         )
     } else {
@@ -376,6 +376,7 @@ async fn new_pages(
                 let is_review = is_mail && request.node.name.as_str() == "review";
                 let shows_message = sends_mail
                     || crate::host::is_local_notice(&request.node)
+                    || request.node == crate::meeting_protocol::join_node()
                     || request.node == crate::meeting_protocol::mail_node();
                 let approval = inbox::present_approval(request)?;
                 let title = if is_review {

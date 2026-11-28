@@ -260,6 +260,7 @@ async fn main() -> Result<()> {
             None => Ok(Arc::new(NoModel)),
         }
     };
+    let storage = storage.with_meeting_worker_from_env()?;
     let host = if let Some(jury) = &jury {
         jury.open_team(storage)?
     } else if triage || offline {
@@ -269,6 +270,22 @@ async fn main() -> Result<()> {
             cynosure_app::mail::register(channels).map(|_| ())
         })?
     };
+    if let Some(file) = std::env::var_os("CYNOSURE_MEETING_INVITATION_FILE") {
+        match std::fs::read(file) {
+            Ok(body) => {
+                if cynosure_app::meeting_protocol::request_join(&host, &body)
+                    .await
+                    .is_err()
+                {
+                    eprintln!(
+                        "meeting invitation was rejected; check its fields and the worker configuration"
+                    );
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => (),
+            Err(err) => eprintln!("could not read the meeting invitation: {}", err.kind()),
+        }
+    }
     let worker = tokio::spawn({
         let host = host.clone();
         async move { host.drive().await }

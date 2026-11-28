@@ -3,7 +3,7 @@ use std::{
     process::Command,
 };
 
-use super::{DockerWorkerOptions, Launcher};
+use super::{DockerWorkerOptions, Launcher, Poll};
 use crate::Result;
 
 pub(super) struct Docker {
@@ -140,11 +140,11 @@ impl Launcher for Docker {
         }
     }
 
-    fn finished(&self, id: &str) -> Result<bool> {
-        Ok(matches!(
-            self.state(id)?.as_deref(),
-            Some("exited" | "dead") | None
-        ))
+    fn poll(&self, id: &str, _job: &Path, _result: &Path) -> Result<Poll> {
+        Ok(match self.state(id)?.as_deref() {
+            Some("exited" | "dead") | None => Poll::Ready,
+            _ => Poll::Pending,
+        })
     }
 
     fn cleanup(&self, id: &str) -> Result<()> {

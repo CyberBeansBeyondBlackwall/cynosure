@@ -1,4 +1,5 @@
 mod docker;
+mod remote;
 
 use std::{
     fs,
@@ -12,12 +13,14 @@ use chrono_tz::Tz;
 use cynosure_contract::{
     approval::CapabilityApproval,
     channel::{NodeOutcome, RunId},
+    flow::{Flow, Node, Trigger},
     plugin::{NodeKey, NodeRegistration},
     types::{Bindings, Type, Value},
 };
+use cynosure_flow_executor::{Error as FlowError, Start};
 use cynosure_plugin_channels::PluginEndpoint;
 use rusqlite::{TransactionBehavior::Immediate, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{
@@ -28,6 +31,7 @@ use super::{
 };
 use crate::{Result, UserHost};
 
+#[derive(Clone)]
 pub struct WorkerConfig {
     root: PathBuf,
     zone: Tz,
@@ -54,6 +58,59 @@ impl WorkerConfig {
         seccomp: &Path,
         options: DockerWorkerOptions,
     ) -> Result<Self> {
+        Self::new(root, zone, Arc::new(docker::Docker::new(seccomp, options)?))
+    }
+
+    pub fn remote(root: &Path, zone: Tz, url: &str, token: &str) -> Result<Self> {
+        Self::new(root, zone, Arc::new(remote::Remote::new(url, token)?))
+    }
+
+    pub(crate) fn from_env(database: &Path) -> Result<Option<Self>> {
+        let url = std::env::var_os("CYNOSURE_MEETING_WORKER_URL");
+        let token_file = std::env::var_os("CYNOSURE_MEETING_WORKER_TOKEN_FILE");
+        let seccomp = std::env::var_os("CYNOSURE_MEETING_WORKER_SECCOMP");
+        if url.is_none() && token_file.is_none() && seccomp.is_none() {
+            return Ok(None);
+        }
+        let zone = std::env::var("CYNOSURE_USER_TIME_ZONE")
+            .unwrap_or_else(|_| "UTC".into())
+            .parse()?;
+        let root = database.with_extension("meeting-worker");
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(&root) {
+            Ok(()) => (),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => (),
+            Err(err) => return Err(err.into()),
+        }
+        match (url, token_file, seccomp) {
+            (Some(url), Some(file), None) => {
+                let url = url.to_str().ok_or("meeting worker URL must be UTF-8")?;
+                let token = fs::read_to_string(file)?;
+                Self::remote(&root, zone, url, token.trim()).map(Some)
+            }
+            (None, None, Some(seccomp)) => Self::docker_with_options(
+                &root,
+                zone,
+                Path::new(&seccomp),
+                DockerWorkerOptions {
+                    openrouter_transcription: true,
+                    keep_audio: true,
+                },
+            )
+            .map(Some),
+            _ => Err(
+                "configure a remote meeting worker URL and token file or a local seccomp profile"
+                    .into(),
+            ),
+        }
+    }
+
+    fn new(root: &Path, zone: Tz, launcher: Arc<dyn Launcher>) -> Result<Self> {
         let root = root.canonicalize()?;
         let repo = root.ancestors().find(|dir| dir.join(".git").exists());
         if !root.is_dir()
@@ -75,7 +132,7 @@ impl WorkerConfig {
         Ok(Self {
             root,
             zone,
-            launcher: Arc::new(docker::Docker::new(seccomp, options)?),
+            launcher,
         })
     }
 }
@@ -84,6 +141,57 @@ pub(crate) fn join_node() -> NodeKey {
     NodeKey {
         plugin: super::TRIGGER.into(),
         name: "join".into(),
+    }
+}
+
+/// Queue a trusted invitation for the usual in-app approval.
+pub async fn request_join(host: &UserHost, invitation: &[u8]) -> Result<RunId> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Invitation {
+        platform: String,
+        link: String,
+        title: String,
+        start: String,
+        end: String,
+    }
+
+    let invitation: Invitation = serde_json::from_slice(invitation)?;
+    let inputs = [
+        ("platform".into(), Value::Text(invitation.platform)),
+        ("link".into(), Value::Text(invitation.link)),
+        ("title".into(), Value::Text(invitation.title)),
+        ("start".into(), Value::Time(invitation.start)),
+        ("end".into(), Value::Time(invitation.end)),
+    ]
+    .into();
+    let mut scheduled = meeting(&inputs)?;
+    scheduled.in_zone(chrono_tz::UTC);
+    let digest = Sha256::digest(serde_json::to_vec(&scheduled)?);
+    let run = RunId(format!("meeting-join/{digest:x}"));
+    let flow = Flow {
+        trigger: Trigger::Manual,
+        entry: "join".into(),
+        nodes: [(
+            "join".into(),
+            Node::Plugin {
+                node: join_node(),
+                add_approval: false,
+                overrides: vec![],
+            },
+        )]
+        .into(),
+        control_edges: Default::default(),
+        data_edges: vec![],
+        titles: Default::default(),
+    };
+    match host.start(run.clone(), flow, Start::Manual(inputs)).await {
+        Ok(_) => Ok(run),
+        Err(err) if matches!(err.downcast_ref::<FlowError>(), Some(FlowError::Conflict)) => {
+            host.status(&run).await?;
+            Ok(run)
+        }
+        Err(err) => Err(err),
     }
 }
 
@@ -163,8 +271,14 @@ struct Job<'a> {
 
 trait Launcher: Send + Sync {
     fn launch(&self, id: &str, job: &Path, results: &Path) -> Result<()>;
-    fn finished(&self, id: &str) -> Result<bool>;
+    fn poll(&self, id: &str, job: &Path, result: &Path) -> Result<Poll>;
     fn cleanup(&self, id: &str) -> Result<()>;
+}
+
+enum Poll {
+    Pending,
+    Ready,
+    Failed(String),
 }
 
 pub(super) struct Worker {
@@ -255,34 +369,52 @@ impl Worker {
         endpoint: &PluginEndpoint,
         host: &UserHost,
     ) -> Result<()> {
-        let config = self.config.clone();
+        use futures_util::{StreamExt, stream};
+
         let store = packages.clone();
-        let finished = tokio::task::spawn_blocking(move || -> Result<_> {
+        let pending = tokio::task::spawn_blocking(move || -> Result<Vec<_>> {
             let db = store.connect()?;
             let mut stmt = db.prepare(
                 "SELECT j.id, j.schedule, s.run FROM meeting_worker_job j
                  LEFT JOIN meeting_worker_scope s ON s.id=j.id
                  WHERE j.state='pending' ORDER BY j.id",
             )?;
-            let mut jobs = Vec::new();
-            for row in stmt.query_map([], |row| {
+            let rows = stmt.query_map([], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, Option<String>>(2)?,
                 ))
-            })? {
-                let (id, schedule, run) = row?;
-                if config.launcher.finished(&id)? {
-                    let path = config.root.join("results").join(&id).join("meeting.json");
-                    let result = normalize(&id, &schedule, &path);
-                    jobs.push((id, run.map(RunId), result));
-                }
-            }
-            Ok(jobs)
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
         .await??;
-        for (id, scope, result) in finished {
+        let finished = stream::iter(pending)
+            .map(|(id, schedule, scope)| {
+                let config = self.config.clone();
+                tokio::task::spawn_blocking(move || {
+                    let job = config.root.join("jobs").join(format!("{id}.json"));
+                    let path = config.root.join("results").join(&id).join("meeting.json");
+                    let result: Result<_> = match config.launcher.poll(&id, &job, &path) {
+                        Ok(Poll::Pending) => return None,
+                        Ok(Poll::Ready) => normalize(&id, &schedule, &path)
+                            .map_err(|_| "finished without a valid package".into()),
+                        Ok(Poll::Failed(reason)) => Err(reason.into()),
+                        Err(_) => {
+                            eprintln!("could not poll meeting worker ({id})");
+                            return None;
+                        }
+                    };
+                    Some((id, scope.map(RunId), result))
+                })
+            })
+            .buffer_unordered(8)
+            .collect::<Vec<_>>()
+            .await;
+        for result in finished {
+            let Some((id, scope, result)) = result? else {
+                continue;
+            };
             let state = match result {
                 Ok(package) if package.status == Status::Complete => {
                     packages
@@ -291,8 +423,8 @@ impl Worker {
                     "complete"
                 }
                 Ok(_) => "partial",
-                Err(_) => {
-                    eprintln!("meeting worker finished without a valid package ({id})");
+                Err(err) => {
+                    eprintln!("meeting worker failed ({id}): {err}");
                     "failed"
                 }
             };
