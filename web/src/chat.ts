@@ -1324,6 +1324,7 @@ export function mountChat(
               data.value,
               open.request,
               (request) => void openEntity(request),
+              zone,
             )
           : open.fallback && data?.status === 404
             ? meetingFallback(open.fallback)

@@ -4,11 +4,13 @@ import type {
   ProfileContext,
   ProfileField,
   ProfileIdentity,
+  ProfileRelated,
   ProfileRelatedKind,
   ProfileRow,
 } from "../generated/api";
 import { get } from "./api";
 import { chatIcon } from "./chat-icon";
+import { chatTime } from "./chat-time";
 import { foldSplit } from "./list-fold";
 
 export type EntityHeading = {
@@ -40,11 +42,16 @@ export const entityApi = {
     get<ProfileIdentity>("entity-profile/sender", { source }),
 };
 
-export function entityLink(label: string, person: boolean, open: () => void) {
+export function entityLink(
+  label: string,
+  person: boolean,
+  open: () => void,
+  accessibleLabel?: string,
+) {
   return h(
     `button.chat-inline.${person ? "person-link" : "content-link"}`,
     {
-      attrs: { type: "button" },
+      attrs: { type: "button", "aria-label": accessibleLabel ?? false },
       on: { click: open },
     },
     label,
@@ -159,30 +166,75 @@ const relatedLabel = (kind: EntityProfile["kind"]) =>
     request: "Запросы",
   }) satisfies Record<ProfileRelatedKind, string>;
 
+function relatedMeetingDates(
+  related: readonly ProfileRelated[],
+  timeZone?: string,
+) {
+  const date = new Intl.DateTimeFormat("ru", {
+    dateStyle: "short",
+    timeZone,
+  });
+  const { time } = chatTime(timeZone);
+  const perDay = new Map<string, number>();
+  const meetings = related.flatMap(({ id, kind, start }) => {
+    if (kind !== "meeting" || !start) return [];
+    const at = Date.parse(start.text);
+    if (!Number.isFinite(at)) return [];
+    const day = date.format(at);
+    perDay.set(day, (perDay.get(day) ?? 0) + 1);
+    return [{ id, at, day }];
+  });
+  return new Map(
+    meetings.map(({ id, at, day }) => [
+      id,
+      (perDay.get(day) ?? 0) > 1 ? `${day}, ${time(at)}` : day,
+    ]),
+  );
+}
+
 export function entityBody(
   profile: EntityProfile,
   request: EntityOpen,
   open: (ref: EntityOpen) => void,
+  chatTimeZone?: string,
 ) {
   const subtitle = [profile.role?.text, profile.relationship?.text]
     .filter(Boolean)
     .join(" · ");
+  const timeZone = request.heading?.timeZone ?? chatTimeZone;
+  const meetingDates =
+    profile.kind === "person"
+      ? relatedMeetingDates(profile.related, timeZone)
+      : undefined;
   const related = (kind: ProfileRelatedKind) =>
     profile.related
       .filter((item) => item.kind === kind)
       .map((item) => {
         if (item.kind === "mail" || item.kind === "request")
           return h("span", item.title.text);
-        return entityLink(item.title.text, item.kind === "person", () =>
-          open({
-            id: item.id,
-            label: item.title.text,
-            context: request.context,
-            heading: request.heading?.timeZone
-              ? { timeZone: request.heading.timeZone }
-              : undefined,
-          }),
+        const date = meetingDates?.get(item.id);
+        const link = entityLink(
+          item.title.text,
+          item.kind === "person",
+          () =>
+            open({
+              id: item.id,
+              label: item.title.text,
+              context: request.context,
+              heading: timeZone ? { timeZone } : undefined,
+            }),
+          date ? `${item.title.text}, ${date}` : undefined,
         );
+        return date && item.start
+          ? h("span", [
+              link,
+              h(
+                "time.entity-meta.entity-related-date",
+                { attrs: { datetime: item.start.text, "aria-hidden": true } },
+                date,
+              ),
+            ])
+          : link;
       });
   const rows = [...profile.focus, ...profile.details];
   const keep = visible[profile.kind];
@@ -218,7 +270,7 @@ export function entityBody(
       : []),
   ];
   return [
-    ...meetingHeading(profile, request.heading),
+    ...meetingHeading(profile, { ...request.heading, timeZone }),
     ...(subtitle ? [h("p.entity-meta", subtitle)] : []),
     ...(profile.email ? [h("p", [emailLink(profile.email.text)])] : []),
     ...profile.focus

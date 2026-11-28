@@ -1396,6 +1396,7 @@ async fn entity_profile_projects_only_evidenced_fields_and_links_for_selected_us
     let task = reserve("task");
     let request = reserve("request");
     let mail = reserve("mail");
+    let meeting = reserve("meeting");
     let unlinked = reserve("unlinked");
     let seed = |id: &cynosure_contract::types::EntityId,
                 name: &str,
@@ -1508,6 +1509,34 @@ async fn entity_profile_projects_only_evidenced_fields_and_links_for_selected_us
         ),
         "mail",
     );
+    seed(
+        &meeting,
+        "meeting",
+        "ProfileMeeting",
+        Value::Record(
+            [
+                ("title".into(), t("Weekly catch-up")),
+                (
+                    "start".into(),
+                    Value::Time("2026-12-07T10:00:00+03:00".into()),
+                ),
+                (
+                    "end".into(),
+                    Value::Time("2026-12-07T10:30:00+03:00".into()),
+                ),
+                ("about".into(), t("")),
+            ]
+            .into(),
+        ),
+        "calendar",
+    );
+    seed(
+        &meeting,
+        "attendee",
+        "ProfileAttendee",
+        Value::Record([("target".into(), Value::EntityRef(person.clone()))].into()),
+        "calendar",
+    );
     for (from, slot, target, source) in [
         (&person, "links_task", &task, "note"),
         (&person, "links_request", &request, "note"),
@@ -1545,7 +1574,7 @@ async fn entity_profile_projects_only_evidenced_fields_and_links_for_selected_us
         }]
     );
     assert!(!profile.related_truncated);
-    assert_eq!(profile.related.len(), 3);
+    assert_eq!(profile.related.len(), 4);
     let find = |id: &cynosure_contract::types::EntityId| {
         profile.related.iter().find(|r| r.id == id.0).unwrap()
     };
@@ -1564,6 +1593,16 @@ async fn entity_profile_projects_only_evidenced_fields_and_links_for_selected_us
     assert!(find(&request).status.is_none());
     assert_eq!(find(&mail).kind, api::ProfileRelatedKind::Mail);
     assert!(find(&mail).due.is_none() && find(&mail).waiting.is_none());
+    let linked_meeting = find(&meeting);
+    assert_eq!(linked_meeting.kind, api::ProfileRelatedKind::Meeting);
+    assert_eq!(
+        linked_meeting.start,
+        Some(api::ProfileLine {
+            text: "2026-12-07T10:00:00+03:00".into(),
+            source: "calendar".into(),
+        })
+    );
+    assert!(linked_task.start.is_none());
     assert_eq!(server.get(&path).await.text().await.unwrap(), body);
     assert_eq!(
         server.get("/api/entity-profile?id=").await.status(),

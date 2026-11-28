@@ -35,6 +35,9 @@ pub struct ProfileRelated {
     pub id: String,
     pub kind: ProfileRelatedKind,
     pub title: ProfileLine,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub start: Option<ProfileLine>,
     pub due: Option<ProfileLine>,
     pub status: Option<ProfileLine>,
     pub waiting: Option<ProfileLine>,

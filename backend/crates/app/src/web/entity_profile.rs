@@ -382,6 +382,9 @@ fn describe_related(entity: &SlotEntity, sources: BTreeSet<String>) -> Option<Pr
     Some(ProfileRelated {
         id: entity.id.0.clone(),
         title: line(slot, field)?,
+        start: (kind == ProfileRelatedKind::Meeting)
+            .then(|| line(slot, "start"))
+            .flatten(),
         due: unique_slot(entity, "Assignment").and_then(|assignment| line(assignment, "due")),
         status: line(slot, "status"),
         waiting: line(slot, "waiting"),

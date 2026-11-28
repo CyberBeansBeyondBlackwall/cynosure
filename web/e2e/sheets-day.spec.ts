@@ -38,14 +38,21 @@ const ids = {
   meeting: "00000000-0000-4000-8000-0000000000a1",
   task: "00000000-0000-4000-8000-0000000000a2",
   person: (i: number) => `00000000-0000-4000-8000-00000000010${i}`,
+  repeat: (i: number) => `00000000-0000-4000-8000-00000000020${i}`,
 };
+const repeatTitle = "Планёрка направления";
+const repeatStarts = [
+  "2026-12-02T08:00:00Z",
+  "2026-12-08T22:30:00Z",
+  "2026-12-09T08:00:00Z",
+];
 const people = [
   "Анна Тестова",
   "Борис Пробный",
   "Вера Образцова",
   "Глеб Макетов",
   "Дина Шаблонова",
-];
+] as const;
 const related = (
   kind: ProfileRelated["kind"],
   id: string,
@@ -118,7 +125,13 @@ const profiles: Record<string, EntityProfile> = {
     relationship: line("подчинённая"),
     email: line("anna@example.invalid"),
     facts: [line("Работает с ключевыми клиентами")],
-    related: [related("task", ids.task, "Подготовить отчёт")],
+    related: [
+      related("task", ids.task, "Подготовить отчёт"),
+      ...repeatStarts.map((start, i) => ({
+        ...related("meeting", ids.repeat(i), repeatTitle),
+        start: line(start),
+      })),
+    ],
   }),
   [ids.task]: profile({
     id: ids.task,
@@ -181,7 +194,10 @@ async function mock(page: Page, chatHistory = history) {
   await page.route(/\/api\/chat\?/, (r) =>
     r.fulfill({
       json: chatHistory,
-      headers: { "x-cynosure-outbox-scope": "synthetic" },
+      headers: {
+        "x-cynosure-outbox-scope": "synthetic",
+        "x-cynosure-time-zone": "Europe/Moscow",
+      },
     }),
   );
   await page.route("**/api/chat/events?*", (r) =>
@@ -207,6 +223,46 @@ test.use({
   viewport: { width: 390, height: 844 },
   isMobile: true,
   hasTouch: true,
+});
+
+test("person meetings show local dates and distinguish same-day starts", async ({
+  page,
+}) => {
+  const mention = message(1, {
+    kind: "assistant",
+    text: [{ kind: "entity", id: ids.person(0), label: people[0] }],
+  });
+  await mock(page, { ...history, messages: [mention], cursor: "1" });
+  await page.goto("/");
+  await page.getByRole("button", { name: people[0] }).click();
+  const dialog = page.locator("dialog.chat-sheet");
+  await dialog.getByText("Подробнее", { exact: true }).click();
+  const labels = [
+    "02.12.2026",
+    "09.12.2026, 01:30",
+    "09.12.2026, 11:00",
+  ] as const;
+  await expect(dialog.locator("time.entity-related-date")).toHaveText(labels);
+  for (const label of labels) {
+    await expect(
+      dialog.getByRole("button", { name: `${repeatTitle}, ${label}` }),
+    ).toBeVisible();
+  }
+  expect(
+    await dialog
+      .locator("time.entity-related-date")
+      .evaluateAll((dates) =>
+        dates.map((date) => date.getAttribute("datetime")),
+      ),
+  ).toEqual(repeatStarts);
+  const requested = page.waitForRequest(
+    (request) =>
+      new URL(request.url()).searchParams.get("id") === ids.repeat(1),
+  );
+  await dialog
+    .getByRole("button", { name: `${repeatTitle}, ${labels[1]}` })
+    .click();
+  await requested;
 });
 
 test("the meeting gist opens a sheet with the full transcript", async ({
