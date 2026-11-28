@@ -12,7 +12,7 @@ use cynosure_contract::{
     channel::{InvocationId, InvocationRef, RunId},
     chat::ChatSend,
 };
-use cynosure_llm_client::{OpenAiThink, ThinkError};
+use cynosure_llm_client::OpenAiThink;
 use tokio::net::TcpListener;
 
 use super::*;
@@ -79,7 +79,6 @@ fn fixture(root: &std::path::Path) -> Result<State> {
         snapshot,
         PathBuf::from("/usr/bin/git"),
         OpenAiThink::new("http://127.0.0.1:1", "fixture", None)?,
-        2,
         codes(now() + 600)?,
         meeting_protocol::MeetingPackage::parse(include_str!(
             "../../../tests/fixtures/meeting.json"
@@ -190,13 +189,14 @@ async fn mocked_telegram_admits_each_label_and_only_resets_the_requested_copy() 
     assert_ne!(history(10), history(11));
     let second = history(11);
     let (_, mut generation) = state.user(10)?.unwrap();
-    let usage = usage::observer(state.database.clone(), "10".into(), 2);
+    let usage = usage::observer(state.database.clone(), "10".into());
     let invocation = InvocationRef {
         run: RunId("fixture".into()),
         invocation: InvocationId("step".into()),
     };
-    usage.start(&invocation, "fixture")?;
-    usage.start(&invocation, "fixture")?;
+    for _ in 0..30 {
+        usage.start(&invocation, "fixture")?;
+    }
     bot.accept_update(
         &state,
         &monitor,
@@ -207,11 +207,8 @@ async fn mocked_telegram_admits_each_label_and_only_resets_the_requested_copy() 
     assert_eq!(history(10), seed);
     assert_eq!(history(11), second);
     assert_eq!(history(13), seed);
-    assert_eq!(
-        usage.start(&invocation, "fixture"),
-        Err(ThinkError::HourlyLimit)
-    );
-    usage::observer(state.database.clone(), "11".into(), 2).start(&invocation, "fixture")?;
+    usage.start(&invocation, "fixture")?;
+    usage::observer(state.database.clone(), "11".into()).start(&invocation, "fixture")?;
     for _ in 0..2 {
         assert!(matches!(
             bot.handle(&state, 10, PROTOCOL).await?,
@@ -299,7 +296,7 @@ async fn mocked_openrouter_records_calls_and_only_admin_receives_usage() -> Resu
                     assert_eq!(request["stream"], false);
                     assert_eq!(request["model"], "openai/gpt-6.2-sol");
                     assert_eq!(request["reasoning"], json!({"effort":"medium"}));
-                    if replies.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 2 {
+                    if replies.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 3 {
                         return StatusCode::TOO_MANY_REQUESTS.into_response();
                     }
                     Json(json!({
@@ -337,33 +334,26 @@ async fn mocked_openrouter_records_calls_and_only_admin_receives_usage() -> Resu
         state.admit(123, CODE, now())?,
         Admission::Accepted
     ));
-    let reviewer =
-        provider
-            .clone()
-            .with_observer(usage::observer(state.database.clone(), "123".into(), 1));
-    let team = provider.clone().with_observer(usage::observer(
-        state.database.clone(),
-        "Команда".into(),
-        5,
-    ));
+    let reviewer = provider
+        .clone()
+        .with_observer(usage::observer(state.database.clone(), "123".into()));
+    let team = provider
+        .clone()
+        .with_observer(usage::observer(state.database.clone(), "Команда".into()));
     assert_eq!(
         reviewer.think(request.clone()).await?,
         Typed::Text("answer".into())
     );
     assert_eq!(
-        reviewer
-            .think(request.clone())
-            .await
-            .unwrap_err()
-            .downcast_ref::<ThinkError>(),
-        Some(&ThinkError::HourlyLimit)
+        reviewer.think(request.clone()).await?,
+        Typed::Text("answer".into())
     );
     assert!(matches!(
         team.step(&request, &[], ToolMode::FinalOnly).await?,
         Step::Final(Typed::Text(_))
     ));
     assert!(team.think(request).await.is_err());
-    assert_eq!(replies.load(std::sync::atomic::Ordering::SeqCst), 3);
+    assert_eq!(replies.load(std::sync::atomic::Ordering::SeqCst), 4);
     let db = crate::jury::connect(&state.database)?;
     let charged: (String, i64, i64, i64, f64) = db.query_row(
         "SELECT model, input_tokens, output_tokens, reasoning_tokens, cost FROM model_call WHERE actor='123'",
@@ -427,13 +417,13 @@ async fn mocked_openrouter_records_calls_and_only_admin_receives_usage() -> Resu
             "$0.7500",
             "$12.300000",
             "$0.450000",
-            "$0.046000",
-            "$0.052000",
+            "$0.069000",
+            "$0.075000",
             "123",
             "yesterday-reviewer",
             "Всего по шагам",
             "Всего по кодам приглашения",
-            "jury · $0.023000",
+            "jury · $0.046000",
             "Без кода · $0.029000",
             "Команда",
             "chat-reply · answer",
@@ -850,7 +840,6 @@ async fn mapped_telegram_reset_switches_the_shared_team_workspace_before_confirm
         dir.path().join("snapshot.sqlite"),
         "/usr/bin/git".into(),
         OpenAiThink::new("http://127.0.0.1:1", "fixture", None)?,
-        2,
         vec![],
         meeting_protocol::MeetingPackage::parse(include_str!(
             "../../../tests/fixtures/meeting.json"

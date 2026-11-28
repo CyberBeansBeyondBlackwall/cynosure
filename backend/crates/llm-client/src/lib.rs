@@ -95,8 +95,6 @@ pub enum ThinkError {
     FinalRejected,
     #[error("invalid memory tool call")]
     InvalidToolCall,
-    #[error("hourly model call limit reached")]
-    HourlyLimit,
     #[error("invalid model step budget")]
     InvalidStepBudget,
     #[error("model requested tools on the final step")]
@@ -147,7 +145,6 @@ impl ThinkError {
             Self::FinalRejected => "final_rejected",
             Self::InvalidToolCall => "invalid_tool_call",
             Self::InvalidStepBudget => "invalid_step_budget",
-            Self::HourlyLimit => "hourly_limit",
             Self::StepLimit => "step_limit",
             Self::MemoryRead => "memory_read",
             Self::MemoryResultTooLarge => "memory_result_too_large",

@@ -333,15 +333,10 @@ fn telegram_messages(lines: Vec<String>) -> Vec<String> {
 struct Recorder {
     database: PathBuf,
     actor: String,
-    hourly: u32,
 }
 
-pub(super) fn observer(database: PathBuf, actor: String, hourly: u32) -> Arc<dyn CallObserver> {
-    Arc::new(Recorder {
-        database,
-        actor,
-        hourly,
-    })
+pub(super) fn observer(database: PathBuf, actor: String) -> Arc<dyn CallObserver> {
+    Arc::new(Recorder { database, actor })
 }
 
 impl CallObserver for Recorder {
@@ -350,9 +345,18 @@ impl CallObserver for Recorder {
         invocation: &InvocationRef,
         model: &str,
     ) -> std::result::Result<i64, ThinkError> {
-        self.reserve(invocation, model, now())
-            .map_err(|_| ThinkError::Audit)?
-            .ok_or(ThinkError::HourlyLimit)
+        let conn = connect(&self.database).map_err(|_| ThinkError::Audit)?;
+        conn.execute(
+            "INSERT INTO model_call(actor,step,model,at) VALUES (?1,?2,?3,?4)",
+            params![
+                self.actor,
+                step(invocation),
+                metadata(model).unwrap_or("unknown"),
+                now()
+            ],
+        )
+        .map_err(|_| ThinkError::Audit)?;
+        Ok(conn.last_insert_rowid())
     }
 
     fn finish(&self, id: i64, usage: ProviderUsage) -> std::result::Result<(), ThinkError> {
@@ -365,39 +369,6 @@ impl CallObserver for Recorder {
             )
         }).map_err(|_| ThinkError::Audit)?;
         Ok(())
-    }
-}
-
-impl Recorder {
-    fn reserve(
-        &self,
-        invocation: &InvocationRef,
-        model: &str,
-        at: i64,
-    ) -> rusqlite::Result<Option<i64>> {
-        let mut conn = connect(&self.database)?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let oldest = at - 3600;
-        let used: u32 = tx.query_row(
-            "SELECT count(*) FROM model_call WHERE actor=?1 AND at>?2",
-            params![self.actor, oldest],
-            |row| row.get(0),
-        )?;
-        if used >= self.hourly {
-            return Ok(None);
-        }
-        tx.execute(
-            "INSERT INTO model_call(actor,step,model,at) VALUES (?1,?2,?3,?4)",
-            params![
-                self.actor,
-                step(invocation),
-                metadata(model).unwrap_or("unknown"),
-                at
-            ],
-        )?;
-        let id = tx.last_insert_rowid();
-        tx.commit()?;
-        Ok(Some(id))
     }
 }
 

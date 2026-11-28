@@ -148,8 +148,8 @@ spend by user, invitation label and step, and the five most expensive calls toda
 
 The registry records each HTTP attempt before it leaves the server and
 fills in token counts and billed cost from the completion response. Failed
-or interrupted calls with missing billing data still count towards the
-reviewer's rate limit and appear separately in the summary. Keep the registry
+or interrupted calls with missing billing data appear separately in the
+summary. The shared OpenRouter key cap controls spending. Keep the registry
 persistent across deploys. Alerts are claimed before sending because Telegram
 cannot deduplicate a lost response. A failed delivery is logged and stays
 claimed.

@@ -51,7 +51,6 @@ pub(crate) struct State {
     snapshot: PathBuf,
     git: PathBuf,
     model: OpenAiThink,
-    hourly: u32,
     invitations: Vec<Invitation>,
     meeting: meeting_protocol::MeetingPackage,
     active: Mutex<HashMap<i64, Workspace>>,
@@ -188,7 +187,6 @@ impl Jury {
             &std::fs::read_to_string(path("CYNOSURE_JURY_CODES_FILE")?)?,
             expires,
         )?;
-        let hourly = required("CYNOSURE_JURY_CALLS_PER_HOUR")?.parse()?;
         let key = required("CYNOSURE_LLM_API_KEY")?;
         let model = OpenAiThink::new(
             "https://openrouter.ai/api/v1",
@@ -199,7 +197,7 @@ impl Jury {
         let token =
             telegram::configured_token()?.ok_or("jury demo requires a Telegram token source")?;
         let bot = bot::Bot::production(&token, &required("CYNOSURE_PUBLIC_ORIGIN")?)?;
-        let state = State::open(root, snapshot, git, model, hourly, invitations, meeting)?;
+        let state = State::open(root, snapshot, git, model, invitations, meeting)?;
         let usage = usage::Usage::new(
             state.database.clone(),
             &key,
@@ -247,12 +245,11 @@ impl State {
         snapshot: PathBuf,
         git: PathBuf,
         model: OpenAiThink,
-        hourly: u32,
         invitations: Vec<Invitation>,
         meeting: meeting_protocol::MeetingPackage,
     ) -> Result<Self> {
-        if !root.is_absolute() || hourly == 0 || !git.is_file() {
-            return Err("jury requires an absolute state directory, a Git executable and a positive hourly limit".into());
+        if !root.is_absolute() || !git.is_file() {
+            return Err("jury requires an absolute state directory and a Git executable".into());
         }
         #[cfg(unix)]
         {
@@ -324,7 +321,6 @@ impl State {
             snapshot,
             git,
             model,
-            hourly,
             invitations,
             meeting,
             active: Mutex::default(),
@@ -433,11 +429,9 @@ impl State {
     }
 
     fn team_model(&self) -> OpenAiThink {
-        self.model.clone().with_observer(usage::observer(
-            self.database.clone(),
-            "Команда".into(),
-            self.hourly,
-        ))
+        self.model
+            .clone()
+            .with_observer(usage::observer(self.database.clone(), "Команда".into()))
     }
 
     fn open_team(&self, storage: UserStorage) -> Result<Arc<UserHost>> {
@@ -516,11 +510,10 @@ impl State {
                 team.chat_replies,
             );
         }
-        let model = self.model.clone().with_observer(usage::observer(
-            self.database.clone(),
-            id.to_string(),
-            self.hourly,
-        ));
+        let model = self
+            .model
+            .clone()
+            .with_observer(usage::observer(self.database.clone(), id.to_string()));
         let host = self.open_demo(storage, model)?;
         // The replay's workflow actor is local to this DB. Browser state
         // and sessions are scoped independently to the exact workspace copy.
