@@ -192,6 +192,16 @@ impl<'a, E: Entities + ?Sized> Checker<'a, E> {
         let card = join(pointer, "card");
         let question = flat(&page.card.question);
         self.text(&join(&card, "question"), &page.card.question)?;
+        for (field, phrase) in [
+            ("yes_outcome", page.card.yes_outcome.as_deref()),
+            ("no_outcome", page.card.no_outcome.as_deref()),
+        ] {
+            // A published card can predate outcome phrases.
+            if let Some(phrase) = phrase {
+                self.out
+                    .extend(check_outcome(join(&card, field), &question, Some(phrase)));
+            }
+        }
         let text = page.card.draft.as_ref().map_or("", |d| d.text.as_str());
         if let Some(extra) = &page.card.extra {
             self.caption(&join(&card, "extra"), extra, &[&question, text])?;
@@ -246,6 +256,64 @@ impl<'a, E: Entities + ?Sized> Checker<'a, E> {
         }
         Ok(())
     }
+}
+
+/// Newly authored cards need an explicit phrase for both answers.
+pub(crate) fn decision_outcomes(
+    question: &ChatText,
+    yes: Option<&str>,
+    no: Option<&str>,
+) -> Vec<WidgetDiagnostic> {
+    let question = flat(question);
+    [
+        check_outcome("/card/yes_outcome".into(), &question, yes),
+        check_outcome("/card/no_outcome".into(), &question, no),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+fn check_outcome(
+    pointer: String,
+    question: &str,
+    phrase: Option<&str>,
+) -> Option<WidgetDiagnostic> {
+    let (code, message) = match phrase {
+        None => (
+            WidgetCode::DecisionOutcome,
+            "The outcome phrase is missing.",
+        ),
+        Some(phrase) if phrase.trim().is_empty() => {
+            (WidgetCode::DecisionOutcome, "The outcome phrase is empty.")
+        }
+        Some(phrase) if phrase.chars().count() > 30 => (
+            WidgetCode::DecisionOutcome,
+            "The outcome phrase has more than 30 characters.",
+        ),
+        Some(phrase) if phrase.contains(['\n', '\r', '\u{2028}', '\u{2029}']) => (
+            WidgetCode::DecisionOutcome,
+            "The outcome phrase spans more than one line.",
+        ),
+        Some(phrase) if markup(phrase) => (WidgetCode::Markup, "The outcome contains markup."),
+        Some(phrase) => {
+            let title: Vec<_> = words(question).collect();
+            let outcome: Vec<_> = words(phrase).collect();
+            if title.is_empty() || !outcome.windows(title.len()).any(|part| part == title) {
+                return None;
+            }
+            (
+                WidgetCode::DecisionOutcome,
+                "The outcome repeats the question.",
+            )
+        }
+    };
+    Some(WidgetDiagnostic {
+        code,
+        pointer,
+        message: message.into(),
+        hint: Some("Write one short plain Russian phrase about what will actually happen, e.g. «Выдам доступ». If nothing will happen, use the bare state «Принято» or «Отклонено».".into()),
+    })
 }
 
 /// Validate agent-authored mail presentation before it can reach a card.

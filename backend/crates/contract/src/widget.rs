@@ -55,6 +55,8 @@ pub enum WidgetCode {
     QuestionHeading,
     /// A mail heading must ask about a concrete action and its object.
     DecisionQuestion,
+    /// A decision outcome is missing, too long, multiline, or repeats the question.
+    DecisionOutcome,
     /// A result or «what was done» line has no object.
     MissingObject,
     /// A task row carries more than one link.

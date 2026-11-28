@@ -691,6 +691,8 @@ fn proposal_card(
         }),
         yes_label: "Включить показанную версию".into(),
         no_label: "Оставить сценарий без изменений".into(),
+        yes_outcome: None,
+        no_outcome: None,
     }
 }
 

@@ -663,7 +663,15 @@ impl ChatStore {
                 "UPDATE chat_binding SET reversal=?1 WHERE page=?2",
                 params![reversal, id.0.to_string()],
             )?;
-            if let Some((next, card)) = replacement {
+            if let Some((next, mut card)) = replacement {
+                if let (Authority::Approval(previous), Authority::Approval(reissued)) = (old, &next)
+                    && previous.run == reissued.run
+                {
+                    // A reopened approval keeps its authored outcomes even on an
+                    // offline host that cannot look up the mail research plan.
+                    card.yes_outcome = card.yes_outcome.or_else(|| p.card.yes_outcome.take());
+                    card.no_outcome = card.no_outcome.or_else(|| p.card.no_outcome.take());
+                }
                 if let Some(draft) = p.card.draft.take() {
                     p.previous_drafts.push(draft);
                 }
@@ -955,6 +963,69 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reissued_approval_keeps_stored_outcomes_when_the_replacement_has_none() -> Result<()> {
+        use cynosure_contract::channel::{InvocationId, InvocationRef, RunId};
+
+        let chat = ChatStore::open(Path::new(":memory:"))?;
+        let authority = |id: &str| {
+            Authority::Approval(InvocationRef {
+                run: RunId("fixture".into()),
+                invocation: InvocationId(id.into()),
+            })
+        };
+        let replacement = DecisionCard {
+            question: plain("Дать Сергею доступ к CRM?"),
+            extra: None,
+            draft: None,
+            yes_label: "Да".into(),
+            no_label: "Нет".into(),
+            yes_outcome: None,
+            no_outcome: None,
+        };
+        let page = DecisionPage {
+            id: PageId(Uuid::new_v4()),
+            revision: 1,
+            kind: DecisionKind::ExactApproval,
+            card: DecisionCard {
+                yes_outcome: Some("Выдам доступ".into()),
+                no_outcome: Some("Отклонено".into()),
+                ..replacement.clone()
+            },
+            previous_drafts: vec![],
+            state: DecisionState::Approved,
+            undoable: false,
+            change_until: Some(20),
+            receipt: None,
+            editable: None,
+            repeats: None,
+            requester_plural: None,
+        };
+        let old = authority("original");
+        let message = chat.publish(
+            "fixture/approval",
+            10,
+            ChatBody::Decisions {
+                pages: vec![page.clone()],
+            },
+            None,
+            &[(old.clone(), page.clone())],
+        )?;
+        chat.transition(
+            ChatLink {
+                message: message.id,
+                page: Some(page.id),
+            },
+            &old,
+            DecisionState::Pending,
+            Some((authority("reopened"), replacement)),
+            None,
+        )?;
+        let pending = chat.pending_pages()?;
+        assert_eq!(pending[0].card, page.card);
+        Ok(())
+    }
+
+    #[test]
     fn morning_moves_authored_approval_but_preserves_reply_snapshots() -> Result<()> {
         let chat = ChatStore::open(Path::new(":memory:"))?;
         let pending = DecisionPage {
@@ -967,6 +1038,8 @@ mod tests {
                 draft: None,
                 yes_label: "Enable".into(),
                 no_label: "Reject".into(),
+                yes_outcome: None,
+                no_outcome: None,
             },
             previous_drafts: vec![],
             state: DecisionState::Pending,

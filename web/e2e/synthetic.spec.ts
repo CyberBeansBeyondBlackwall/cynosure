@@ -232,6 +232,15 @@ test("chat decisions use the real owners, preserve replies, refresh a stale tab,
     );
     return { decision, publications };
   };
+  const outcome = card.locator(".chat-outcome");
+  const change = card.getByRole("button", { name: "изменить", exact: true });
+  const heightBeforeNo = (await card.boundingBox())?.height;
+  await card.getByRole("button", { name: "Нет", exact: true }).click();
+  await expect(card).toHaveAttribute("data-state", "rejected");
+  await expect(outcome).toHaveText("Отклонено · изменить");
+  expect((await card.boundingBox())?.height).toBe(heightBeforeNo);
+  await change.click();
+  await expect(card).toHaveAttribute("data-state", "pending");
   const height = (await card.boundingBox())?.height;
   await card.getByRole("button", { name: "Да", exact: true }).click();
   await expect(live.locator(`[data-page="${approval.page}"]`)).toHaveAttribute(
@@ -241,13 +250,10 @@ test("chat decisions use the real owners, preserve replies, refresh a stale tab,
   await expect(
     page.getByRole("button", { name: /^[0-9]+ решени/ }),
   ).toHaveCount(0);
-  const change = live.getByRole("button", { name: "изменить", exact: true });
   await expect(change).toBeVisible();
   await expect(change).toHaveCSS("clip-path", "none");
   await expect(change).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-  await expect(card.locator(".chat-outcome")).toHaveText(
-    "Выполню в 12:01 · изменить",
-  );
+  await expect(outcome).toHaveText("Принято · изменить");
   expect((await card.boundingBox())?.height).toBe(height);
   const held = (await state()).decision;
   expect(held?.change_until).toBe(Date.parse("2026-12-08T12:01:00+03:00"));
@@ -260,7 +266,7 @@ test("chat decisions use the real owners, preserve replies, refresh a stale tab,
   const advanced = await page.request.post("/_fixture/advance-grace");
   expect(advanced.status()).toBe(204);
   await expect(change).toHaveCount(0);
-  await expect(card.locator(".chat-outcome")).toHaveText("Выполнено в 12:02");
+  await expect(outcome).toHaveText("Выполнено в 12:02");
   expect((await card.boundingBox())?.height).toBe(height);
   const completed = await state();
   expect(completed.publications).toHaveLength(1);

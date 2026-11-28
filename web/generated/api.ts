@@ -22,7 +22,11 @@ export type ChatLink = { message: MessageId, page: PageId | null, };
 export type ChatDraft = { caption: Array<TextPart>, text: string, scenario?: ScenarioGraph, };
 export type DecisionKind = "draft_review" | "exact_approval" | "structure";
 export type DecisionState = "pending" | "approved" | "rejected" | "revising" | "closed";
-export type DecisionCard = { question: Array<TextPart>, extra: Array<TextPart> | null, draft: ChatDraft | null, yes_label: string, no_label: string, };
+export type DecisionCard = { question: Array<TextPart>, extra: Array<TextPart> | null, draft: ChatDraft | null, yes_label: string, no_label: string,
+/**
+ * Agent-authored status for this answer. Older cards omit it.
+ */
+yes_outcome?: string, no_outcome?: string, };
 export type DecisionReceipt = { "kind": "failed", action: string, } | { "kind": "completed", action: string, at_ms: number, };
 export type DecisionRepeats = { count: number,
 /**

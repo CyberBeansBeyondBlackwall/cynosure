@@ -25,6 +25,7 @@ Examples:
 • Дать Сергею К. доступ к CRM?
 Return question as ordered parts. They concatenate exactly, so preserve spaces and punctuation at part boundaries. Link inflected names of relevant people, meetings or tasks by their exact observed memory IDs. Use null for entity when no matching entity was observed.
 Set requester_plural to the grammatical number of the displayed original sender. Use true for «Организаторы конференции» and false for singular people or «Команда проекта».
+Write yes_outcome and no_outcome in Russian for the two answers. Each is one plain-text phrase, at most 30 characters including spaces. For an action the workflow will actually carry out, use the assistant's first-person future tense, for example «Выдам доступ» for granting access or «Откажу Сергею» if the workflow will send a refusal. Give neither a time nor punctuation at the end. Use «Принято» or «Отклонено» if the answer only records a decision or the workflow does not establish an action for that answer. A request in a letter does not establish what the workflow will do. Leave out wording already in the question, including its infinitive, and any operational boilerplate.
 Before returning, count the characters in each joined question and shorten any over 60. Check that each question contains one clause and any caption adds a new fact.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,6 +33,10 @@ pub(crate) struct MailCard {
     pub question: Vec<Part>,
     pub caption: Option<String>,
     pub requester_plural: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yes_outcome: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_outcome: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,6 +59,8 @@ pub(crate) fn schema() -> Type {
             ("question".into(), Type::List(Box::new(part))),
             ("caption".into(), optional_text()),
             ("requester_plural".into(), Type::Bool),
+            ("yes_outcome".into(), Type::Text),
+            ("no_outcome".into(), Type::Text),
         ]
         .into(),
     )))
@@ -88,8 +95,8 @@ impl MailCard {
         message: &str,
     ) -> crate::Result<Vec<cynosure_contract::widget::WidgetDiagnostic>> {
         let caption = self.caption.as_ref().map(plain);
-        let mut issues =
-            widget_checks::mail_card(entities, &self.question(), caption.as_ref(), message)?;
+        let question = self.question();
+        let mut issues = widget_checks::mail_card(entities, &question, caption.as_ref(), message)?;
         for issue in &mut issues {
             if issue.pointer.starts_with("/card/extra") {
                 issue.pointer = "/card/caption".into();
@@ -99,12 +106,19 @@ impl MailCard {
                 issue.pointer = format!("{path}/entity");
             }
         }
+        issues.extend(widget_checks::decision_outcomes(
+            &question,
+            self.yes_outcome.as_deref(),
+            self.no_outcome.as_deref(),
+        ));
         Ok(issues)
     }
 
     pub(crate) fn apply(&self, page: &mut DecisionPage) {
         page.card.question = self.question();
         page.card.extra = self.caption.as_ref().map(plain);
+        page.card.yes_outcome = self.yes_outcome.as_deref().map(|s| s.trim().into());
+        page.card.no_outcome = self.no_outcome.as_deref().map(|s| s.trim().into());
         page.requester_plural = Some(self.requester_plural);
     }
 }
@@ -145,6 +159,8 @@ pub(crate) fn fixture_card(question: Option<&str>) -> cynosure_contract::types::
                 ("question".into(), Value::List(vec![part])),
                 ("caption".into(), Value::Optional(None)),
                 ("requester_plural".into(), Value::Bool(false)),
+                ("yes_outcome".into(), Value::Text("Принято".into())),
+                ("no_outcome".into(), Value::Text("Отклонено".into())),
             ]
             .into(),
         ))

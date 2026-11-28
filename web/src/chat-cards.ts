@@ -110,11 +110,12 @@ export function decisionOutcome(page: DecisionPage, when: CardActions["when"]) {
   if (receipt?.kind === "failed") return "Не удалось выполнить";
   if (receipt?.kind === "completed")
     return `Выполнено в ${when(receipt.at_ms)}`;
-  if (state === "rejected")
-    return due === undefined ? "Отклонено" : "Не буду выполнять";
-  if (due === undefined) return "Подтверждено, результата пока нет";
-  const verb = card.yes_label === "Отправить" ? "Отправлю" : "Выполню";
-  return `${verb} в ${when(due)}`;
+  const accepted = state === "approved";
+  const fallback = accepted ? "Принято" : "Отклонено";
+  const phrase = accepted ? card.yes_outcome : card.no_outcome;
+  return due === undefined || !phrase || phrase === fallback
+    ? fallback
+    : `${phrase} в ${when(due)}`;
 }
 function decision(page: DecisionPage, active: boolean, a: CardActions) {
   const { card, state, change_until: due } = page;

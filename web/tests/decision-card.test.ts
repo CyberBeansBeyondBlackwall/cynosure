@@ -123,7 +123,7 @@ test("decision outcomes report state without repeating the question or receipt a
     revision: 1,
     kind: "exact_approval",
     card: {
-      question: [{ kind: "text", text: "Подтвердить запуск?" }],
+      question: [{ kind: "text", text: "Дать Сергею К. доступ к CRM?" }],
       draft: null,
       extra: null,
       yes_label: "Подтвердить действие",
@@ -136,25 +136,44 @@ test("decision outcomes report state without repeating the question or receipt a
   const deadline = 1;
   const executed = 2;
   const when = (ms: number) => (ms === deadline ? "09:03" : "09:04");
+  const card = {
+    ...page.card,
+    yes_outcome: "Выдам доступ",
+    no_outcome: "Откажу",
+  };
   const cases: [Partial<DecisionPage>, string][] = [
-    [{ change_until: deadline }, "Выполню в 09:03"],
+    [{ card, change_until: deadline }, "Выдам доступ в 09:03"],
+    [{ card, state: "rejected", change_until: deadline }, "Откажу в 09:03"],
     [
       {
+        card: { ...card, no_outcome: "Отклонено" },
+        state: "rejected",
         change_until: deadline,
-        card: { ...page.card, yes_label: "Отправить" },
       },
-      "Отправлю в 09:03",
+      "Отклонено",
     ],
-    [{ state: "rejected", change_until: deadline }, "Не буду выполнять"],
-    [{ state: "rejected" }, "Отклонено"],
     [
-      { receipt: { kind: "completed", action: "Запуск", at_ms: executed } },
+      { card: { ...card, yes_outcome: "Принято" }, change_until: deadline },
+      "Принято",
+    ],
+    [{ change_until: deadline }, "Принято"],
+    [{ state: "rejected", change_until: deadline }, "Отклонено"],
+    [{ card, state: "rejected" }, "Отклонено"],
+    [
+      {
+        card,
+        receipt: {
+          kind: "completed",
+          action: "Доступ к CRM выдан",
+          at_ms: executed,
+        },
+      },
       "Выполнено в 09:04",
     ],
     [{ receipt: { kind: "failed", action: "Запуск" } }, "Не удалось выполнить"],
     [{ state: "revising" }, "На доработке"],
     [{ state: "closed" }, "Закрыто"],
-    [{}, "Подтверждено, результата пока нет"],
+    [{}, "Принято"],
   ];
   for (const [outcome, label] of cases)
     expect(decisionOutcome({ ...page, ...outcome }, when)).toBe(label);

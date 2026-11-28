@@ -71,6 +71,8 @@ fn page(question: ChatText, extra: Option<ChatText>, caption: &str, draft: &str)
             }),
             yes_label: "Да".into(),
             no_label: "Нет".into(),
+            yes_outcome: None,
+            no_outcome: None,
         },
         previous_drafts: vec![],
         state: DecisionState::Pending,
@@ -102,6 +104,48 @@ fn a_caption_that_adds_a_fact_passes() {
         LETTER,
     );
     expect(&decision(&known(), &good).unwrap(), &[]);
+}
+
+#[test]
+fn new_outcome_phrases_are_checked_at_each_answer_field() {
+    let question = plain("Дать доступ к CRM?");
+    expect(
+        &decision_outcomes(&question, Some("Выдам доступ"), Some("Отклонено")),
+        &[],
+    );
+    expect(
+        &decision_outcomes(&question, Some("Не буду дать ДОСТУП к CRM"), None),
+        &[
+            (WidgetCode::DecisionOutcome, "/card/yes_outcome"),
+            (WidgetCode::DecisionOutcome, "/card/no_outcome"),
+        ],
+    );
+    let at_limit = "я".repeat(30);
+    expect(
+        &decision_outcomes(&question, Some(&at_limit), Some("Откажу Сергею")),
+        &[],
+    );
+    for invalid in ["  ", "Откажу\nСергею", &"я".repeat(31)] {
+        expect(
+            &decision_outcomes(&question, Some("Выдам доступ"), Some(invalid)),
+            &[(WidgetCode::DecisionOutcome, "/card/no_outcome")],
+        );
+    }
+    expect(
+        &decision_outcomes(&question, Some("<b>Выдам доступ</b>"), Some("Отклонено")),
+        &[(WidgetCode::Markup, "/card/yes_outcome")],
+    );
+}
+
+#[test]
+fn published_cards_allow_missing_outcome_phrases_but_check_present_values() {
+    let mut saved = page(ask_question(), None, "", LETTER);
+    expect(&decision(&known(), &saved).unwrap(), &[]);
+    saved.card.no_outcome = Some("".into());
+    expect(
+        &decision(&known(), &saved).unwrap(),
+        &[(WidgetCode::DecisionOutcome, "/card/no_outcome")],
+    );
 }
 
 #[test]

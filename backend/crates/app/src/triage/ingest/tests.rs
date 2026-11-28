@@ -95,6 +95,7 @@ impl Letter {
 #[derive(Clone)]
 enum Reply {
     Decision(&'static str),
+    DecisionWithOutcomeRepair(&'static str),
     DecisionWithoutLookup(&'static str),
     JoinObserved,
     JoinUnobserved(String),
@@ -199,8 +200,9 @@ impl ModelStep for Script {
                     format!("Cedar Room booking: {}", ORIGINAL.body)
                 );
             }
+            let repair_outcome = matches!(reply, Reply::DecisionWithOutcomeRepair(_));
             let (kind, message, reference) = match reply {
-                Reply::Decision(question) => {
+                Reply::Decision(question) | Reply::DecisionWithOutcomeRepair(question) => {
                     if letter.id == ORIGINAL.id {
                         assert!(candidates.is_empty());
                     } else {
@@ -234,21 +236,38 @@ impl ModelStep for Script {
                     ("join", "Same room, date, and $120 price", Some(reference))
                 }
             };
-            self.letters.lock().unwrap().pop_front().unwrap();
+            let mut card = super::mail_card::fixture_card((kind == "decision").then_some(
+                if message.contains("$180") {
+                    "Согласовать бронь зала Cedar за $180?"
+                } else {
+                    "Согласовать бронь зала Cedar за $120?"
+                },
+            ));
+            let correction = request.spec.task.contains("/card/yes_outcome");
+            if repair_outcome {
+                let Value::Optional(Some(card)) = &mut card else {
+                    unreachable!("decision has a card")
+                };
+                let Value::Record(fields) = card.as_mut() else {
+                    unreachable!("card is a record")
+                };
+                fields.insert(
+                    "yes_outcome".into(),
+                    text(if correction {
+                        "Отмечу для проверки"
+                    } else {
+                        ""
+                    }),
+                );
+            }
+            if !repair_outcome || correction {
+                self.letters.lock().unwrap().pop_front().unwrap();
+            }
             Ok(Step::Final(Value::Record(
                 [
                     ("summary".into(), text(letter.body)),
                     ("links".into(), Value::List(vec![])),
-                    (
-                        "card".into(),
-                        super::mail_card::fixture_card((kind == "decision").then_some(
-                            if message.contains("$180") {
-                                "Согласовать бронь зала Cedar за $180?"
-                            } else {
-                                "Согласовать бронь зала Cedar за $120?"
-                            },
-                        )),
-                    ),
+                    ("card".into(), card),
                     (
                         "intent".into(),
                         Value::Record(
@@ -282,6 +301,28 @@ async fn deliver(host: &UserHost, storage: &UserStorage, letter: Letter) -> Resu
     let run = letter.publish(host, storage).await?;
     host.drain_mail().await?;
     Ok(run)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn malformed_card_outcome_is_retried_before_the_card_is_published() -> Result<()> {
+    let (_dir, storage) = storage()?;
+    let model = Script::new([(
+        ORIGINAL,
+        Reply::DecisionWithOutcomeRepair(ORIGINAL_QUESTION),
+    )]);
+    let host = UserHost::open_ingestion(&storage, model.clone(), 2)?;
+    let run = deliver(&host, &storage, ORIGINAL).await?;
+    model.assert_researched(&[run]);
+    let pages = host.chat.pending_pages()?;
+    let [page] = pages.as_slice() else {
+        panic!("expected one repaired card")
+    };
+    assert_eq!(
+        page.card.yes_outcome.as_deref(),
+        Some("Отмечу для проверки")
+    );
+    assert_eq!(page.card.no_outcome.as_deref(), Some("Отклонено"));
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

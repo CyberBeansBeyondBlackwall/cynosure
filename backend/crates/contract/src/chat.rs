@@ -104,6 +104,13 @@ pub struct DecisionCard {
     pub draft: Option<ChatDraft>,
     pub yes_label: String,
     pub no_label: String,
+    /// Agent-authored status for this answer. Older cards omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub yes_outcome: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub no_outcome: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
