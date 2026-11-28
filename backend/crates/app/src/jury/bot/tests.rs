@@ -94,6 +94,25 @@ fn update(update_id: i64, id: i64, text: &str) -> Value {
 
 type Requests = Arc<Mutex<Vec<(String, Value)>>>;
 
+fn assert_launcher(messages: &[(String, Value)], id: i64, text: &str) {
+    let [(keyboard_method, keyboard), (inline_method, inline)] = messages else {
+        panic!("expected two Telegram messages for the launcher");
+    };
+    assert_eq!(keyboard_method, "sendMessage");
+    assert_eq!(inline_method, "sendMessage");
+    assert_eq!(keyboard["chat_id"], id);
+    assert_eq!(inline["chat_id"], id);
+    assert_eq!(inline["text"], text);
+    assert_eq!(
+        keyboard["reply_markup"],
+        json!({"resize_keyboard": true, "keyboard": [[{"text": RESET}, {"text": HELP}]]})
+    );
+    assert_eq!(
+        inline["reply_markup"],
+        json!({"inline_keyboard": [[{"text": OPEN, "web_app": {"url": format!("{ORIGIN}/telegram/")}}]]})
+    );
+}
+
 async fn mock(
     AxumState(requests): AxumState<Requests>,
     Path(method): Path<String>,
@@ -144,23 +163,19 @@ async fn mocked_telegram_admits_each_label_and_only_resets_the_requested_copy() 
     {
         let requests = requests.lock().unwrap();
         let replies = &requests[1..];
-        assert_eq!(replies.len(), 11);
+        assert_eq!(replies.len(), 15);
         assert_eq!(replies[0].1["text"], "Доступ не предоставлен.");
-        for (_, welcome) in [&replies[1], &replies[2], &replies[9]] {
-            assert_eq!(welcome["text"], GUIDE);
-            let keys = &welcome["reply_markup"]["keyboard"];
-            assert_eq!(keys[0][0]["text"], "Открыть Cynosure");
-            assert_eq!(keys[0][0]["web_app"]["url"], format!("{ORIGIN}/telegram/"));
-            assert_eq!(keys[1][0]["text"], RESET);
-            assert_eq!(keys[1][1]["text"], HELP);
-        }
+        assert_launcher(&replies[1..3], 10, GUIDE);
+        assert_launcher(&replies[3..5], 11, GUIDE);
         assert!(
-            replies[3..8]
+            replies[5..10]
                 .iter()
                 .all(|(_, r)| r["text"] == replies[0].1["text"])
         );
-        assert_eq!(replies[8].1["text"], GREETING);
-        assert!(replies[8].1.get("reply_markup").is_none());
+        assert_eq!(replies[10].1["text"], GREETING);
+        assert!(replies[10].1.get("reply_markup").is_none());
+        assert_launcher(&replies[11..13], 13, GUIDE);
+        assert_launcher(&replies[13..15], ADMIN, GUIDE);
     }
 
     let host = |id| {
@@ -203,6 +218,24 @@ async fn mocked_telegram_admits_each_label_and_only_resets_the_requested_copy() 
         serde_json::from_value(update(10, 10, RESET))?,
     )
     .await?;
+    for text in ["/start", HELP] {
+        bot.accept_update(
+            &state,
+            &monitor,
+            serde_json::from_value(update(13, 10, text))?,
+        )
+        .await?;
+    }
+    {
+        let requests = requests.lock().unwrap();
+        assert_launcher(
+            &requests[16..18],
+            10,
+            "Ваше демо сброшено до утра 10 декабря. Откройте Cynosure заново.",
+        );
+        assert_launcher(&requests[18..20], 10, GUIDE);
+        assert_launcher(&requests[20..], 10, GUIDE);
+    }
     assert!(generation.changed().await.is_err());
     assert_eq!(history(10), seed);
     assert_eq!(history(11), second);
@@ -492,10 +525,14 @@ async fn deployed_invites_and_model() -> Result<()> {
     }
     {
         let requests = requests.lock().unwrap();
-        assert_eq!(requests.len(), 6);
-        for replies in requests.chunks_exact(2) {
+        assert_eq!(requests.len(), 9);
+        for replies in requests.chunks_exact(3) {
             assert_eq!(replies[0].1["text"], GREETING);
-            assert_eq!(replies[1].1["text"], GUIDE);
+            assert_launcher(
+                &replies[1..],
+                replies[0].1["chat_id"].as_i64().unwrap(),
+                GUIDE,
+            );
         }
     }
     let copies: i64 = registry.query_row(
@@ -650,7 +687,7 @@ fn sign_launch(token: &str, id: i64) -> String {
     use ring::hmac;
     let date = now().to_string();
     let user = json!({"id": id}).to_string();
-    let data = format!("auth_date={date}\nuser={user}");
+    let data = format!("auth_date={date}\nquery_id=fixture-launch\nuser={user}");
     let hash = hmac::sign(&crate::telegram::init_data::key(token), data.as_bytes());
     let hash: String = hash
         .as_ref()
@@ -661,6 +698,7 @@ fn sign_launch(token: &str, id: i64) -> String {
     proof
         .query_pairs_mut()
         .append_pair("auth_date", &date)
+        .append_pair("query_id", "fixture-launch")
         .append_pair("user", &user)
         .append_pair("hash", &hash);
     proof.query().unwrap().into()
@@ -725,10 +763,24 @@ async fn mapped_telegram_reset_switches_the_shared_team_workspace_before_confirm
     let bot = Bot::new(Url::parse(&format!("{url}/fake-bot/"))?, ORIGIN)?;
     let usage = Usage::new(state.database.clone(), "fixture-key", "1")?;
     let client = Client::new();
+    bot.accept_update(
+        &state,
+        &usage,
+        serde_json::from_value(update(1, MAPPED, "/start"))?,
+    )
+    .await?;
+    let session_path = {
+        let requests = requests.lock().unwrap();
+        assert_launcher(&requests, MAPPED, GUIDE);
+        let launch = requests[1].1["reply_markup"]["inline_keyboard"][0][0]["web_app"]["url"]
+            .as_str()
+            .unwrap();
+        format!("{}session", Url::parse(launch)?.path())
+    };
     let proof = sign_launch(TOKEN, MAPPED);
     let exchange = || {
         client
-            .post(format!("{url}/telegram/session"))
+            .post(format!("{url}{session_path}"))
             .header(header::HOST, "example.test")
             .header(header::ORIGIN, ORIGIN)
             .json(&json!({"init_data":proof}))
@@ -780,15 +832,15 @@ async fn mapped_telegram_reset_switches_the_shared_team_workspace_before_confirm
     bot.accept_update(
         &state,
         &usage,
-        serde_json::from_value(update(1, MAPPED, RESET))?,
+        serde_json::from_value(update(2, MAPPED, RESET))?,
     )
     .await?;
     {
         let requests = requests.lock().unwrap();
-        assert_eq!(requests.len(), 1);
-        assert_eq!(
-            requests[0].1["text"],
-            "Ваше демо сброшено до утра 10 декабря. Откройте Cynosure заново."
+        assert_launcher(
+            &requests[2..],
+            MAPPED,
+            "Ваше демо сброшено до утра 10 декабря. Откройте Cynosure заново.",
         );
     }
     tokio::time::timeout(std::time::Duration::from_secs(2), async {

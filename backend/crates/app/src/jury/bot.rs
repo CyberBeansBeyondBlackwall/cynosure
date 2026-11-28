@@ -10,12 +10,13 @@ use super::{
 };
 use crate::{Result, meeting_protocol};
 
+const OPEN: &str = "Открыть Cynosure";
 const RESET: &str = "Сбросить демо";
 const HELP: &str = "Как пользоваться";
 const PROTOCOL: &str = "Протокол встречи";
 const GREETING: &str =
     "Привет! Я Cynosure, помощник руководителя. Вставьте код приглашения в этот чат.";
-const GUIDE: &str = "Cynosure — помощник руководителя. В демо работают настоящие модели на данных организаторов. Вы начинаете утром 10 декабря.
+const GUIDE: &str = "Cynosure — помощник руководителя. В демо работают настоящие модели на данных организаторов. Вы начинаете утром 10 декабря. Нажмите «Открыть Cynosure» под этим сообщением или в меню бота.
 
 • Ответьте на решение и попробуйте «изменить». Откройте человека, встречу, задачу и «Сдвинет ещё 4 дела».
 • Ответьте на вопрос об автоматизации или выберите отправителя из входящих и напишите в Cynosure «Сообщай мне сразу о письмах от [имя отправителя]».
@@ -116,20 +117,31 @@ impl Bot {
             .ok_or_else(|| "Telegram rejected the request".into())
     }
 
-    fn keyboard(&self) -> Value {
-        json!({
-            "resize_keyboard": true,
-            "keyboard": [
-                [{"text": "Открыть Cynosure", "web_app": {"url": self.app}}],
-                [{"text": RESET}, {"text": HELP}]
-            ]
-        })
+    async fn send_launcher(&self, id: i64, text: &str) -> Result<()> {
+        // Telegram accepts one kind of reply markup per message.
+        self.send(
+            id,
+            "Откройте Cynosure кнопкой под следующим сообщением или через меню бота.",
+            Some(json!({
+                "resize_keyboard": true,
+                "keyboard": [[{"text": RESET}, {"text": HELP}]]
+            })),
+        )
+        .await?;
+        self.send(
+            id,
+            text,
+            Some(json!({
+                "inline_keyboard": [[{"text": OPEN, "web_app": {"url": self.app}}]]
+            })),
+        )
+        .await
     }
 
-    pub(super) async fn send(&self, id: i64, text: &str, keyboard: bool) -> Result<()> {
+    pub(super) async fn send(&self, id: i64, text: &str, markup: Option<Value>) -> Result<()> {
         let mut message = json!({"chat_id":id, "text":text});
-        if keyboard {
-            message["reply_markup"] = self.keyboard();
+        if let Some(markup) = markup {
+            message["reply_markup"] = markup;
         }
         self.request::<Value>("sendMessage", message).await?;
         Ok(())
@@ -162,7 +174,7 @@ impl Bot {
                     .report(wall_time())
                     .unwrap_or_else(|_| vec!["Сводка расхода временно недоступна.".into()]);
                 for part in report {
-                    if self.send(id, &part, false).await.is_err() {
+                    if self.send(id, &part, None).await.is_err() {
                         eprintln!("usage Telegram reply could not be delivered");
                         break;
                     }
@@ -178,7 +190,7 @@ impl Bot {
             }
         };
         let Some(answer) = answer else { return Ok(()) };
-        let (text, keyboard) = match answer {
+        let (text, launcher) = match answer {
             Answer::Guide => (GUIDE, true),
             Answer::Greeting => (GREETING, false),
             Answer::Reset => (
@@ -189,7 +201,12 @@ impl Bot {
             Answer::Protocol => ("Готовлю черновик протокола. Он появится в Cynosure.", true),
             Answer::Unavailable => ("Демо временно недоступно. Попробуйте ещё раз позже.", false),
         };
-        if self.send(id, text, keyboard).await.is_err() {
+        let sent = if launcher {
+            self.send_launcher(id, text).await
+        } else {
+            self.send(id, text, None).await
+        };
+        if sent.is_err() {
             eprintln!("jury Telegram reply could not be delivered");
         }
         Ok(())

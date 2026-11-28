@@ -130,7 +130,7 @@ impl Usage {
     ) -> Result<()> {
         let key = provider.openrouter_key_usage().await?;
         for notice in self.record_key(key, at)? {
-            if bot.send(ADMIN, &notice, false).await.is_err() {
+            if bot.send(ADMIN, &notice, None).await.is_err() {
                 eprintln!("usage Telegram notification could not be delivered");
             }
         }
