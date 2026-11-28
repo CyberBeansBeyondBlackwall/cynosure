@@ -43,10 +43,18 @@ pub(super) async fn history(
             .history(before, limit)
             .map(|history| {
                 (
-                    HeaderMap::from_iter([(
-                        axum::http::HeaderName::from_static("x-cynosure-outbox-scope"),
-                        user.outbox_scope,
-                    )]),
+                    {
+                        let mut headers = HeaderMap::new();
+                        headers.insert("x-cynosure-outbox-scope", user.outbox_scope);
+                        headers.insert("x-cynosure-now-ms", user.host.clock.now_ms().into());
+                        if user.time_zone != "UTC" {
+                            headers.insert(
+                                "x-cynosure-time-zone",
+                                user.time_zone.parse().expect("validated IANA time zone"),
+                            );
+                        }
+                        headers
+                    },
                     Json(history),
                 )
             })
@@ -100,7 +108,12 @@ pub(super) async fn events(
         let mut tick = tokio::time::interval(Duration::from_millis(250));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut previous = None;
+        let mut next_clock = tokio::time::Instant::now();
         loop {
+            if tokio::time::Instant::now() >= next_clock {
+                yield Event::default().event("clock").data(user.host.clock.now_ms().to_string());
+                next_clock = tokio::time::Instant::now() + Duration::from_secs(30);
+            }
             let activity = if user.host.activity.reply.running() {
                 "reply"
             } else if user.host.activity.mail.running() {

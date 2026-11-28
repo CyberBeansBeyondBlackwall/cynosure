@@ -76,6 +76,7 @@ import {
   rememberScope,
   scopeHeader,
 } from "./chat-outbox";
+import { chatTime } from "./chat-time";
 import {
   activeLabel,
   hiddenNote,
@@ -138,9 +139,6 @@ type Sheet =
   | { kind: "offer"; target: ChatLink }
   | { kind: "edit-rule" }
   | { kind: "moves"; outcomes: TextPart[][] };
-const localDay = new Intl.DateTimeFormat("ru", { dateStyle: "long" });
-const localTime = new Intl.DateTimeFormat("ru", { timeStyle: "short" });
-const instant = (m: ChatMessage) => new Date(Number(m.at_ms));
 
 export function mountChat(
   paint: (v: VNode, settings: VNode, name: string, busy: string) => void,
@@ -151,6 +149,17 @@ export function mountChat(
   },
 ) {
   const log = chatLog();
+  let zone: string | undefined;
+  let calendar = chatTime();
+  let clock: { server: number; received: number } | undefined;
+  const now = () =>
+    clock ? clock.server + performance.now() - clock.received : Date.now();
+  function sampleClock(value: string | null | undefined) {
+    if (!value) return;
+    const server = Number(value);
+    if (!Number.isSafeInteger(server)) return;
+    clock = { server, received: performance.now() };
+  }
   const selected = new Map<string, string>();
   const workReports = new Map<string, Result<AssistantWork> | undefined>();
   const days = new Map<string, Result<ChatDay> | undefined>();
@@ -491,6 +500,10 @@ export function mountChat(
     stream = new EventSource(
       apiPath(`/api/chat/events?after=${encodeURIComponent(cursor)}`),
     );
+    stream.addEventListener("clock", (event: MessageEvent<string>) => {
+      sampleClock(event.data);
+      if (ready) render();
+    });
     stream.addEventListener("chat", (e: MessageEvent<string>) => {
       const change: ChatChange = JSON.parse(e.data);
       const follow = change.created && atEnd();
@@ -626,6 +639,9 @@ export function mountChat(
         if (!telegram) rememberScope(verified);
         log.history(result.value);
         if (!stream) {
+          zone = result.headers?.get("x-cynosure-time-zone") ?? undefined;
+          calendar = chatTime(zone);
+          sampleClock(result.headers?.get("x-cynosure-now-ms"));
           connect(result.value.cursor);
           void identity.refresh();
         }
@@ -1173,9 +1189,9 @@ export function mountChat(
         if (rule) {
           const at = new Date(Number(rule.changed_at_ms));
           const changed =
-            at.toDateString() === new Date().toDateString()
+            calendar.day(at.getTime()) === calendar.day(now())
               ? "изменено сегодня"
-              : `изменено ${localDay.format(at)}`;
+              : `изменено ${calendar.date(at)}`;
           scenarioItems.push(
             h("div", [
               h("p", rule.label),
@@ -1188,7 +1204,13 @@ export function mountChat(
           );
         }
         scenarioItems.push(
-          ...scenarioList(scenarios, scenarioError, openScenario),
+          ...scenarioList(
+            scenarios,
+            scenarioError,
+            openScenario,
+            now(),
+            calendar,
+          ),
         );
         content.push(
           h("section.profile-preference", scenarioItems),
@@ -1216,6 +1238,8 @@ export function mountChat(
               open,
               change,
               scenarioDetailsByRevision.get(change.revision),
+              now(),
+              calendar,
               workflowBusy,
               () =>
                 void updateWorkflow({
@@ -1384,9 +1408,7 @@ export function mountChat(
             ? waitLine(
                 page.repeats,
                 Number(source.at_ms),
-                source.body.kind === "morning"
-                  ? source.body.time_zone
-                  : undefined,
+                source.body.kind === "morning" ? source.body.time_zone : zone,
                 page.requester_plural,
               )
             : undefined,
@@ -1402,7 +1424,7 @@ export function mountChat(
                 timeStyle: "short",
                 timeZone: source.body.time_zone,
               }).format(ms)
-            : localTime.format(ms),
+            : calendar.time(ms),
         edit: (page) => {
           if (!page.card.draft) return;
           error = null;
@@ -1504,7 +1526,13 @@ export function mountChat(
     if (scenarioCommand)
       content = h("section.chat-section", [
         sectionTitle("Сценарии", "assistant"),
-        ...scenarioList(scenarios, scenarioError, openScenario),
+        ...scenarioList(
+          scenarios,
+          scenarioError,
+          openScenario,
+          now(),
+          calendar,
+        ),
       ]);
     if (decisionsCommand) {
       const pending = openDecisionGroups(log.ordered(), (m) => pages(m.body));
@@ -1593,8 +1621,12 @@ export function mountChat(
             : []),
           h(
             "time",
-            { attrs: { datetime: instant(message).toISOString() } },
-            localTime.format(instant(message)),
+            {
+              attrs: {
+                datetime: new Date(Number(message.at_ms)).toISOString(),
+              },
+            },
+            calendar.time(Number(message.at_ms)),
           ),
           ...(unread(message)
             ? [
@@ -1678,8 +1710,9 @@ export function mountChat(
             ),
         }))
       : [];
+    const currentTime = now();
     for (const item of [...messages, ...events].sort((a, b) => a.at - b.at)) {
-      const day = localDay.format(item.at);
+      const day = calendar.label(item.at, currentTime);
       if (day !== lastDay) {
         lastDay = day;
         rows.push(h("div.chat-date", { key: `date-${item.id}` }, day));

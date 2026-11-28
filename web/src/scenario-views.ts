@@ -7,6 +7,7 @@ import type {
 } from "../generated/api";
 import { type Result, request } from "./api";
 import { chatIcon } from "./chat-icon";
+import type { chatTime } from "./chat-time";
 import { type GraphRow, layoutScenario } from "./scenario-graph";
 import { alert, button } from "./ui";
 import "./scenario-views.css";
@@ -40,15 +41,15 @@ export const scenarioTitle = (name: string) =>
 
 export const scenarioStatus = (enabled: boolean) =>
   enabled ? "Включён" : "Выключен";
-const day = new Intl.DateTimeFormat("ru", { day: "numeric", month: "long" });
-const time = new Intl.DateTimeFormat("ru", { timeStyle: "short" });
-const sameDay = (a: number, b: number) =>
-  new Date(a).toDateString() === new Date(b).toDateString();
-const changedAt = (change: ScenarioChange, now: number) => {
+const changedAt = (
+  change: ScenarioChange,
+  now: number,
+  calendar: ReturnType<typeof chatTime>,
+) => {
   const at = Number(change.at_ms);
-  return sameDay(at, now)
-    ? `изменён сегодня в ${time.format(at)}`
-    : `изменён ${day.format(at)}`;
+  return calendar.day(at) === calendar.day(now)
+    ? `изменён сегодня в ${calendar.time(at)}`
+    : `изменён ${calendar.shortDate(at)}`;
 };
 
 // Every change, a revert included, reads the same. Only the latest line per
@@ -88,11 +89,12 @@ export function scenarioList(
   changes: ScenarioChange[] | undefined,
   error: string | null,
   open: (name: string) => void,
+  now: number,
+  calendar: ReturnType<typeof chatTime>,
 ) {
   if (error) return [alert(error)];
   if (!changes) return [h("p.muted", "Загрузка…")];
   const latest = changes.filter((c) => c.latest);
-  const now = Date.now();
   return [
     ...(latest.length
       ? latest.map((c) =>
@@ -104,9 +106,9 @@ export function scenarioList(
             ),
             h("small.muted", [
               scenarioStatus(c.enabled),
-              ...(sameDay(Number(c.at_ms), now)
+              ...(calendar.day(Number(c.at_ms)) === calendar.day(now)
                 ? [h("span.scenario-updated", " · изменён сегодня")]
-                : [` · ${changedAt(c, now)}`]),
+                : [` · ${changedAt(c, now, calendar)}`]),
             ]),
           ]),
         )
@@ -203,16 +205,17 @@ export function scenarioDetails(
   sheet: ScenarioSheet,
   change: ScenarioChange,
   result: Result<ScenarioDetail> | undefined,
+  now: number,
+  calendar: ReturnType<typeof chatTime>,
   busy: boolean,
   revert: () => void,
   disable: () => void,
 ) {
   if (!result) return [h("p.muted", "Загрузка…")];
   if (!result.ok) return [alert(result.message)];
-  const { current, prior, now_ms } = result.value;
-  const now = Number(now_ms);
-  const today = sameDay(Number(change.at_ms), now);
-  const sub = h("p.scenario-sub.muted", changedAt(change, now));
+  const { current, prior } = result.value;
+  const today = calendar.day(Number(change.at_ms)) === calendar.day(now);
+  const sub = h("p.scenario-sub.muted", changedAt(change, now, calendar));
   if (sheet.mode === "flow")
     return [
       sub,

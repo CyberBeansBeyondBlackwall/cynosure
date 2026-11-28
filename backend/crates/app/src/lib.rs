@@ -7,6 +7,7 @@ pub mod authored_workflows;
 mod automation;
 pub mod calendar_reschedule;
 pub mod chat;
+mod demo_clock;
 pub mod demo_import;
 mod demo_starters;
 mod host;

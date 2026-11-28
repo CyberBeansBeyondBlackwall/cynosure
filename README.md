@@ -348,7 +348,10 @@ Use a fresh database under ignored `tmp/`. Onboarding activates the exact
 starter versions before the first delivery. Mail triage and internal meeting
 moves use local effects. The scheduler checks deadlines at 09:00 Moscow time.
 After replay settles, make a private database copy and use the checkpoint command
-above. If a replay pauses, resume with the same options and database.
+above. The interactive regular-day checkpoint and published-day commands seed
+the copy's clock at 08:30 Moscow time on December 10, 2026. The clock keeps
+running across restarts of that copy. If a replay pauses, resume with the same
+options and database.
 
 ### Shoot from a recorded regular day
 

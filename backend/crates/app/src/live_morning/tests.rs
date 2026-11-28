@@ -371,3 +371,25 @@ async fn fresh_regular_day_takes_produce_identical_threads() -> Result<()> {
     assert_eq!(snapshots[0], snapshots[1]);
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn interactive_regular_day_starts_at_half_past_eight_and_publishes_morning() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("archive.zip");
+    let db = dir.path().join("regular-day.sqlite");
+    archive(&path);
+    let model = Arc::new(ShootModel);
+    triage::replay::run_regular_day(&path, &db, model.clone(), 3).await?;
+
+    let real_before = DemoClock::System.now_ms();
+    let demo = checkpoint(&db, model, None, None).await?;
+    let now = demo.host.clock.now_ms();
+    assert!(now >= demo_clock::START_MS);
+    assert!(now - demo_clock::START_MS <= DemoClock::System.now_ms() - real_before);
+    assert_eq!(demo.start(), Phase::Running);
+    wait_for_demo(|| demo.phase()).await;
+    let morning = demo.host.chat.latest_morning()?.ok_or("missing morning")?;
+    assert!(matches!(morning.body, ChatBody::Morning { date, .. } if date == DATE));
+    assert!(morning.at_ms.parse::<i64>()? >= now);
+    Ok(())
+}

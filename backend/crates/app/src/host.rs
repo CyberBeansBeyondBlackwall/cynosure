@@ -140,6 +140,12 @@ impl UserStorage {
         Ok(storage)
     }
 
+    pub(crate) fn with_regular_day_clock(mut self, wall: Arc<dyn Clock>) -> Result<Self> {
+        self.check_binding()?;
+        self.clock = crate::demo_clock::regular_day(&self.path, wall)?;
+        Ok(self)
+    }
+
     pub(crate) fn instructions(&self) -> Option<&str> {
         self.profile.as_ref().map(|p| p.instructions.as_str())
     }

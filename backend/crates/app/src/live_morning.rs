@@ -14,8 +14,8 @@ use cynosure_llm_client::{ChatGptThink, MemoryThink, ModelStep};
 use cynosure_memory_store::MemoryReader;
 
 use crate::{
-    DemoClock, MockUser, NoModel, Result, UserHost, UserStorage, assignment_followup, demo_import,
-    meeting_protocol, morning_digest, scheduler, triage,
+    DemoClock, MockUser, NoModel, Result, UserHost, UserStorage, assignment_followup, demo_clock,
+    demo_import, meeting_protocol, morning_digest, scheduler, triage,
 };
 
 const ZONE: &str = "Europe/Moscow";
@@ -77,7 +77,7 @@ pub(crate) enum Phase {
 }
 
 pub(crate) struct Demo {
-    clock: Arc<ClockAtMorning>,
+    replay_clock: Option<Arc<ClockAtMorning>>,
     host: Arc<UserHost>,
     phase: Mutex<Phase>,
     import_pending: bool,
@@ -117,10 +117,10 @@ impl Demo {
     ) -> Result<Arc<Self>> {
         let clock = morning_clock(false)?;
         demo_import::import_with_storage(archive, UserStorage::new(db, clock.clone())?).await?;
-        let storage = morning_storage(db, &clock, model, research)?;
+        let storage = morning_storage(db, clock.clone(), model, research)?;
         let host = UserHost::open_triage(&storage, triage_model)?;
         Ok(Arc::new(Self {
-            clock,
+            replay_clock: Some(clock),
             host,
             phase: Mutex::new(Phase::Idle),
             import_pending: true,
@@ -145,8 +145,10 @@ impl Demo {
                     eprintln!("live morning stopped before publishing a summary");
                     Phase::Failed
                 };
-                if finished == Phase::Done {
-                    demo.clock.resume();
+                if finished == Phase::Done
+                    && let Some(clock) = &demo.replay_clock
+                {
+                    clock.resume();
                 }
                 *demo.phase.lock().expect("demo phase lock") = finished;
                 if finished == Phase::Done {
@@ -182,7 +184,10 @@ impl Demo {
                     eprintln!("meeting protocol demo stopped before publishing a draft");
                     Phase::Failed
                 };
-                demo.clock.resume();
+                demo.replay_clock
+                    .as_ref()
+                    .expect("meeting replay clock")
+                    .resume();
                 *take.phase.lock().expect("meeting phase lock") = phase;
             });
         }
@@ -192,7 +197,9 @@ impl Demo {
     async fn process_meeting(&self, take: &MeetingTake) -> Result<()> {
         // Pause during model work so live and recorded drafts share a time.
         // Between actions, ordinary decision grace periods run on the demo clock.
-        self.clock
+        self.replay_clock
+            .as_ref()
+            .expect("meeting replay clock")
             .pause_at(ChronoDuration::minutes(5).num_milliseconds());
         let run = meeting_protocol::ingest_package(&self.host, take.package.clone()).await?;
         loop {
@@ -257,9 +264,11 @@ impl Demo {
 
         let existing: HashSet<_> = host.executor.runs().await?.into_iter().collect();
         let started = Instant::now();
-        self.clock.pause_at(0);
-        if !self.clock.shoot {
-            self.clock.resume();
+        if let Some(clock) = &self.replay_clock {
+            clock.pause_at(0);
+            if !clock.shoot {
+                clock.resume();
+            }
         }
         host.tick_scheduler().await?;
         let runs: Vec<_> = host
@@ -292,7 +301,9 @@ impl Demo {
                 );
                 return Ok(());
             }
-            if self.clock.shoot && host.compose.waiting(run) {
+            if self.replay_clock.as_ref().is_some_and(|clock| clock.shoot)
+                && host.compose.waiting(run)
+            {
                 return Err("morning model failed during the shoot".into());
             }
             if matches!(
@@ -395,11 +406,11 @@ fn morning_clock(shoot: bool) -> Result<Arc<ClockAtMorning>> {
 
 fn morning_storage(
     db: &Path,
-    clock: &Arc<ClockAtMorning>,
+    clock: Arc<dyn Clock>,
     model: Arc<dyn Think>,
     research: Option<Arc<dyn ModelStep>>,
 ) -> Result<UserStorage> {
-    let storage = UserStorage::new(db, clock.clone())?.with_morning_model(model);
+    let storage = UserStorage::new(db, clock)?.with_morning_model(model);
     let storage = match research {
         Some(research) => storage.with_morning_research(research),
         None => storage,
@@ -517,9 +528,6 @@ async fn serve_published_chat(
         return Err("expected a regular-day replay checkpoint copy".into());
     }
     let assets = web_assets()?;
-    let clock = morning_clock(false)?;
-    clock.pause_at(ChronoDuration::minutes(30).num_milliseconds());
-    clock.resume();
     let storage = if meetings.is_some() {
         UserStorage::new(db, Arc::new(DemoClock::System))?
             .with_morning_model(Arc::new(NoModel))
@@ -528,7 +536,7 @@ async fn serve_published_chat(
                 [(morning_digest::EVENT.into(), Some(morning_digest::flow()))].into(),
             )?)
     } else {
-        morning_storage(db, &clock, Arc::new(NoModel), None)?
+        morning_storage(db, regular_day_clock(db)?, Arc::new(NoModel), None)?
     };
     let chat_replies = live.is_some();
     let host = if let Some((git, model)) = live {
@@ -575,6 +583,10 @@ async fn serve_published_chat(
     Ok(result?)
 }
 
+fn regular_day_clock(db: &Path) -> Result<Arc<dyn Clock>> {
+    demo_clock::regular_day(db, Arc::new(DemoClock::System))
+}
+
 async fn checkpoint(
     db: &Path,
     model: Arc<dyn Think>,
@@ -582,9 +594,17 @@ async fn checkpoint(
     meeting: Option<MeetingTake>,
 ) -> Result<Arc<Demo>> {
     check_checkpoint(db, false)?;
-    let clock = morning_clock(meeting.is_some())?;
-    let storage = morning_storage(db, &clock, model.clone(), research)?;
     let regular_day = crate::demo_starters::is_regular_day(db)?;
+    let replay_clock = if regular_day && meeting.is_none() {
+        None
+    } else {
+        Some(morning_clock(meeting.is_some())?)
+    };
+    let clock: Arc<dyn Clock> = match &replay_clock {
+        Some(clock) => clock.clone(),
+        None => regular_day_clock(db)?,
+    };
+    let storage = morning_storage(db, clock, model.clone(), research)?;
     let storage = if regular_day || meeting.is_some() {
         storage.with_demo_replay()
     } else {
@@ -611,7 +631,7 @@ async fn checkpoint(
         authorities.len()
     );
     Ok(Arc::new(Demo {
-        clock,
+        replay_clock,
         host,
         phase: Mutex::new(Phase::Idle),
         import_pending: false,

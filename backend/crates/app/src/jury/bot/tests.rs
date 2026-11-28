@@ -516,7 +516,8 @@ async fn deployed_invites_and_model() -> Result<()> {
         "Bare /start and deployed invites verified through mocked Telegram for team, jury, friends"
     );
 
-    jury.team_model()
+    jury.state
+        .team_model()
         .think(ThinkRequest {
             assistant_name: None,
             invocation: InvocationRef {
@@ -540,5 +541,113 @@ async fn deployed_invites_and_model() -> Result<()> {
     assert_eq!(model, "openai/gpt-6.2-sol");
     assert!(billed);
     println!("OpenRouter returned {model} for the stand adapter");
+    Ok(())
+}
+
+#[tokio::test]
+async fn reviewer_clock_follows_its_copy_through_chat_reset_and_reopen() -> Result<()> {
+    use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
+
+    use cynosure_contract::{
+        chat::{ChatBody, ChatHistory, ChatMessage},
+        clock::Clock,
+    };
+
+    struct Wall(AtomicI64);
+    impl Clock for Wall {
+        fn now_ms(&self) -> i64 {
+            self.0.load(Relaxed)
+        }
+    }
+
+    let dir = tempfile::tempdir()?;
+    let mut state = fixture(dir.path())?;
+    let wall = Arc::new(Wall(AtomicI64::new(1_795_833_000_123)));
+    state.wall_clock = wall.clone();
+    let start = crate::demo_clock::START_MS;
+    let morning = crate::chat::ChatStore::open(&state.snapshot)?.publish(
+        "morning/test",
+        start - 30 * 60_000,
+        ChatBody::Morning {
+            date: "2026-12-10".into(),
+            time_zone: "Europe/Moscow".into(),
+            pages: vec![],
+            done: vec![],
+            day: vec![],
+            day_groups: vec![],
+            summary: None,
+        },
+        None,
+        &[],
+    )?;
+
+    let team_db = dir.path().canonicalize()?.join("team.sqlite");
+    std::fs::copy(&state.snapshot, &team_db)?;
+    let open_team = || state.open_team(UserStorage::new(&team_db, Arc::new(DemoClock::System))?);
+    let team = open_team()?;
+    assert_eq!(team.clock.now_ms(), start);
+
+    let accept = |id| {
+        assert!(matches!(
+            state.admit(id, CODE, now()).unwrap(),
+            Admission::Accepted
+        ));
+    };
+    let clock = |id| {
+        state
+            .resolve(id, |reviewer| reviewer.host.clock.now_ms())
+            .unwrap()
+            .unwrap()
+    };
+    accept(1);
+    assert_eq!(clock(1), start);
+    wall.0.fetch_add(90_123, Relaxed);
+    accept(2);
+    assert_eq!(clock(1), start + 90_123);
+    assert_eq!(clock(2), start);
+
+    let user = state.user(1)?.unwrap().0;
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+    let url = format!("http://{}/api/chat", listener.local_addr()?);
+    let server =
+        tokio::spawn(
+            async move { axum::serve(listener, crate::router(user, PathBuf::new())).await },
+        );
+    let sent: ChatMessage = reqwest::Client::new()
+        .post(&url)
+        .json(&ChatSend {
+            text: "Проверка часов".into(),
+            reply_to: None,
+        })
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(sent.at_ms, (start + 90_123).to_string());
+    let response = reqwest::get(&url).await?.error_for_status()?;
+    assert_eq!(response.headers()["x-cynosure-now-ms"], sent.at_ms);
+    let history: ChatHistory = response.json().await?;
+    let [published, sent_again] = &history.messages[history.messages.len() - 2..] else {
+        unreachable!()
+    };
+    assert_eq!(published, &morning);
+    assert_eq!(sent_again.id, sent.id);
+    assert!(published.at_ms.parse::<i64>()? < sent_again.at_ms.parse::<i64>()?);
+    server.abort();
+
+    wall.0.fetch_add(86_400_000, Relaxed);
+    assert_eq!(clock(2), start + 86_400_000);
+    assert!(state.reset(1)?);
+    assert_eq!(clock(1), start);
+    assert_eq!(clock(2), start + 86_400_000);
+    state.active.lock().unwrap().clear();
+    wall.0.fetch_add(123, Relaxed);
+    assert_eq!(clock(1), start + 123);
+    assert_eq!(clock(2), start + 86_400_123);
+    let team_time = team.clock.now_ms();
+    assert_eq!(team_time, start + 86_490_246);
+    drop(team);
+    assert_eq!(open_team()?.clock.now_ms(), team_time);
     Ok(())
 }

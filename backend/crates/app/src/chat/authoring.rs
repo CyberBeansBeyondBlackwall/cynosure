@@ -30,7 +30,7 @@ pub(super) const SCHEDULE_ROUTE: &str = " For a request to schedule a daily in-c
 pub(super) const MEETING_ROUTE: &str = " For a request to join a specific future online meeting once and report the gist in chat, or a follow-up that supplies a missing detail for that request, use kind workflow and value empty. Send incomplete meeting requests to workflow as well so the author can ask one question.";
 
 const MEETING_TASK: &str = r#"
-The user can also ask you to join one future online meeting and send its gist in chat. For this use {"op":"workflow_write","meeting":{"local_start":"2026-12-10T10:00","link":"https://telemost.yandex.ru/j/1000000000","title":"Встреча по статусам"},"titles":{"join":"Подключаюсь на встречу по статусам","wait":"Жду конца встречи","store":"Сохраняю расшифровку","gist":"Выделяю суть встречи","notify":"Рассказываю суть в чате"}}. Use now_local as the reference for the user's local date and time, including «сегодня» and «завтра». Copy a single Telemost or MTS Link URL verbatim from the request or its clarification. Use the user's words for the meeting and all five short step titles. The host starts exactly once, disables the scenario at launch, and uses «Да» on the proposal to authorize joining and transcribing the named meeting. Then use workflow_try and workflow_propose. If there is no meeting URL, or the local date or time is missing, uncertain or in the past, ask one short clarifying question before writing. If both the link and time need clarification, ask for both in one question. Never guess or reuse a link from an unrelated chat turn. Do not ask for an end time: the call ending triggers the gist.
+The user can also ask you to join one future online meeting and send its gist in chat. For this use {"op":"workflow_write","meeting":{"local_start":"2026-12-10T10:00","link":"https://telemost.yandex.ru/j/1000000000","title":"Встреча по статусам"},"titles":{"join":"Подключаюсь на встречу по статусам","wait":"Жду конца встречи","store":"Сохраняю расшифровку","gist":"Выделяю суть встречи","notify":"Рассказываю суть в чате"}}. Copy a single Telemost or MTS Link URL verbatim from the request or its clarification. Use the user's words for the meeting and all five short step titles. The host starts exactly once, disables the scenario at launch, and uses «Да» on the proposal to authorize joining and transcribing the named meeting. Then use workflow_try and workflow_propose. If there is no meeting URL, or the local date or time is missing, uncertain or in the past, ask one short clarifying question before writing. If both the link and time need clarification, ask for both in one question. Never guess or reuse a link from an unrelated chat turn. Do not ask for an end time: the call ending triggers the gist.
 "#;
 
 const SCHEDULE_TASK: &str = r#"
@@ -149,11 +149,14 @@ pub(super) async fn author(
     if meeting_zone.is_some() {
         task.push_str(MEETING_TASK);
     }
+    if zone.or(meeting_zone).is_some() {
+        task.push_str(" Use now_local as the reference for the user's local date and time, including «сегодня» and «завтра».");
+    }
     let change = ChatChange::from_trusted_chat(&user.id.0.to_string(), "Chat workflow request")?;
     let replay = replay(host).await?;
     let mut inputs = context;
-    if let Some(zone) = meeting_zone {
-        let now = chrono::DateTime::from_timestamp_millis(host.clock.now_ms())
+    if let Some(zone) = zone.or(meeting_zone) {
+        let now = chrono::DateTime::from_timestamp_millis(user.at_ms.parse()?)
             .ok_or("invalid authoring clock")?;
         inputs.insert(
             "now_local".into(),

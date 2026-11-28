@@ -19,6 +19,7 @@ struct FakeLauncher {
     joined: AtomicUsize,
     exited: AtomicBool,
     cleaned: AtomicUsize,
+    start: Option<&'static str>,
     end: Option<&'static str>,
 }
 
@@ -27,7 +28,8 @@ impl Launcher for FakeLauncher {
         self.joined.fetch_add(1, SeqCst);
         let job: Json = serde_json::from_slice(&fs::read(job)?)?;
         assert_eq!(job["meeting_id"], id);
-        assert_eq!(job["scheduled_start"], "2026-12-10T12:30:00+03:00");
+        let start = self.start.unwrap_or("2026-12-10T12:30:00+03:00");
+        assert_eq!(job["scheduled_start"], start);
         assert_eq!(
             job["expected_end"],
             self.end.unwrap_or("2026-12-10T13:00:00+03:00")
@@ -37,12 +39,13 @@ impl Launcher for FakeLauncher {
         fs::create_dir(&dir)?;
         let mut output: Json = serde_json::from_str(PACKAGE)?;
         output["meeting_id"] = json!(id);
+        let start = chrono::DateTime::parse_from_rfc3339(start)?;
         output["meeting"] = json!({
             "platform": job["platform"],
             "link": job["link"],
             "title": job["title"],
-            "start": "2026-12-10T09:30:25Z",
-            "end": "2026-12-10T10:04:00Z",
+            "start": (start + chrono::Duration::seconds(25)).to_rfc3339(),
+            "end": (start + chrono::Duration::minutes(34)).to_rfc3339(),
         });
         fs::write(dir.join("meeting.json"), output.to_string())?;
         Ok(())
@@ -239,7 +242,7 @@ async fn chat_meeting_proposal_starts_once_and_links_its_transcript() -> Result<
     use std::sync::atomic::AtomicI64;
 
     const OWNER: &str = "fixture-owner";
-    const WRITE: &str = r#"{"op":"workflow_write","meeting":{"local_start":"2026-12-10T12:30","link":"https://telemost.yandex.ru/j/1000000000","title":"План наблюдений"},"titles":{"join":"Подключаюсь обсудить наблюдения","wait":"Жду конца встречи","store":"Сохраняю расшифровку","gist":"Выделяю суть","notify":"Рассказываю суть в чате"}}"#;
+    const WRITE: &str = r#"{"op":"workflow_write","meeting":{"local_start":"2026-12-10T10:00","link":"https://telemost.yandex.ru/j/1000000000","title":"План наблюдений"},"titles":{"join":"Подключаюсь обсудить наблюдения","wait":"Жду конца встречи","store":"Сохраняю расшифровку","gist":"Выделяю суть","notify":"Рассказываю суть в чате"}}"#;
 
     struct TestClock(AtomicI64);
     impl Clock for TestClock {
@@ -262,7 +265,10 @@ async fn chat_meeting_proposal_starts_once_and_links_its_transcript() -> Result<
                     .expect("unexpected chat turn");
                 if req.invocation.run.0.starts_with("chat-authoring/") {
                     assert!(req.spec.task.contains("now_local"));
-                    assert!(as_text(&req.inputs["now_local"])?.contains("T12:29:00+03:00"));
+                    assert_eq!(
+                        as_text(&req.inputs["now_local"])?,
+                        "2026-12-10T08:30:00+03:00 (Europe/Moscow)"
+                    );
                     assert!(as_text(&req.inputs["tool_receipts"])?.contains(evidence));
                 } else {
                     assert!(
@@ -306,16 +312,23 @@ async fn chat_meeting_proposal_starts_once_and_links_its_transcript() -> Result<
         .map(|p| p.join("git"))
         .find(|p| p.is_absolute() && p.is_file())
         .ok_or("trusted Git executable required")?;
-    let due = chrono::DateTime::parse_from_rfc3339("2026-12-10T12:30:00+03:00")?.timestamp_millis();
-    let clock = Arc::new(TestClock(AtomicI64::new(due - 60_000)));
-    let storage = UserStorage::new(dir.path().join("test.sqlite"), clock.clone())?
+    let due = chrono::DateTime::parse_from_rfc3339("2026-12-10T10:00:00+03:00")?.timestamp_millis();
+    let opened =
+        chrono::DateTime::parse_from_rfc3339("2026-11-28T08:00:00+03:00")?.timestamp_millis();
+    let wall = Arc::new(TestClock(AtomicI64::new(opened)));
+    let db = dir.path().join("test.sqlite");
+    rusqlite::Connection::open(&db)?;
+    let start = crate::demo_clock::START_MS;
+    let clock = crate::demo_clock::for_copy(&db, wall.clone(), opened, start, true)?;
+    let storage = UserStorage::new(db, clock.clone())?
         .with_chat_mail_workflows(OWNER.into(), &git)?
         .with_scheduler(crate::scheduler::Config::new(
             "Europe/Moscow",
             Default::default(),
         )?);
     let launcher = Arc::new(FakeLauncher {
-        end: Some("2026-12-10T13:30:00+03:00"),
+        start: Some("2026-12-10T10:00:00+03:00"),
+        end: Some("2026-12-10T11:00:00+03:00"),
         ..Default::default()
     });
     let open = || {
@@ -343,7 +356,7 @@ async fn chat_meeting_proposal_starts_once_and_links_its_transcript() -> Result<
             )?
             .unwrap())
     };
-    let missing = send("Сегодня в 12:30 будет встреча. Подключись и расскажи суть.")?;
+    let missing = send("Сегодня в 10:00 будет встреча. Подключись и расскажи суть.")?;
     let model = ReplyScript(Mutex::new(
         [
             ("workflow", "", ""),
@@ -373,8 +386,10 @@ async fn chat_meeting_proposal_starts_once_and_links_its_transcript() -> Result<
     assert!(!host.chat.authored_turn_published(ambiguous.id)?);
 
     let request = send(
-        "Сегодня в 12:30 будет встреча «План наблюдений» https://telemost.yandex.ru/j/1000000000, подключись и расскажи суть.",
+        "Сегодня в 10:00 будет встреча «План наблюдений» https://telemost.yandex.ru/j/1000000000, подключись и расскажи суть.",
     )?;
+    // A queued request uses the date and time when the user sent it.
+    wall.0.fetch_add(60_000, SeqCst);
     let model = ReplyScript(Mutex::new(
         [
             ("workflow", "", ""),
@@ -402,7 +417,7 @@ async fn chat_meeting_proposal_starts_once_and_links_its_transcript() -> Result<
     };
     let graph = page.card.draft.as_ref().unwrap().scenario.as_ref().unwrap();
     assert!(graph.trigger.contains("10.12.2026"));
-    assert!(graph.trigger.contains("12:30"));
+    assert!(graph.trigger.contains("10:00"));
     let steps = graph
         .steps
         .iter()
@@ -432,7 +447,7 @@ async fn chat_meeting_proposal_starts_once_and_links_its_transcript() -> Result<
     host.drive_once().await;
     assert_eq!(launcher.joined.load(SeqCst), 0);
 
-    clock.0.store(due, SeqCst);
+    wall.0.store(opened + (due - start), SeqCst);
     let mut meeting_run = None;
     for _ in 0..20 {
         host.drive_once().await;
@@ -468,7 +483,7 @@ async fn chat_meeting_proposal_starts_once_and_links_its_transcript() -> Result<
 
     drop(host);
     launcher.exited.store(true, SeqCst);
-    clock.0.store(due + 120_000, SeqCst);
+    wall.0.store(opened + (due + 120_000 - start), SeqCst);
     let host = open()?;
     for _ in 0..30 {
         host.drive_once().await;
@@ -480,9 +495,10 @@ async fn chat_meeting_proposal_starts_once_and_links_its_transcript() -> Result<
         host.status(&run).await?,
         RunStatus::Completed { .. }
     ));
-    clock
-        .0
-        .store(due + chrono::Duration::days(1).num_milliseconds(), SeqCst);
+    wall.0.store(
+        opened + (due - start) + chrono::Duration::days(1).num_milliseconds(),
+        SeqCst,
+    );
     for _ in 0..4 {
         host.drive_once().await;
     }

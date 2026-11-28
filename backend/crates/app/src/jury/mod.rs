@@ -14,12 +14,13 @@ use cynosure_contract::{clock::Clock, think::Effort};
 use cynosure_llm_client::{MemoryThink, OpenAiThink};
 use ring::hmac;
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339, macros::datetime};
 use tokio::{sync::watch, task::JoinHandle};
 use uuid::Uuid;
 
 use crate::{
-    DemoClock, MockUser, Result, UserHost, UserStorage, demo_starters, meeting_protocol, telegram,
+    DemoClock, MockUser, Result, UserHost, UserStorage, demo_clock, demo_starters,
+    meeting_protocol, telegram,
 };
 
 pub use snapshot::prepare_snapshot;
@@ -28,21 +29,7 @@ const ZONE: &str = "Europe/Moscow";
 const MAX_STEPS: u32 = 4;
 const INVITE_ATTEMPTS: u32 = 5;
 const INVITE_WINDOW: i64 = 600;
-const DEMO_START: &str = "2026-12-10T08:05:00+03:00";
-const DEMO_END: &str = "2026-12-10T23:59:59.999+03:00";
-
-struct ReviewClock {
-    start: i64,
-    end: i64,
-    opened: i64,
-}
-
-impl Clock for ReviewClock {
-    fn now_ms(&self) -> i64 {
-        let elapsed = (DemoClock::System.now_ms() - self.opened * 1000).max(0);
-        (self.start + elapsed).min(self.end)
-    }
-}
+const LEGACY_DEMO_START_MS: i64 = datetime!(2026-12-10 08:05 +03:00).unix_timestamp() * 1000;
 
 struct Generation {
     name: String,
@@ -65,6 +52,7 @@ pub(crate) struct State {
     invitations: Vec<Invitation>,
     meeting: meeting_protocol::MeetingPackage,
     active: Mutex<HashMap<i64, Reviewer>>,
+    wall_clock: Arc<dyn Clock>,
     _lock: File,
 }
 
@@ -217,16 +205,8 @@ impl Jury {
         self.state.clone()
     }
 
-    fn team_model(&self) -> OpenAiThink {
-        self.state.model.clone().with_observer(usage::observer(
-            self.state.database.clone(),
-            "Команда".into(),
-            self.state.hourly,
-        ))
-    }
-
     pub fn open_team(&self, storage: UserStorage) -> Result<Arc<UserHost>> {
-        self.state.open_demo(storage, self.team_model())
+        self.state.open_team(storage)
     }
 
     pub async fn run(self) {
@@ -324,6 +304,7 @@ impl State {
             invitations,
             meeting,
             active: Mutex::default(),
+            wall_clock: Arc::new(DemoClock::System),
             _lock: lock,
         })
     }
@@ -392,7 +373,7 @@ impl State {
     fn copy(&self, id: i64) -> Result<(Generation, Reviewer, watch::Sender<bool>)> {
         let generation = Generation {
             name: Uuid::new_v4().to_string(),
-            opened: now(),
+            opened: self.wall_clock.now_ms().div_euclid(1000),
         };
         let directory = tempfile::Builder::new()
             .prefix(&generation.name)
@@ -409,9 +390,29 @@ impl State {
             "UPDATE mail_decision_scope SET scope=lower(hex(randomblob(16))) WHERE singleton=1",
             [],
         )?;
-        let (reviewer, start) = self.open_reviewer(id, &generation)?;
+        let clock = demo_clock::for_copy(
+            &temp_db,
+            self.wall_clock.clone(),
+            self.wall_clock.now_ms(),
+            demo_clock::START_MS,
+            true,
+        )?;
+        let (reviewer, start) = self.open_reviewer(id, &generation, clock)?;
         let _ = directory.keep();
         Ok((generation, reviewer, start))
+    }
+
+    fn team_model(&self) -> OpenAiThink {
+        self.model.clone().with_observer(usage::observer(
+            self.database.clone(),
+            "Команда".into(),
+            self.hourly,
+        ))
+    }
+
+    fn open_team(&self, storage: UserStorage) -> Result<Arc<UserHost>> {
+        let storage = storage.with_regular_day_clock(self.wall_clock.clone())?;
+        self.open_demo(storage, self.team_model())
     }
 
     fn open_demo(&self, storage: UserStorage, model: OpenAiThink) -> Result<Arc<UserHost>> {
@@ -432,14 +433,9 @@ impl State {
         &self,
         id: i64,
         generation: &Generation,
+        clock: Arc<dyn Clock>,
     ) -> Result<(Reviewer, watch::Sender<bool>)> {
-        let database = self.generations.join(&generation.name).join("demo.sqlite");
-        let clock = ReviewClock {
-            start: DemoClock::fixed_rfc3339(DEMO_START)?.now_ms(),
-            end: DemoClock::fixed_rfc3339(DEMO_END)?.now_ms(),
-            opened: generation.opened,
-        };
-        let storage = UserStorage::new(database, Arc::new(clock))?;
+        let storage = UserStorage::new(self.copy_database(generation), clock)?;
         let model = self.model.clone().with_observer(usage::observer(
             self.database.clone(),
             id.to_string(),
@@ -483,6 +479,10 @@ impl State {
         ))
     }
 
+    fn copy_database(&self, generation: &Generation) -> PathBuf {
+        self.generations.join(&generation.name).join("demo.sqlite")
+    }
+
     fn resolve<T>(&self, id: i64, read: impl FnOnce(&Reviewer) -> T) -> Result<Option<T>> {
         if id <= 0 {
             return Ok(None);
@@ -495,7 +495,14 @@ impl State {
         let Some(generation) = generation(&conn, id)? else {
             return Ok(None);
         };
-        let (reviewer, start) = self.open_reviewer(id, &generation)?;
+        let clock = demo_clock::for_copy(
+            &self.copy_database(&generation),
+            self.wall_clock.clone(),
+            generation.opened * 1000,
+            LEGACY_DEMO_START_MS,
+            false,
+        )?;
+        let (reviewer, start) = self.open_reviewer(id, &generation, clock)?;
         let value = read(&reviewer);
         active.insert(id, reviewer);
         let _ = start.send(true);
