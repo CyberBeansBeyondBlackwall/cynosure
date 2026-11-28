@@ -22,7 +22,7 @@ pub use observed::{
 pub use openrouter::{OpenRouterKeyUsage, ProviderUsage};
 pub use provider::ConfiguredThink;
 
-pub use tools::{Attribute, FieldMatch, MemoryTool, SlotMatch};
+pub use tools::{Attribute, FieldMatch, MemoryTool, SlotMatch, TimeMatch};
 
 mod schema;
 mod sse;

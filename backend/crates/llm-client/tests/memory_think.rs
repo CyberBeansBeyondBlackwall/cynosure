@@ -8,7 +8,7 @@ use cynosure_contract::{
 };
 use cynosure_llm_client::{
     Attribute, FieldMatch, MemoryThink, MemoryTool, ModelStep, SlotMatch, Step, StepFuture,
-    ThinkError, ToolCall, ToolMode, ToolTurn,
+    ThinkError, TimeMatch, ToolCall, ToolMode, ToolTurn,
 };
 use rusqlite::Connection;
 use serde_json::json;
@@ -66,6 +66,7 @@ fn find(sender: Value) -> MemoryTool {
                 value: sender,
             }],
         }],
+        time_filters: vec![],
         tag_ids: vec![],
         after: None,
         limit: 1,
@@ -598,6 +599,7 @@ async fn exact_values_and_grouped_fields_match_slots_not_cross_slot_fragments() 
     let query = |slots, field_filters, after| MemoryTool::FindEntities {
         slots,
         field_filters,
+        time_filters: vec![],
         after,
         tag_ids: vec![],
         limit: 1,
@@ -628,6 +630,7 @@ async fn exact_values_and_grouped_fields_match_slots_not_cross_slot_fragments() 
                 MemoryTool::FindEntities {
                     slots: vec![],
                     field_filters: vec![grouped.clone()],
+                    time_filters: vec![],
                     tag_ids: vec![],
                     after: None,
                     limit: 50,
@@ -950,5 +953,105 @@ async fn observed_evidence_does_not_promote_failed_reads_or_model_claims() {
             (1, 2, "find_open_mail_decisions".into(), "ok".into()),
             (1, 3, "find_open_mail_decisions".into(), "error".into()),
         ]
+    );
+}
+
+#[tokio::test]
+async fn time_filters_compare_instants_and_require_bounds_on_the_same_slot() {
+    use cynosure_memory_store::{TimeBound, TimeComparison::*};
+
+    let (_tmp, _, store, ivan, platform) = fixture(false);
+    let assignment = |due: &str| {
+        Value::Record(
+            [
+                ("owner".into(), Value::EntityRef(ivan.clone())),
+                ("due".into(), Value::Time(due.into())),
+            ]
+            .into(),
+        )
+    };
+    set(
+        &store,
+        &ivan,
+        "assignment",
+        "Assignment",
+        assignment("2026-12-08T21:00:00Z"),
+    );
+    set(
+        &store,
+        &platform,
+        "before",
+        "Assignment",
+        assignment("2026-12-09T00:00:00+04:00"),
+    );
+    set(
+        &store,
+        &platform,
+        "after",
+        "Assignment",
+        assignment("2026-12-10T00:00:00+03:00"),
+    );
+    set(
+        &store,
+        &platform,
+        "created",
+        "Time",
+        Value::Time("2026-12-09T21:00:00Z".into()),
+    );
+
+    let bound = |field: Option<&str>, op, at: &str| TimeBound {
+        field: field.map(str::to_owned),
+        op,
+        at: at.into(),
+    };
+    let window = TimeMatch {
+        selector: selector("Assignment", None),
+        bounds: vec![
+            bound(Some("due"), Ge, "2026-12-09T00:00:00+03:00"),
+            bound(Some("due"), Lt, "2026-12-10T00:00:00+03:00"),
+        ],
+    };
+    let scalar = TimeMatch {
+        selector: selector("Time", Some("created")),
+        bounds: vec![bound(None, Le, "2026-12-10T00:00:00+03:00")],
+    };
+    let mut wrong_field = window.clone();
+    wrong_field.bounds[0].field = Some("owner".into());
+    let mut invalid_time = window.clone();
+    invalid_time.bounds[0].at = "2026-12-09".into();
+
+    let query = |filter| MemoryTool::FindEntities {
+        slots: vec![],
+        field_filters: vec![],
+        time_filters: vec![filter],
+        tag_ids: vec![],
+        after: None,
+        limit: 50,
+    };
+    let model = fake(move |_, history, _| match history {
+        [] => Step::Calls(vec![
+            call("day", query(window.clone())),
+            call("scalar", query(scalar.clone())),
+            call("wrong-field", query(wrong_field.clone())),
+            call("invalid-time", query(invalid_time.clone())),
+        ]),
+        [turn] => {
+            assert_eq!(turn[0].output, json!({"ok":true,"result":[ivan]}));
+            assert_eq!(turn[1].output, json!({"ok":true,"result":[platform]}));
+            assert_eq!(turn[2].output["ok"], false);
+            assert_eq!(turn[3].output["ok"], false);
+            Step::Final(Value::Bool(true))
+        }
+        _ => unreachable!(),
+    });
+    let mut request = request();
+    request.spec.response = Type::Bool;
+    assert_eq!(
+        MemoryThink::open(model, store.reader(), 2)
+            .unwrap()
+            .think(request)
+            .await
+            .unwrap(),
+        Value::Bool(true)
     );
 }

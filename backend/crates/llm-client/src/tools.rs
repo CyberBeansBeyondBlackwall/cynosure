@@ -4,7 +4,9 @@ use cynosure_contract::{
     slot::{MemoryEdit, SlotName, SlotSelector, SlotTypeId},
     types::{EntityId, Value},
 };
-use cynosure_memory_store::{MemoryReader, SlotFieldFilter, SlotFilter, SlotLink, SlotSearchHit};
+use cynosure_memory_store::{
+    MemoryReader, SlotFieldFilter, SlotFilter, SlotLink, SlotSearchHit, SlotTimeFilter, TimeBound,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
@@ -42,6 +44,14 @@ pub struct FieldMatch {
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+pub struct TimeMatch {
+    #[serde(with = "ToolSelector")]
+    pub selector: SlotSelector,
+    pub bounds: Vec<TimeBound>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Attribute {
     pub field: String,
     pub value: Value,
@@ -59,6 +69,8 @@ pub enum MemoryTool {
     FindEntities {
         slots: Vec<SlotMatch>,
         field_filters: Vec<FieldMatch>,
+        #[serde(default)]
+        time_filters: Vec<TimeMatch>,
         tag_ids: Vec<EntityId>,
         after: Option<EntityId>,
         limit: u32,
@@ -130,13 +142,22 @@ impl MemoryTool {
             Self::FindEntities {
                 slots,
                 field_filters,
+                time_filters,
                 tag_ids,
                 limit,
                 ..
             } => {
-                if [slots.len(), field_filters.len(), tag_ids.len()]
-                    .into_iter()
-                    .any(|n| n > MAX_FILTERS)
+                if [
+                    slots.len(),
+                    field_filters.len(),
+                    time_filters.len(),
+                    tag_ids.len(),
+                ]
+                .into_iter()
+                .any(|n| n > MAX_FILTERS)
+                    || time_filters
+                        .iter()
+                        .any(|group| group.bounds.is_empty() || group.bounds.len() > MAX_FILTERS)
                     || field_filters.iter().any(|group| {
                         group.fields.is_empty()
                             || group.fields.len() > MAX_FILTERS
@@ -173,7 +194,7 @@ impl MemoryTool {
         let read_error = |_| ThinkError::MemoryRead;
         let result = match self {
             Self::EditMemory(_) => return Err(ThinkError::InvalidToolCall),
-            Self::FindEntities { slots, field_filters, tag_ids, after, limit } => {
+            Self::FindEntities { slots, field_filters, time_filters, tag_ids, after, limit } => {
                 let filters: Vec<_> = slots.iter().map(|filter| SlotFilter {
                     selector: filter.selector.clone(), value: filter.value.clone(),
                 }).collect();
@@ -181,7 +202,10 @@ impl MemoryTool {
                     selector: group.selector.clone(),
                     fields: group.fields.iter().map(|a| (a.field.clone(), a.value.clone())).collect(),
                 }).collect();
-                let request = |after: Option<&EntityId>, limit| memory.find_slots_with_fields(&filters, &fields, after, limit).map_err(read_error);
+                let time: Vec<_> = time_filters.iter().map(|group| SlotTimeFilter {
+                    selector: group.selector.clone(), bounds: group.bounds.clone(),
+                }).collect();
+                let request = |after: Option<&EntityId>, limit| memory.find_slots_with_time(&filters, &fields, &time, after, limit).map_err(read_error);
                 if tag_ids.is_empty() {
                     json!(request(after.as_ref(), *limit)?)
                 } else {
@@ -366,11 +390,20 @@ pub(crate) fn definitions(mail: bool, history: bool, edit: bool) -> Vec<Json> {
         "type": "array", "items": attribute, "minItems": 1, "maxItems": MAX_FILTERS,
         "description": "Distinct top-level fields that must match together on one slot."
     }}));
+    let bound = object(json!({
+        "field": {"type": ["string", "null"], "description": "Exact top-level record field of type Time, or null for a scalar Time slot."},
+        "op": {"type": "string", "enum": ["lt", "le", "gt", "ge"], "description": "Less than, at most, greater than, or at least as an instant."},
+        "at": {"type": "string", "description": "RFC 3339 timestamp with an explicit UTC offset, for example 2026-12-10T00:00:00+03:00."},
+    }));
+    let time_group = object(json!({"selector": selector, "bounds": {
+        "type": "array", "items": bound, "minItems": 1, "maxItems": MAX_FILTERS,
+        "description": "All bounds must match on the same slot. To find intervals overlapping a local date, use start lt next midnight and end gt this midnight."
+    }}));
     let mut definitions = vec![
         (
             "find_entities",
-            "List canonical entity IDs in ID order. All filters must match. Put fields that must match the same slot in one field_filters group. Use empty arrays for unused filters and null for the initial cursor. Only approved tag IDs are actionable.",
-            json!({"slots": array(&slot), "field_filters": array(&group), "tag_ids": array(&id), "after": cursor, "limit": limit}),
+            "List canonical entity IDs in ID order. All filters must match. Use time_filters to enumerate a date or interval by typed timestamps. Continue with the last ID while a page is full. Put fields that must match the same slot in one field_filters group. Use empty arrays for unused filters and null for the initial cursor. Only approved tag IDs are actionable.",
+            json!({"slots": array(&slot), "field_filters": array(&group), "time_filters": array(&time_group), "tag_ids": array(&id), "after": cursor, "limit": limit}),
         ),
         (
             "read_entity",
@@ -443,8 +476,12 @@ pub(crate) fn decode(name: &str, arguments: &str) -> Result<MemoryTool, ThinkErr
         json!(name)
     ))
     .map_err(|_| ThinkError::InvalidToolCall)?;
-    let supplied: Json =
+    let mut supplied: Json =
         serde_json::from_str(arguments).map_err(|_| ThinkError::InvalidToolCall)?;
+    // Older recorded tool calls predate range predicates.
+    if name == "find_entities" && supplied.get("time_filters").is_none() {
+        supplied["time_filters"] = json!([]);
+    }
     if json!(tool)["arguments"] != supplied {
         return Err(ThinkError::InvalidToolCall);
     }

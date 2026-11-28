@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use cynosure_base_types::{SlotResolution, value_matches_type};
+use cynosure_base_types::{SlotResolution, timestamp_is_valid, value_matches_type};
 use cynosure_contract::{
     channel::{InvocationId, InvocationRef, RunId},
     slot::{Slot, SlotName, SlotReadSpec, SlotSelector, SlotTypeId, Slots},
@@ -8,6 +8,7 @@ use cynosure_contract::{
 };
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use crate::{Error, EventId, MemoryReader, Result, SlotEventKind, projection, read::resolve_refs};
 
@@ -54,6 +55,61 @@ pub struct SlotFilter {
 pub struct SlotFieldFilter {
     pub selector: SlotSelector,
     pub fields: Bindings,
+}
+
+/// All bounds in a group must hold on one slot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlotTimeFilter {
+    pub selector: SlotSelector,
+    pub bounds: Vec<TimeBound>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TimeBound {
+    /// None targets a scalar Time slot. A field targets a record's Time field.
+    pub field: Option<String>,
+    pub op: TimeComparison,
+    pub at: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimeComparison {
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+impl TimeComparison {
+    fn matches(self, value: OffsetDateTime, at: OffsetDateTime) -> bool {
+        match self {
+            Self::Lt => value < at,
+            Self::Le => value <= at,
+            Self::Gt => value > at,
+            Self::Ge => value >= at,
+        }
+    }
+}
+
+struct TimePredicate<'a> {
+    field: Option<&'a str>,
+    op: TimeComparison,
+    at: OffsetDateTime,
+}
+
+impl TimePredicate<'_> {
+    fn matches(&self, value: &Value) -> bool {
+        let value = match (self.field, value) {
+            (None, value) => Some(value),
+            (Some(field), Value::Record(data)) => data.get(field),
+            _ => None,
+        };
+        matches!(value, Some(Value::Time(time))
+            if OffsetDateTime::parse(time, &Rfc3339)
+                .is_ok_and(|time| self.op.matches(time, self.at)))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -194,6 +250,19 @@ impl MemoryReader {
         after: Option<&EntityId>,
         limit: u32,
     ) -> Result<Vec<EntityId>> {
+        self.find_slots_with_time(filters, fields, &[], after, limit)
+    }
+
+    /// Find canonical entities by typed equality and time bounds. Validate
+    /// every predicate against the slot catalog before reading the projection.
+    pub fn find_slots_with_time(
+        &self,
+        filters: &[SlotFilter],
+        fields: &[SlotFieldFilter],
+        time: &[SlotTimeFilter],
+        after: Option<&EntityId>,
+        limit: u32,
+    ) -> Result<Vec<EntityId>> {
         for filter in filters {
             let schema = self.0.catalog.slot_schema(&filter.selector.type_id)?;
             if filter
@@ -219,6 +288,43 @@ impl MemoryReader {
                 }
             }
         }
+        let time = time
+            .iter()
+            .map(|filter| {
+                let schema = self.0.catalog.slot_schema(&filter.selector.type_id)?;
+                if filter.bounds.is_empty() {
+                    return Err(Error::Invalid("at least one time bound is required"));
+                }
+                let bounds = filter
+                    .bounds
+                    .iter()
+                    .map(|bound| {
+                        let ty = match (&bound.field, &schema) {
+                            (None, ty) => Some(ty),
+                            (Some(field), Type::Record(fields)) => fields.get(field),
+                            _ => None,
+                        };
+                        if ty != Some(&Type::Time) {
+                            return Err(Error::Invalid(
+                                "time bound requires a Time slot or record field",
+                            ));
+                        }
+                        if !timestamp_is_valid(&bound.at) {
+                            return Err(Error::Invalid("time bound requires an RFC 3339 instant"));
+                        }
+                        let at = OffsetDateTime::parse(&bound.at, &Rfc3339).map_err(|_| {
+                            Error::Invalid("time bound requires an RFC 3339 instant")
+                        })?;
+                        Ok(TimePredicate {
+                            field: bound.field.as_deref(),
+                            op: bound.op,
+                            at,
+                        })
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                Ok((&filter.selector, bounds))
+            })
+            .collect::<Result<Vec<_>>>()?;
         self.0.read_tx(|db| {
             let mut filters = filters.to_vec();
             for filter in &mut filters { if let Some(value) = &mut filter.value { resolve_refs(db, value)?; } }
@@ -226,10 +332,12 @@ impl MemoryReader {
             for filter in &mut fields {
                 for value in filter.fields.values_mut() { resolve_refs(db, value)?; }
             }
-            let predicates = || filters.iter().map(|f| (&f.selector, f.value.as_ref(), None)).chain(fields.iter().map(|f| (&f.selector, None, Some(&f.fields))));
+            let predicates = || filters.iter().map(|f| (&f.selector, f.value.as_ref(), None, &[][..]))
+                .chain(fields.iter().map(|f| (&f.selector, None, Some(&f.fields), &[][..])))
+                .chain(time.iter().map(|(selector, bounds)| (*selector, None, None, bounds.as_slice())));
             let after = after.map_or("", |id| &id.0);
             let mut seed;
-            let mut candidates = match predicates().next().map(|(selector, _, _)| selector) {
+            let mut candidates = match predicates().next().map(|(selector, ..)| selector) {
                 Some(SlotSelector { type_id, name: Some(name) }) => {
                     seed = db.prepare("SELECT entity FROM memory_slot WHERE type_id = ?1 AND name = ?2 AND entity > ?3 ORDER BY entity")?;
                     seed.query(params![type_id.0, name.as_str(), after])?
@@ -249,7 +357,7 @@ impl MemoryReader {
             'next_entity: while result.len() < limit as usize {
                 let Some(row) = candidates.next()? else { break };
                 let id: String = row.get(0)?;
-                for (selector, expected, fields) in predicates() {
+                for (selector, expected, fields, bounds) in predicates() {
                     let ty = &selector.type_id.0;
                     let mut rows = match &selector.name {
                         Some(name) => named.query(params![id, ty, name.as_str()])?,
@@ -257,10 +365,10 @@ impl MemoryReader {
                     };
                     let mut found = false;
                     while let Some(row) = rows.next()? {
-                        if expected.is_some() || fields.is_some() {
+                        if expected.is_some() || fields.is_some() || !bounds.is_empty() {
                             let mut value = serde_json::from_str(&row.get::<_, String>(0)?)?;
                             resolve_refs(db, &mut value)?;
-                            if expected.is_some_and(|expected| &value != expected) { continue; }
+                            if expected.is_some_and(|expected| &value != expected) || !bounds.iter().all(|bound| bound.matches(&value)) { continue; }
                             if let Some(fields) = fields {
                                 let Value::Record(data) = value else { continue };
                                 if !fields.iter().all(|(name, value)| data.get(name) == Some(value)) { continue; }

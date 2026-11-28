@@ -25,7 +25,7 @@ pub use chat_edit::ChatEdit;
 pub use read::MemoryReader;
 pub use slots::{
     SlotDelta, SlotEntity, SlotEntry, SlotEvent, SlotFieldFilter, SlotFilter, SlotLink, SlotLookup,
-    SlotSearchHit, SlotVersion,
+    SlotSearchHit, SlotTimeFilter, SlotVersion, TimeBound, TimeComparison,
 };
 pub use structure::{
     ChoiceKind, CurationChoice, Curator, OpenQuestion, ProposalWriter, QuestionAnswer,

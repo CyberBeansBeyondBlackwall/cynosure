@@ -303,6 +303,7 @@ async fn http_tool_call_round_trip_preserves_typed_arguments_and_correlation() {
                     value: Value::Text("i.ivanov@example.invalid".into())
                 }],
             }],
+            time_filters: vec![],
             tag_ids: vec![],
             after: None,
             limit: 1,
@@ -345,7 +346,14 @@ async fn http_tool_call_round_trip_preserves_typed_arguments_and_correlation() {
     let find = &tools[0]["function"]["parameters"];
     assert_eq!(
         find["required"],
-        json!(["after", "field_filters", "limit", "slots", "tag_ids"])
+        json!([
+            "after",
+            "field_filters",
+            "limit",
+            "slots",
+            "tag_ids",
+            "time_filters"
+        ])
     );
     assert_eq!(find["additionalProperties"], false);
     let result = json!({"ok":true,"result":["ivan"]});
