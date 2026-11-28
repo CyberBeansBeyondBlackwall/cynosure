@@ -297,7 +297,9 @@ async fn main() -> Result<()> {
         tokio::spawn(async move { host.drive_chat_replies().await })
     });
     println!("http://{}", listener.local_addr()?);
-    let router = web.router(MockUser::new(user, host).with_time_zone(zone)?, assets)?;
+    let router = web
+        .router(MockUser::new(user, host).with_time_zone(zone)?, assets)?
+        .merge(cynosure_app::meeting_protocol::worker_routes_from_env()?);
     let jury_worker = jury.map(|jury| tokio::spawn(jury.run()));
     let result = axum::serve(listener, router).await;
     if let Some(jury_worker) = jury_worker {

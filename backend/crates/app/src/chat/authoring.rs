@@ -176,7 +176,7 @@ pub(super) async fn author(
         task.push_str(MEETING_TASK);
     }
     if zone.or(meeting_zone).is_some() {
-        task.push_str(" Use now_local as the reference for the user's local date and time, including «сегодня» and «завтра».");
+        task.push_str(" Use now_local as the reference for the user's local date and time, including «сегодня», «завтра», and explicit offsets such as «через 10 минут».");
     }
     let change = ChatChange::from_trusted_chat(&user.id.0.to_string(), "Chat workflow request")?;
     let replay = replay(host).await?;

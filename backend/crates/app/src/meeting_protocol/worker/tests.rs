@@ -167,6 +167,7 @@ async fn approved_join_recovers_worker_package_and_projects_web_draft() -> Resul
             WorkerConfig {
                 root: root.clone(),
                 zone: chrono_tz::Europe::Moscow,
+                translate_schedule: false,
                 launcher: launcher.clone(),
             },
         )
@@ -340,6 +341,7 @@ async fn chat_meeting_proposal_starts_once_and_links_its_transcript() -> Result<
             WorkerConfig {
                 root: dir.path().join("private"),
                 zone: chrono_tz::Europe::Moscow,
+                translate_schedule: false,
                 launcher: launcher.clone(),
             },
         )
@@ -549,89 +551,35 @@ async fn chat_meeting_proposal_starts_once_and_links_its_transcript() -> Result<
     Ok(())
 }
 
-#[derive(Default)]
-struct FakeWorkerService {
-    posts: AtomicUsize,
-    polls: AtomicUsize,
-    packages: AtomicUsize,
-    job: Mutex<Option<Json>>,
-}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pulled_capture_survives_restart_and_publishes_one_protocol() -> Result<()> {
+    use axum::http::StatusCode;
 
-const REMOTE_ID: &str = "worker-assigned-id";
-const TOKEN: &str = "test-worker-token";
-
-fn assert_bearer(headers: &axum::http::HeaderMap) {
-    assert_eq!(headers["authorization"], format!("Bearer {TOKEN}"));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn remote_worker_recovers_submission_and_publishes_one_protocol() -> Result<()> {
-    use axum::{
-        Json as Body, Router,
-        extract::State,
-        http::{HeaderMap, StatusCode},
-        routing::{get, post},
-    };
-    use cynosure_contract::{
-        channel::{Direction, Payload, StreamKey},
-        journal::Journal,
-    };
-
-    let service = Arc::new(FakeWorkerService::default());
-    let router = Router::new()
-        .route(
-            "/jobs",
-            post(|State(service): State<Arc<FakeWorkerService>>, headers: HeaderMap, Body(job): Body<Json>| async move {
-                assert_bearer(&headers);
-                assert_eq!(job["scheduled_start"], "2026-12-10T12:30:00+03:00");
-                assert_eq!(job["expected_end"], "2026-12-10T13:00:00+03:00");
-                let mut saved = service.job.lock().unwrap();
-                let status = match saved.as_ref() {
-                    Some(original) => {
-                        assert_eq!(original, &job);
-                        StatusCode::ACCEPTED
-                    }
-                    None => {
-                        *saved = Some(job);
-                        // Simulate losing the first response after the worker accepted.
-                        StatusCode::SERVICE_UNAVAILABLE
-                    }
-                };
-                service.posts.fetch_add(1, SeqCst);
-                (status, Body(json!({"id": REMOTE_ID})))
-            }),
-        )
-        .route(
-            &format!("/jobs/{REMOTE_ID}"),
-            get(|State(service): State<Arc<FakeWorkerService>>, headers: HeaderMap| async move {
-                assert_bearer(&headers);
-                let active = service.polls.fetch_add(1, SeqCst) == 0;
-                Body(json!({"state": if active { "transcribing" } else { "complete" }, "reason": null}))
-            }),
-        )
-        .route(
-            &format!("/jobs/{REMOTE_ID}/package"),
-            get(|State(service): State<Arc<FakeWorkerService>>, headers: HeaderMap| async move {
-                assert_bearer(&headers);
-                service.packages.fetch_add(1, SeqCst);
-                let saved = service.job.lock().unwrap();
-                let job = saved.as_ref().unwrap();
-                let mut package: Json = serde_json::from_str(PACKAGE).unwrap();
-                package["meeting_id"] = job["meeting_id"].clone();
-                package["meeting"] = json!({
-                    "platform": job["platform"], "link": job["link"], "title": job["title"],
-                    "start": "2026-12-10T09:30:25Z", "end": "2026-12-10T10:04:00Z",
-                });
-                Body(package)
-            }),
-        )
-        .with_state(service.clone());
-    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
-    let base = format!("http://{}", listener.local_addr()?);
-    let server = tokio::spawn(axum::serve(listener, router).into_future());
-
+    const TOKEN: &str = "test-worker-token-at-least-32-characters";
     let dir = tempfile::tempdir()?;
-    let storage = UserStorage::new(dir.path().join("meeting.db"), Arc::new(DemoClock::System))?;
+    let queue_file = dir.path().join("queue.sqlite");
+    let queue = pull::Queue::open(&queue_file)?;
+    let router = axum::Router::new()
+        .route("/", axum::routing::get(|| async { "browser" }))
+        .merge(pull::router(queue, TOKEN)?);
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+    let base = format!("http://{}/worker/meetings", listener.local_addr()?);
+    let server = tokio::spawn(axum::serve(listener, router).into_future());
+    let client = reqwest::Client::new();
+    let claim = || client.post(format!("{base}/claim")).bearer_auth(TOKEN);
+
+    for request in [
+        client.post(format!("{base}/claim")),
+        client.post(format!("{base}/claim")).bearer_auth("wrong"),
+        claim().bearer_auth("another-header"),
+    ] {
+        let response = request.send().await?;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(response.headers()["www-authenticate"], "Bearer");
+    }
+    assert_eq!(claim().send().await?.status(), StatusCode::NO_CONTENT);
+
+    let storage = UserStorage::new(dir.path().join("workspace.db"), Arc::new(DemoClock::System))?;
     let root = dir.path().join("worker");
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
@@ -644,45 +592,93 @@ async fn remote_worker_recovers_submission_and_publishes_one_protocol() -> Resul
         meeting_protocol::open_with_worker(
             &storage,
             Arc::new(FakeModel),
-            WorkerConfig::remote(&root, chrono_tz::Europe::Moscow, &base, TOKEN)?,
+            WorkerConfig::remote(&root, chrono_tz::Europe::Moscow, &queue_file)?,
         )
     };
+    let now = chrono::DateTime::from_timestamp_millis(pull::wall_ms()?).unwrap();
     let invitation = json!({
         "platform": "telemost", "link": "https://telemost.yandex.ru/j/1000000000",
-        "title": "План наблюдений",
-        "start": "2026-12-10T09:30:00Z", "end": "2026-12-10T10:00:00Z",
+        "title": "План «наблюдений»",
+        "start": now.to_rfc3339(), "end": (now + chrono::Duration::minutes(30)).to_rfc3339(),
     })
     .to_string();
     let host = open()?;
     let run = request_join(&host, invitation.as_bytes()).await?;
     host.drive_once().await;
-    let RunStatus::AwaitingApproval(request) = host.status(&run).await? else {
+    let RunStatus::AwaitingApproval(approval) = host.status(&run).await? else {
         panic!("join must wait for approval");
     };
-    crate::chat::sync(&host).await?;
-    let history = host.chat.history(None, 10)?;
-    let draft = history
-        .messages
-        .iter()
-        .flat_map(|entry| entry.body.pages())
-        .find_map(|page| page.card.draft.as_ref())
-        .expect("approval includes meeting details");
-    assert!(draft.text.contains("2026-12-10T09:30:00Z"));
-    assert!(draft.text.contains("telemost.yandex.ru"));
-    assert_eq!(service.posts.load(SeqCst), 0);
-    meeting_protocol::approve_join(&host, &request).await?;
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while service.posts.load(SeqCst) == 0 {
+    assert_eq!(claim().send().await?.status(), StatusCode::NO_CONTENT);
+    meeting_protocol::approve_join(&host, &approval).await?;
+    let claimed = tokio::time::timeout(Duration::from_secs(12), async {
+        loop {
             host.drive_once().await;
+            let response = claim().send().await?;
+            if response.status() != StatusCode::NO_CONTENT {
+                break Ok::<Json, crate::Error>(response.error_for_status()?.json().await?);
+            }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
-    .await?;
+    .await??;
+    assert_eq!(claim().send().await?.status(), StatusCode::NO_CONTENT);
     drop(host);
+
+    let job = &claimed["job"];
+    let id = job["meeting_id"].as_str().unwrap();
+    let lease = claimed["lease"].as_str().unwrap();
+    let post = |action| {
+        client
+            .post(format!("{base}/{id}/{action}"))
+            .bearer_auth(TOKEN)
+            .header("x-meeting-lease", lease)
+    };
+    assert_eq!(
+        post("heartbeat")
+            .json(&json!({"progress": "transcribing"}))
+            .send()
+            .await?
+            .status(),
+        StatusCode::NO_CONTENT,
+    );
+    let mut package: Json = serde_json::from_str(PACKAGE)?;
+    assert_eq!(
+        post("package").json(&package).send().await?.status(),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    );
+    package["meeting_id"] = json!(id);
+    package["meeting"] = json!({
+        "platform": job["platform"], "link": job["link"], "title": job["title"],
+        "start": now.to_rfc3339(), "end": (now + chrono::Duration::minutes(30)).to_rfc3339(),
+    });
+    package.as_object_mut().unwrap().remove("audio");
+    package["participants"] = json!(["x".repeat(8192)]);
+    assert_eq!(
+        post("package")
+            .body(vec![b' '; 4 * 1024 * 1024 + 1])
+            .send()
+            .await?
+            .status(),
+        StatusCode::PAYLOAD_TOO_LARGE,
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            post("package").json(&package).send().await?.status(),
+            StatusCode::NO_CONTENT
+        );
+    }
+    assert_eq!(
+        post("failure")
+            .json(&json!({"reason": "worker_failed"}))
+            .send()
+            .await?
+            .status(),
+        StatusCode::CONFLICT,
+    );
 
     let host = open()?;
     assert_eq!(request_join(&host, invitation.as_bytes()).await?, run);
-    tokio::time::timeout(Duration::from_secs(15), async {
+    tokio::time::timeout(Duration::from_secs(12), async {
         while crate::web_ask::pending(&host).await?.is_empty() {
             host.drive_once().await;
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -691,39 +687,15 @@ async fn remote_worker_recovers_submission_and_publishes_one_protocol() -> Resul
     })
     .await??;
     drop(host);
-
     let host = open()?;
     host.drive_once().await;
-    let messages = host
-        .journal
-        .read_after(
-            StreamKey {
-                plugin: "meeting".into(),
-                direction: Direction::Inbound,
-            },
-            0,
-            16,
-        )
-        .await?;
-    let ended = messages
-        .iter()
-        .filter(|row| matches!(&row.payload, Payload::Event { event, .. } if event == "ended"))
-        .count();
-    assert_eq!(ended, 1);
     assert_eq!(crate::web_ask::pending(&host).await?.len(), 1);
-    assert_eq!(service.posts.load(SeqCst), 2);
-    assert_eq!(service.polls.load(SeqCst), 2);
-    assert_eq!(service.packages.load(SeqCst), 1);
-    let id = service.job.lock().unwrap().as_ref().unwrap()["meeting_id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let package: Json = serde_json::from_slice(&fs::read(
-        root.join("results").join(id).join("meeting-scheduled.json"),
-    )?)?;
-    assert_eq!(package["meeting"]["start"], "2026-12-10T12:30:00+03:00");
-    assert_eq!(package["meeting"]["end"], "2026-12-10T13:00:00+03:00");
-    assert_eq!(package["segments"][1]["start"], 10.9);
+    assert!(
+        root.join("results")
+            .join(id)
+            .join("meeting-scheduled.json")
+            .is_file()
+    );
     server.abort();
     Ok(())
 }

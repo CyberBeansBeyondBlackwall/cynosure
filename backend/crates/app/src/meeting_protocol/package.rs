@@ -160,6 +160,10 @@ impl MeetingPackage {
         self.status == Status::Complete
     }
 
+    pub(super) fn has_audio(&self) -> bool {
+        self.extra.contains_key("audio")
+    }
+
     pub fn meeting_id(&self) -> &str {
         &self.meeting_id
     }

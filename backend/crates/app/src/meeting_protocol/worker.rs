@@ -1,5 +1,5 @@
 mod docker;
-mod remote;
+mod pull;
 
 use std::{
     fs,
@@ -35,6 +35,7 @@ use crate::{Result, UserHost};
 pub struct WorkerConfig {
     root: PathBuf,
     zone: Tz,
+    translate_schedule: bool,
     launcher: Arc<dyn Launcher>,
 }
 
@@ -61,15 +62,17 @@ impl WorkerConfig {
         Self::new(root, zone, Arc::new(docker::Docker::new(seccomp, options)?))
     }
 
-    pub fn remote(root: &Path, zone: Tz, url: &str, token: &str) -> Result<Self> {
-        Self::new(root, zone, Arc::new(remote::Remote::new(url, token)?))
+    pub fn remote(root: &Path, zone: Tz, queue: &Path) -> Result<Self> {
+        let mut config = Self::new(root, zone, Arc::new(pull::Queue::open(queue)?))?;
+        config.translate_schedule = true;
+        Ok(config)
     }
 
     pub(crate) fn from_env(database: &Path) -> Result<Option<Self>> {
-        let url = std::env::var_os("CYNOSURE_MEETING_WORKER_URL");
+        let queue = std::env::var_os("CYNOSURE_MEETING_WORKER_QUEUE");
         let token_file = std::env::var_os("CYNOSURE_MEETING_WORKER_TOKEN_FILE");
         let seccomp = std::env::var_os("CYNOSURE_MEETING_WORKER_SECCOMP");
-        if url.is_none() && token_file.is_none() && seccomp.is_none() {
+        if queue.is_none() && token_file.is_none() && seccomp.is_none() {
             return Ok(None);
         }
         let zone = std::env::var("CYNOSURE_USER_TIME_ZONE")
@@ -87,12 +90,8 @@ impl WorkerConfig {
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => (),
             Err(err) => return Err(err.into()),
         }
-        match (url, token_file, seccomp) {
-            (Some(url), Some(file), None) => {
-                let url = url.to_str().ok_or("meeting worker URL must be UTF-8")?;
-                let token = fs::read_to_string(file)?;
-                Self::remote(&root, zone, url, token.trim()).map(Some)
-            }
+        match (queue, token_file, seccomp) {
+            (Some(queue), Some(_), None) => Self::remote(&root, zone, Path::new(&queue)).map(Some),
             (None, None, Some(seccomp)) => Self::docker_with_options(
                 &root,
                 zone,
@@ -104,8 +103,7 @@ impl WorkerConfig {
             )
             .map(Some),
             _ => Err(
-                "configure a remote meeting worker URL and token file or a local seccomp profile"
-                    .into(),
+                "configure a meeting worker queue and token file or a local seccomp profile".into(),
             ),
         }
     }
@@ -132,6 +130,7 @@ impl WorkerConfig {
         Ok(Self {
             root,
             zone,
+            translate_schedule: false,
             launcher,
         })
     }
@@ -260,12 +259,12 @@ fn meeting(inputs: &Bindings) -> Result<Meeting> {
     Ok(meeting)
 }
 
-#[derive(Serialize)]
-struct Job<'a> {
-    meeting_id: &'a str,
+#[derive(Deserialize, Serialize)]
+struct Job {
+    meeting_id: String,
     platform: Platform,
-    link: &'a str,
-    title: &'a str,
+    link: String,
+    title: String,
     scheduled_start: String,
     expected_end: String,
 }
@@ -316,6 +315,7 @@ impl Worker {
     ) -> Result<()> {
         let mut cursor = endpoint.cursor().await?;
         for command in endpoint.read_after(cursor, 16).await? {
+            let workspace_now = host.clock.now_ms();
             let run = &command.invocation().run;
             let scope = host.scheduled_meeting_inputs(run)?.map(|_| run.clone());
             let config = self.config.clone();
@@ -323,7 +323,13 @@ impl Worker {
             let endpoint = endpoint.clone();
             cursor = tokio::task::spawn_blocking(move || -> Result<u64> {
                 let mut db = packages.connect()?;
-                let result = submit(&config, &db, command.inputs(), scope.as_ref());
+                let result = submit(
+                    &config,
+                    &db,
+                    command.inputs(),
+                    scope.as_ref(),
+                    workspace_now,
+                );
                 let tx = db.transaction_with_behavior(Immediate)?;
                 let outcome = match result {
                     Ok((id, schedule)) => {
@@ -454,6 +460,7 @@ fn submit(
     db: &rusqlite::Connection,
     inputs: &Bindings,
     scope: Option<&RunId>,
+    workspace_now: i64,
 ) -> Result<(String, String)> {
     let mut scheduled = meeting(inputs)?;
     scheduled.in_zone(config.zone);
@@ -474,15 +481,21 @@ fn submit(
     )?;
     if !seen {
         let job_path = config.root.join("jobs").join(format!("{id}.json"));
+        let shift = if config.translate_schedule && scope.is_some() {
+            // Authored scenarios use the workspace clock, which can run on a demo date.
+            chrono::Duration::milliseconds(pull::wall_ms()? - workspace_now)
+        } else {
+            chrono::Duration::zero()
+        };
         write_json(
             &job_path,
             &Job {
-                meeting_id: &id,
+                meeting_id: id.clone(),
                 platform: scheduled.platform,
-                link: &scheduled.link,
-                title: &scheduled.title,
-                scheduled_start: scheduled.start.to_rfc3339(),
-                expected_end: scheduled.end.to_rfc3339(),
+                link: scheduled.link,
+                title: scheduled.title,
+                scheduled_start: (scheduled.start + shift).to_rfc3339(),
+                expected_end: (scheduled.end + shift).to_rfc3339(),
             },
             true,
         )?;
@@ -514,6 +527,18 @@ fn normalize(id: &str, schedule: &str, path: &Path) -> Result<MeetingPackage> {
 }
 
 fn write_json(path: &Path, value: &impl Serialize, readable_by_worker: bool) -> Result<()> {
+    write_atomically(path, readable_by_worker, |file| {
+        serde_json::to_writer(&mut *file, value)?;
+        file.write_all(b"\n")?;
+        Ok(())
+    })
+}
+
+fn write_atomically(
+    path: &Path,
+    readable_by_worker: bool,
+    write: impl FnOnce(&mut fs::File) -> Result<()>,
+) -> Result<()> {
     let parent = path.parent().ok_or("missing meeting file parent")?;
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
     #[cfg(unix)]
@@ -524,11 +549,24 @@ fn write_json(path: &Path, value: &impl Serialize, readable_by_worker: bool) -> 
     }
     #[cfg(not(unix))]
     let _ = readable_by_worker;
-    serde_json::to_writer(file.as_file_mut(), value)?;
-    file.write_all(b"\n")?;
+    write(file.as_file_mut())?;
     file.as_file().sync_all()?;
     file.persist(path).map_err(|err| err.error)?;
     Ok(())
+}
+
+pub fn worker_routes_from_env() -> Result<axum::Router> {
+    match (
+        std::env::var_os("CYNOSURE_MEETING_WORKER_QUEUE"),
+        std::env::var_os("CYNOSURE_MEETING_WORKER_TOKEN_FILE"),
+    ) {
+        (None, None) => Ok(axum::Router::new()),
+        (Some(queue), Some(token_file)) => {
+            let token = fs::read_to_string(token_file)?;
+            pull::router(pull::Queue::open(Path::new(&queue))?, token.trim())
+        }
+        _ => Err("configure a meeting worker queue and token file together".into()),
+    }
 }
 
 #[cfg(test)]
