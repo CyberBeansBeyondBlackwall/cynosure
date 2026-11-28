@@ -82,6 +82,7 @@ pub struct UserStorage {
     pub(crate) clock: Arc<dyn Clock>,
     scheduler: Option<scheduler::Config>,
     todo_cap: u32,
+    missed_action_grace_ms: i64,
     pub(crate) todo_waiting: Option<crate::assignment_followup::Scope>,
     calendar_reschedule: bool,
     timed_notice_fixture: bool,
@@ -105,12 +106,21 @@ struct ProfileBinding {
 impl UserStorage {
     pub fn new(path: impl AsRef<Path>, clock: Arc<dyn Clock>) -> Result<Self> {
         let path = std::path::absolute(path)?;
+        let missed_action_grace_seconds =
+            match std::env::var("CYNOSURE_MISSED_ACTION_GRACE_SECONDS") {
+                Ok(value) => value.parse::<u32>().map_err(
+                    |_| "CYNOSURE_MISSED_ACTION_GRACE_SECONDS must be a nonnegative integer",
+                )?,
+                Err(std::env::VarError::NotPresent) => 120,
+                Err(err) => return Err(err.into()),
+            };
         Ok(Self {
             path,
             profile: None,
             clock,
             scheduler: None,
             todo_cap: crate::todo::DEFAULT_CAP,
+            missed_action_grace_ms: i64::from(missed_action_grace_seconds) * 1000,
             todo_waiting: None,
             calendar_reschedule: false,
             timed_notice_fixture: false,
@@ -402,6 +412,7 @@ pub struct UserHost {
     pub(crate) compose: Arc<morning_digest::ComposeState>,
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) chat_time_zone: chrono_tz::Tz,
+    pub(crate) missed_action_grace_ms: i64,
     _replay_lock: Option<Arc<std::fs::File>>,
 }
 
@@ -807,6 +818,7 @@ impl UserHost {
             chat,
             todo: crate::todo::Store::open(&storage.path, storage.todo_cap)?,
             todo_waiting: storage.todo_waiting.clone(),
+            missed_action_grace_ms: storage.missed_action_grace_ms,
             chat_think: think,
             chat_replies: Default::default(),
             web_actions: Default::default(),

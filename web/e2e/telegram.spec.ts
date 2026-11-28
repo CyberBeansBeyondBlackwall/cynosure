@@ -334,7 +334,11 @@ test("decision approval is immediate and a missed deadline keeps the footer fixe
   await expect(footer.getByRole("status")).toHaveCount(0);
   expect(await geometry()).toEqual(initial);
 
-  await page.clock.fastForward(61_000);
+  await page.clock.fastForward(65_000);
+  await expect(delay).toHaveCount(0);
+  await expect(footer).not.toContainText("Выполню, как только смогу");
+
+  await page.clock.fastForward(120_000);
   await expect(footer).toContainText("Выполню, как только смогу");
   await expect(delay).toHaveCount(1);
   expect(await geometry()).toEqual(initial);

@@ -33,6 +33,7 @@ type Write = (
       body: ChatDecision;
       due?: number;
       dueAt?: number;
+      noticeGraceMs?: number;
       title?: string;
       notDone?: string;
     }
@@ -76,14 +77,23 @@ const maxPending = 64;
 const maxMessageBytes = 16 * 1024;
 export const entryStatus = (entry: Entry) => entry.failed;
 
-export function overdue(entry: Entry, clock?: number) {
+function noticeRemaining(entry: Entry, clock?: number) {
+  if (
+    entry.kind !== "decision" ||
+    entry.body.answer !== "yes" ||
+    entry.due === undefined
+  )
+    return Infinity;
   return (
-    entry.kind === "decision" &&
-    entry.body.answer === "yes" &&
-    entry.due !== undefined &&
-    (entry.due <= (clock ?? -Infinity) ||
-      (entry.dueAt ?? Infinity) <= Date.now())
+    Math.min(
+      entry.due - (clock ?? -Infinity),
+      (entry.dueAt ?? Infinity) - Date.now(),
+    ) + (entry.noticeGraceMs ?? 120_000)
   );
+}
+
+export function overdue(entry: Entry, clock?: number) {
+  return noticeRemaining(entry, clock) <= 0;
 }
 
 export function delayText({ title, notDone, reason }: Delay) {
@@ -238,23 +248,15 @@ export function chatOutbox(
   function scheduleDeadlines() {
     clearTimeout(notice);
     const serverNow = clock();
-    const deadlines = entries.flatMap((entry) =>
+    const deadlines = entries.map((entry) =>
       !entry.failed &&
       !entry.delayReported &&
-      entry.kind === "decision" &&
-      entry.body.answer === "yes" &&
-      entry.due !== undefined &&
       !entries.some((row) => row.after === entry.id)
-        ? [
-            Math.min(
-              entry.due - (serverNow ?? -Infinity),
-              (entry.dueAt ?? Infinity) - Date.now(),
-            ),
-          ]
-        : [],
+        ? noticeRemaining(entry, serverNow)
+        : Infinity,
     );
-    if (deadlines.length) {
-      const next = Math.min(...deadlines);
+    const next = Math.min(...deadlines);
+    if (Number.isFinite(next)) {
       notice = setTimeout(
         next > 0
           ? notify

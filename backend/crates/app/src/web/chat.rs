@@ -58,6 +58,10 @@ pub(super) async fn history(
                         let mut headers = HeaderMap::new();
                         headers.insert("x-cynosure-outbox-scope", user.outbox_scope);
                         headers.insert("x-cynosure-now-ms", user.host.clock.now_ms().into());
+                        headers.insert(
+                            "x-cynosure-missed-action-grace-ms",
+                            user.host.missed_action_grace_ms.into(),
+                        );
                         if user.time_zone != "UTC" {
                             headers.insert(
                                 "x-cynosure-time-zone",

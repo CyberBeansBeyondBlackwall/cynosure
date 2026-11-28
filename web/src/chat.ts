@@ -162,6 +162,7 @@ export function mountChat(
   let zone: string | undefined;
   let calendar = chatTime();
   let clock: { server: number; received: number } | undefined;
+  let noticeGraceMs: number | undefined;
   const now = () =>
     clock ? clock.server + performance.now() - clock.received : Date.now();
   const serverNow = () => (clock ? now() : undefined);
@@ -889,6 +890,10 @@ export function mountChat(
           accountChanged();
           return;
         }
+        const grace = Number(
+          result.headers?.get("x-cynosure-missed-action-grace-ms") ?? NaN,
+        );
+        if (Number.isSafeInteger(grace) && grace >= 0) noticeGraceMs = grace;
         useScope(verified);
         if (!telegram) rememberScope(verified);
         log.history(result.value);
@@ -1004,6 +1009,7 @@ export function mountChat(
           kind: "decision",
           body: { target, answer },
           due,
+          noticeGraceMs,
           dueAt:
             due === undefined
               ? undefined

@@ -240,7 +240,8 @@ async fn execution_delay(
     else {
         return Ok(None);
     };
-    if host.clock.now_ms() < due {
+    let report_after = due.saturating_add(host.missed_action_grace_ms);
+    if host.clock.now_ms() < report_after || result.is_some_and(|result| result.succeeded) {
         return Ok(None);
     }
     let page = link.page.ok_or("expected approval page")?;
@@ -249,17 +250,8 @@ async fn execution_delay(
         page,
         revision,
     };
-    // A local dispatch and consumption of its reply can straddle host ticks.
-    let observed_deadline = due.saturating_add(1000);
-    let now = host.clock.now_ms();
     let evidence = match receipt {
-        Some(DecisionReceipt::Completed { at_ms, .. }) => completed_late(
-            result.and_then(|result| result.released_at_ms),
-            result
-                .filter(|result| crate::host::is_local_notice(&result.request.node))
-                .map(|_| *at_ms),
-            observed_deadline,
-        ),
+        Some(DecisionReceipt::Completed { .. }) => None,
         Some(DecisionReceipt::Failed { .. }) => {
             let reason = match result.and_then(|result| result.failure) {
                 Some(ApprovalFailure::InvalidReply) => {
@@ -277,31 +269,27 @@ async fn execution_delay(
             ))
         }
         _ => match host.executor.status(&invocation.run).await {
-            Ok(Status::ApprovalGrace { request, .. })
-                if request.invocation == *invocation && now > observed_deadline =>
-            {
+            Ok(Status::ApprovalGrace { request, .. }) if request.invocation == *invocation => {
                 Some((
                     "планировщик ещё не запустил действие",
-                    "Выполню, как только смогу.",
+                    "Сделаю, как только появится возможность запустить действие.",
                     Miss::Waiting,
                 ))
             }
             Ok(Status::AwaitingReply { request }) if request.invocation == *invocation => {
-                let published = if crate::host::is_local_notice(&request.node) {
-                    notice_time(host, invocation).await?
-                } else {
+                // The local action is confirmed as soon as the publication
+                // exists, even if the executor has yet to consume its reply.
+                if (crate::host::is_local_notice(&request.node)
+                    && notice_time(host, invocation).await?.is_some())
+                    || host.executor.approval_reply_arrived(&request).await?
+                {
                     None
-                };
-                if let Some(published) = published {
-                    completed_late(None, Some(published), observed_deadline)
-                } else if now > observed_deadline {
+                } else {
                     Some((
-                        "от сервиса ещё нет подтверждения выполнения",
-                        "Результат появится, как только сервис ответит.",
+                        "ещё жду ответа сервиса",
+                        "Сделаю, как только он ответит.",
                         Miss::Waiting,
                     ))
-                } else {
-                    None
                 }
             }
             Ok(Status::Failed { .. }) => Some((
@@ -367,7 +355,11 @@ async fn execution_delay(
             action: action.clone(),
         });
     }
-    let text = format!("К сроку по действию «{action}» — {reason}. {next}");
+    let lead = card
+        .yes_not_done
+        .clone()
+        .unwrap_or_else(|| format!("Ещё не выполнил действие «{action}»"));
+    let text = format!("{lead}: {reason}. {next}");
     if reported {
         host.chat.update_missed_action(target, &text)?;
         return Ok(None);
@@ -378,29 +370,6 @@ async fn execution_delay(
 enum Miss {
     Waiting,
     Terminal,
-    Finished,
-}
-
-fn completed_late(
-    released: Option<i64>,
-    published: Option<i64>,
-    deadline: i64,
-) -> Option<(&'static str, &'static str, Miss)> {
-    if released.is_some_and(|at| at > deadline) {
-        Some((
-            "планировщик запустил действие после срока",
-            "Подтверждение уже на карточке.",
-            Miss::Finished,
-        ))
-    } else if published.is_some_and(|at| at > deadline) {
-        Some((
-            "публикация появилась в чате после срока",
-            "Она уже в ленте.",
-            Miss::Finished,
-        ))
-    } else {
-        None
-    }
 }
 
 async fn exact_receipt(
@@ -799,11 +768,16 @@ mod delay_tests {
         let dir = tempfile::tempdir_in("tmp")?;
         let clock = Arc::new(ClockControl::default());
         let storage = UserStorage::new(dir.path().join("delay.sqlite"), clock.clone())?;
-        let host = UserHost::open(&storage, Arc::new(NoModel), |_| Ok(()))?;
+        let host = UserHost::open_meeting_protocol(
+            &storage,
+            Arc::new(NoModel),
+            crate::meeting_protocol::Options { worker: None },
+        )?;
         let runs = [
             RunId("delayed-success".into()),
             RunId("delayed-failure".into()),
             RunId("finished-before-projection".into()),
+            RunId("queued-service-confirmation".into()),
         ];
         for run in &runs {
             host.start(
@@ -815,9 +789,13 @@ mod delay_tests {
                     nodes: [(
                         "notice".into(),
                         Node::Plugin {
-                            node: NodeKey {
-                                plugin: "web".into(),
-                                name: "notify".into(),
+                            node: if run == &runs[3] {
+                                crate::meeting_protocol::mail_node()
+                            } else {
+                                NodeKey {
+                                    plugin: "web".into(),
+                                    name: "notify".into(),
+                                }
                             },
                             add_approval: true,
                             overrides: vec![],
@@ -835,7 +813,7 @@ mod delay_tests {
         }
         reconcile(&host).await?;
         let pending = host.chat.history(None, 20)?.messages;
-        assert_eq!(pending.len(), 3);
+        assert_eq!(pending.len(), 4);
         for message in pending {
             let page = &message.body.pages()[0];
             web::check_chat_decision(
@@ -870,7 +848,29 @@ mod delay_tests {
         reconcile(&host).await?;
         assert!(service()?.is_empty());
         clock.0.store(301_001, Ordering::SeqCst);
+        reconcile(&host).await?;
+        assert!(service()?.is_empty());
+        // This action is released and confirmed five seconds after its due time.
+        clock.0.store(305_000, Ordering::SeqCst);
         host.poll_run(&runs[2]).await?;
+        host.poll_run(&runs[3]).await?;
+        let Status::AwaitingReply { request } = host.status(&runs[3]).await? else {
+            panic!("the simulated external adapter should be awaiting a reply");
+        };
+        host.journal
+            .append(
+                StreamKey {
+                    plugin: request.node.plugin.clone(),
+                    direction: Direction::Inbound,
+                },
+                Payload::Result {
+                    invocation: request.invocation.clone(),
+                    outcome: NodeOutcome::Succeeded {
+                        outputs: [("outcome".into(), Value::Text("fixture success".into()))].into(),
+                    },
+                },
+            )
+            .await?;
         let commands = host.web.read_after(0, 20).await?;
         assert_eq!(commands.len(), 3);
         let fast = commands
@@ -900,8 +900,25 @@ mod delay_tests {
             )
             .await?;
         host.poll_run_batched(&runs[1]).await?;
+        let report_after = 300_000 + host.missed_action_grace_ms;
+        clock.0.store(report_after - 1, Ordering::SeqCst);
+        reconcile(&host).await?;
+        assert!(service()?.is_empty());
+        clock.0.store(report_after, Ordering::SeqCst);
         reconcile(&host).await?;
         let notices = service()?;
+        // The external adapter's reply was journaled during grace but the
+        // executor still hasn't applied the confirmation.
+        assert!(matches!(
+            host.status(&runs[3]).await?,
+            Status::AwaitingReply { .. }
+        ));
+        assert!(
+            host.executor
+                .approval_result(&request.invocation)
+                .await?
+                .is_none()
+        );
         assert_eq!(notices.len(), 1);
         assert!(notices[0].reply_to.is_none());
         let ChatBody::Service { text } = &notices[0].body else {
@@ -909,13 +926,29 @@ mod delay_tests {
         };
         let wire = serde_json::to_string(text)?;
         assert!(
-            wire.contains("delayed-success") && wire.contains("от сервиса ещё нет подтверждения")
+            wire.contains("Ещё не выполнил действие")
+                && wire.contains(
+                    "delayed-success»: ещё жду ответа сервиса. Сделаю, как только он ответит."
+                )
         );
         assert!(wire.contains("delayed-failure") && wire.contains("сервис сообщил, что не смог"));
+        assert!(!wire.contains("finished-before-projection"));
+        assert!(!wire.contains("Симулировать рассылку протокола"));
+        host.poll_run_batched(&runs[3]).await?;
         assert!(
-            wire.contains("finished-before-projection")
-                && wire.contains("планировщик запустил действие после срока")
+            host.executor
+                .approval_result(&request.invocation)
+                .await?
+                .unwrap()
+                .succeeded
         );
+        let fast_receipt = host
+            .executor
+            .approval_result(fast.invocation())
+            .await?
+            .expect("success was durably recorded within the notice grace");
+        assert_eq!(fast_receipt.observed_at_ms, 305_000);
+        assert!(fast_receipt.succeeded);
         assert!(!wire.contains("fixture adapter failure"));
         let cards = host.chat.history(None, 20)?.messages;
         let receipts = cards

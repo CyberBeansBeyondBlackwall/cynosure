@@ -418,6 +418,44 @@ impl Executor {
             .find(|result| result.request.invocation == *invocation))
     }
 
+    /// Check for a durable reply even if the executor has not applied it yet.
+    /// A caller deciding whether to report a missing reply can wait for polling
+    /// to validate the queued result and expose its outcome.
+    pub async fn approval_reply_arrived(&self, request: &ApprovalRequest) -> Result<bool> {
+        let stream = StreamKey {
+            plugin: request.node.plugin.clone(),
+            direction: Direction::Inbound,
+        };
+        let mut after = self
+            .host
+            .journal
+            .cursor(CursorKey {
+                reader: reply_reader(&request.invocation.run),
+                stream: stream.clone(),
+            })
+            .await
+            .map_err(Error::Journal)?;
+        loop {
+            let page = self
+                .host
+                .journal
+                .read_after(stream.clone(), after, 64)
+                .await
+                .map_err(Error::Journal)?;
+            if page
+                .iter()
+                .any(|entry| is_reply_to(&entry.payload, request))
+            {
+                return Ok(true);
+            }
+            if page.len() < 64 {
+                // A concurrent poll can advance the cursor before this read.
+                return Ok(self.approval_result(&request.invocation).await?.is_some());
+            }
+            after = page.last().expect("nonempty reply page").sequence;
+        }
+    }
+
     pub async fn status(&self, run: &RunId) -> Result<Status> {
         let (_, state) = self.host.load(run).await?.ok_or(Error::MissingRun)?;
         Ok(state.status())
@@ -489,8 +527,8 @@ impl Executor {
             }
             Wait::Timer { .. } => false,
             Wait::Reply(request) => {
-                let reader = format!("flow-executor/reply/{}", run.0);
-                let matches_reply = |payload: &Payload| matches!(payload, Payload::Result { invocation, .. } if *invocation == request.invocation);
+                let reader = reply_reader(run);
+                let matches_reply = |payload: &Payload| is_reply_to(payload, request);
                 if let Some((envelope, cursor)) = self
                     .host
                     .inbound_prefix(reader, &request.node.plugin, reply_limit, matches_reply)
@@ -897,6 +935,14 @@ fn settle_approval(
             outbox
         }
     }
+}
+
+fn reply_reader(run: &RunId) -> String {
+    format!("flow-executor/reply/{}", run.0)
+}
+
+fn is_reply_to(payload: &Payload, request: &ApprovalRequest) -> bool {
+    matches!(payload, Payload::Result { invocation, .. } if invocation == &request.invocation)
 }
 
 fn command(request: &ApprovalRequest) -> OutboundCommand {

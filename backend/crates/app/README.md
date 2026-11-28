@@ -10,6 +10,11 @@ The default database is `tmp/local.sqlite`. The database path and mock user are 
 
 `--today` takes an RFC 3339 timestamp with an offset. It freezes executor and memory event time at that instant; timers with future deadlines do not expire while the clock is frozen. Without it the application uses the system clock.
 
+Set `CYNOSURE_MISSED_ACTION_GRACE_SECONDS` to change how long chat waits after
+the due time before reporting an action that still lacks confirmation. The
+default is 120 seconds. The approved action and its undo deadline still use
+the original due time.
+
 ## Enable a model provider
 
 By default, `just serve` runs without a model: leave `CYNOSURE_LLM_PROVIDER`
