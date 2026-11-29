@@ -240,7 +240,7 @@ function showTelegramLaunch(
   let action: VNode | undefined;
   switch (launch.kind) {
     case "not_admitted":
-      message = "Чтобы открыть демо, отправьте боту код приглашения.";
+      message = "Доступ закрыт. Вернитесь в чат с ботом.";
       action = button("Вернуться в чат", launch.returnToChat);
       break;
     case "outside_telegram":

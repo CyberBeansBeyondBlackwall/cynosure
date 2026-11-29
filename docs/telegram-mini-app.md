@@ -153,3 +153,54 @@ summary. The shared OpenRouter key cap controls spending. Keep the registry
 persistent across deploys. Alerts are claimed before sending because Telegram
 cannot deduplicate a lost response. A failed delivery is logged and stays
 claimed.
+
+<a id="local-dev-bot"></a>
+## Локальный бот для разработки
+
+`just dev-bot [PORT]` на `dev` запускает отдельный `@cynosure_dev_agent`.
+Токен берётся исключительно из `.tg_token_dev` в корне, до любых изменений
+Bot API `getMe` обязан подтвердить имя dev-бота. Запуск снимает только его
+webhook (сбрасывая накопившиеся updates), настраивает меню dev-бота на
+`https://cynosure-dev.amenocturne.space/telegram/` и читает `getUpdates`
+через long polling. На `/start` и другие сообщения в личном чате владелец
+получает inline-кнопку «Открыть», посторонние — короткий отказ без ссылки;
+группы и сообщения ботов игнорируются.
+
+Сервер получает фиксированное сопоставление `462192004 → local-dev` и
+пустую при первом запуске базу `tmp/dev-bot/workspace.sqlite`. Проверка
+подписанного `initData` и сессий действует и здесь: другие аккаунты не
+допускаются, коды приглашений и jury-режим не включаются. Наследуемые
+`CYNOSURE_*`, proxy-переменные и настройки воркера не передаются серверу.
+Из пользовательского окружения для модели берётся только
+`OPENROUTER_API_KEY`: OpenRouter `openai/gpt-6.2-sol`, иначе ChatGPT
+`gpt-6.2-sol` с сохранённым локальным входом `just chatgpt-login`.
+Чтения `.openrouter_prod`, `.tg_token`, снимков или соединения со стендом нет.
+
+HTTPS терминируется существующим Caddy на вашем node-2 (`193.149.129.84`)
+с wildcard-сертификатом `*.amenocturne.space`. DNS, proxy rule и выделенный
+forward-only аккаунт `cynosure_dev_tunnel` управляются Ansible в `vps-config`,
+как описано в его `docs/services.md`. Это отдельный аккаунт от Señal de Vida
+и homelab. Его ключ разрешает только обратный forward на серверный
+`127.0.0.1:18095`, без shell, PTY, agent forwarding или публичного listener.
+Mac инициирует SSH, входящий порт на Mac не нужен.
+
+Ключ `vps-config/tmp/cynosure-dev-tunnel/id_ed25519` и проверенный
+`known_hosts` лежат вне Git. Путь к соседнему репозиторию вычисляется от
+общего Git-каталога, поэтому рецепт работает и из worktree. Используются
+`StrictHostKeyChecking=yes`, `IdentitiesOnly=yes`, отключённые пользовательский
+SSH config и agent. Туннель направлен на локальный loopback-прокси, который
+пропускает исключительно `/telegram` и `/telegram/*`, сохраняя Origin,
+сессионные cookies и потоковые ответы. Browser API и worker routes публично
+возвращают 404. Rust слушает отдельный OS-chosen loopback-порт; заданный
+PORT относится к прокси и при занятости запуск завершается ошибкой.
+
+Ctrl-C или завершение SSH останавливают локальный сервер и туннель. Без
+туннеля публичный root отвечает 404; приложение доступно только при
+работающем Mac. База сохраняется между запусками. Lock `tmp/dev-bot/running`
+исключает параллельный запуск; после аварии удаляйте его лишь убедившись,
+что старые процессы остановлены. `just check-dev-bot` проверяет живой HTTPS,
+подписанный вход владельца, отказ другому ID, закрытые browser/worker routes
+и ответ на mocked `/start`, не отправляя сообщений в Telegram и не вызывая модель.
+Allowlist, подмена отправителя, запрет production-токена и изоляция окружения
+проверяются в `just` (`just test-dev-bot`); Rust suite проверяет подписи Mini App.
+На телефоне откройте dev-бота, отправьте `/start` и нажмите «Открыть».

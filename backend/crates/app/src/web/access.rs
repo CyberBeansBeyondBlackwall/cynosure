@@ -156,9 +156,9 @@ fn private_addr(value: &str) -> crate::Result<SocketAddr> {
         IpAddr::V4(ip) => ip.is_private() || ip.is_loopback() || ip.is_unspecified(),
         IpAddr::V6(ip) => ip.is_unique_local() || ip.is_loopback() || ip.is_unspecified(),
     };
-    if !permitted || addr.port() == 0 {
+    if !permitted || (addr.port() == 0 && !addr.ip().is_loopback()) {
         return Err(
-            "CYNOSURE_LISTEN_ADDR requires a private bind address and an explicit nonzero port"
+            "CYNOSURE_LISTEN_ADDR requires a private bind address; port zero requires loopback"
                 .into(),
         );
     }
@@ -223,6 +223,8 @@ mod tests {
         assert!(PublicOrigin::parse("https://example.test:8443".into()).is_ok());
         assert!(private_addr("8.8.8.8:8080").is_err());
         assert!(private_addr("0.0.0.0:0").is_err());
+        assert!(private_addr("127.0.0.1:0").is_ok());
+        assert!(private_addr("[::1]:0").is_ok());
         assert!(private_addr("0.0.0.0:8080").is_ok());
         for bad in [
             "{}",

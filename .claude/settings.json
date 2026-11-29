@@ -1,0 +1,7 @@
+{
+  "sandbox": {
+    "filesystem": {
+      "denyRead": [".tg_token", ".tg_token_dev", ".openrouter_prod", ".env", ".env.*"]
+    }
+  }
+}

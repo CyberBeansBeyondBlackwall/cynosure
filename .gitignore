@@ -22,4 +22,5 @@ credentials.*
 
 # Local Telegram bot credentials
 .tg_token
+.tg_token_dev
 .openrouter_prod

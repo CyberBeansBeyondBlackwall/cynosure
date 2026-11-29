@@ -741,7 +741,7 @@ test("a desktop account without an invitation returns to the bot after one excha
   try {
     await expect(
       page.getByRole("heading", {
-        name: "Чтобы открыть демо, отправьте боту код приглашения.",
+        name: "Доступ закрыт. Вернитесь в чат с ботом.",
       }),
     ).toBeVisible();
     await expect(
@@ -800,7 +800,7 @@ test("a 401 loading the chat uses the Mini App retry screen without rendering se
   await page.getByRole("button", { name: "Попробовать ещё раз" }).click();
   await expect(
     page.getByRole("heading", {
-      name: "Чтобы открыть демо, отправьте боту код приглашения.",
+      name: "Доступ закрыт. Вернитесь в чат с ботом.",
     }),
   ).toBeVisible();
   expect(exchanges).toBe(2);

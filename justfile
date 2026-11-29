@@ -6,6 +6,18 @@ build:
 
 test:
     cargo test --manifest-path backend/Cargo.toml --workspace --locked
+    just test-dev-bot
+
+test-dev-bot:
+    bun --no-env-file test scripts/dev-bot.test.js
+
+# Verify an already running dev tunnel with signed sessions and a mocked /start.
+check-dev-bot origin="https://cynosure-dev.amenocturne.space":
+    bun --no-env-file scripts/dev-bot-smoke.js {{quote(origin)}}
+
+# Local allowlisted dev bot, HTTPS Mini App, and live model; Ctrl-C stops all children.
+dev-bot port="0": build-web build
+    bun --no-env-file scripts/dev-bot.js {{quote(port)}}
 
 lint:
     cargo fmt --manifest-path backend/Cargo.toml --all --check

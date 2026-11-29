@@ -440,3 +440,27 @@ and the draft at 08:05 MSK. The launcher matches complete ChatGPT request bodies
 and consumes repeated matches in recorded order. A missing request fails
 explicitly. The replay adapter has no credentials or HTTP client. Capture a
 new recording when a prompt, response schema, or model input changes.
+
+## Локальный бот для разработки
+
+На ветке `dev` запустите `just dev-bot` (или `just dev-bot PORT`). Нужны
+Rust, Bun, just и SSH. Токен только `@cynosure_dev_agent` должен лежать в
+игнорируемом `.tg_token_dev` в корне. Рецепт собирает веб и сервер, выбирает
+свободные loopback-порты, открывает обратный SSH-туннель через ваш node-2 и
+обновляет меню dev-бота на `https://cynosure-dev.amenocturne.space/telegram/`.
+На телефоне откройте `@cynosure_dev_agent`, отправьте `/start` и нажмите
+«Открыть», затем пишите в чат приложения.
+
+Доступ бота и Mini App разрешён только Telegram ID `462192004`, без кодов
+приглашения. Постоянная локальная база — `tmp/dev-bot/workspace.sqlite`;
+она создаётся пустой, данные и копии жюри не загружаются. При заданном
+`OPENROUTER_API_KEY` используется OpenRouter (`openai/gpt-6.2-sol`), иначе —
+локальный ChatGPT login (`just chatgpt-login`, модель `gpt-6.2-sol`).
+Выбранный провайдер виден при запуске; `.openrouter_prod` не читается.
+
+Серверная настройка и выделенный ключ управляются соседним репозиторием
+`../../vps-config`: каталог `tmp/cynosure-dev-tunnel/` должен содержать
+`id_ed25519` и проверенный `known_hosts`. На сервере работает только HTTPS-прокси;
+приложение и база остаются на Mac. Ctrl-C останавливает сервер, опрос бота и
+туннель. При обрыве SSH запустите рецепт снова. Проверка работающего запуска —
+`just check-dev-bot`. Подробнее — [изоляция локального бота](docs/telegram-mini-app.md#local-dev-bot).
